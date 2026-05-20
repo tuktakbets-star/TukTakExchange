@@ -151,12 +151,11 @@ export default function Appeal() {
         toast.success('Dispute resolved: Transaction Failed/Refunded');
       }
       
-      // Navigate back - ensure correct path based on session
+      // Navigate back - ensure correct path based on session/active route path rather than user role status directly
       setTimeout(() => {
-        const operatorSession = sessionStorage.getItem('operator_session');
-        if (operatorSession || location.pathname.includes('/operator/')) {
+        if (location.pathname.includes('/operator/')) {
           navigate('/operator/dashboard');
-        } else if (isAdmin || location.pathname.includes('/admin-dashboard/')) {
+        } else if (location.pathname.includes('/admin-dashboard/')) {
           navigate('/admin-dashboard/disputes');
         } else {
           navigate('/wallet');
@@ -338,17 +337,19 @@ export default function Appeal() {
                     </Button>
                     <p className="text-[10px] text-slate-500 mt-2 text-center uppercase tracking-widest font-bold">Release locked balance to the receiver</p>
                   </div>
-                  <div>
-                    <Button 
-                      onClick={() => handleResolve('refund')}
-                      disabled={isConfirming}
-                      variant="ghost"
-                      className="w-full h-14 text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded-2xl font-bold border border-red-500/20"
-                    >
-                      Refund & Close (Return Funds)
-                    </Button>
-                    <p className="text-[10px] text-slate-500 mt-2 text-center uppercase tracking-widest font-bold">Return locked balance to the sender</p>
-                  </div>
+                  {(location.pathname.includes('/admin-dashboard/') || location.pathname.includes('/operator/')) && (
+                    <div>
+                      <Button 
+                        onClick={() => handleResolve('refund')}
+                        disabled={isConfirming}
+                        variant="ghost"
+                        className="w-full h-14 text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded-2xl font-bold border border-red-500/20"
+                      >
+                        Refund & Close (Return Funds)
+                      </Button>
+                      <p className="text-[10px] text-slate-500 mt-2 text-center uppercase tracking-widest font-bold">Return locked balance to the sender</p>
+                    </div>
+                  )}
                 </div>
               </Card>
             )}

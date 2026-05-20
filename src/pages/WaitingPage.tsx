@@ -765,7 +765,7 @@ export default function WaitingPage() {
               )}
 
               
-              {(tx.status?.toLowerCase().trim() === 'pending' || tx.status?.toLowerCase().trim() === 'disputed') && (
+              {(tx.status?.toLowerCase().trim() === 'pending') && (
                 <div className="space-y-4">
                   {showCancelConfirm ? (
                     <div className="p-4 bg-red-500/10 border border-red-500/20 rounded-2xl space-y-3">
@@ -798,7 +798,7 @@ export default function WaitingPage() {
                       onClick={() => setShowCancelConfirm(true)}
                     >
                       <Trash2 className="w-4 h-4 mr-2" />
-                      {tx.status?.toLowerCase().trim() === 'disputed' ? t('remove_this_appeal') : t('cancel_this_request')}
+                      {t('cancel_this_request')}
                     </Button>
                   )}
                 </div>

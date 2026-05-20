@@ -14,7 +14,9 @@ import {
   TrendingUp,
   Clock,
   ArrowRightLeft,
-  Globe
+  Globe,
+  Facebook,
+  Send
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { 
@@ -26,6 +28,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../hooks/useAuth';
 import { cn } from '@/lib/utils';
+import { supabaseService } from '../lib/supabaseService';
 
 export default function Landing() {
   const { t, i18n } = useTranslation();
@@ -36,6 +39,17 @@ export default function Landing() {
   const [lastClickTime, setLastClickTime] = useState(0);
 
   const [showRoleModal, setShowRoleModal] = useState(false);
+  const [adminSettings, setAdminSettings] = useState<any>(null);
+
+  useEffect(() => {
+    const unsub = supabaseService.subscribeToCollection('adminSettings', [], (data) => {
+      const globalSettings = data.find((s: any) => s.key === 'global_settings');
+      if (globalSettings) {
+        setAdminSettings(globalSettings.value);
+      }
+    });
+    return () => unsub();
+  }, []);
 
   const handleLogoClick = (e: React.MouseEvent) => {
     const now = Date.now();
@@ -364,11 +378,27 @@ export default function Landing() {
           <div className="space-y-6">
             <h5 className="font-bold mb-4">{t('stay_connected')}</h5>
             <div className="flex gap-4">
-              {[1, 2, 3].map((i) => (
-                <div key={i} className="w-10 h-10 rounded-full bg-white/5 border border-white/10 flex items-center justify-center hover:bg-blue-600/20 hover:border-blue-500/30 transition-all cursor-pointer group">
-                  <Globe className="w-4 h-4 text-slate-400 group-hover:text-blue-400" />
-                </div>
-              ))}
+              {[
+                { icon: Facebook, url: adminSettings?.facebookLink, fallback: 'https://facebook.com', hoverColor: 'hover:bg-blue-600/20 hover:border-blue-500/30 hover:text-blue-400' },
+                { icon: Send, url: adminSettings?.telegramLink, fallback: 'https://t.me', hoverColor: 'hover:bg-sky-600/20 hover:border-sky-500/30 hover:text-sky-300' },
+                { icon: MessageCircle, url: adminSettings?.whatsappLink, fallback: 'https://wa.me', hoverColor: 'hover:bg-green-600/20 hover:border-green-500/30 hover:text-green-400' },
+                { icon: Globe, url: adminSettings?.groupLink, fallback: '', hoverColor: 'hover:bg-purple-600/20 hover:border-purple-500/30 hover:text-purple-400' }
+              ].map((item, idx) => {
+                const IconComponent = item.icon;
+                const url = item.url || item.fallback;
+                if (!url) return null;
+                return (
+                  <a 
+                    key={idx} 
+                    href={url} 
+                    target="_blank" 
+                    rel="noopener noreferrer"
+                    className={`w-10 h-10 rounded-full bg-white/5 border border-white/10 flex items-center justify-center transition-all cursor-pointer group text-slate-400 ${item.hoverColor}`}
+                  >
+                    <IconComponent className="w-4 h-4 transition-colors" />
+                  </a>
+                );
+              })}
             </div>
             <p className="text-xs text-slate-500 leading-relaxed italic">
               {t('honesty_motto')}

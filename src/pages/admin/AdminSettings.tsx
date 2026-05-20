@@ -10,7 +10,10 @@ import {
   Save,
   Plus,
   Trash2,
-  DollarSign
+  DollarSign,
+  Lock,
+  Bot,
+  Cpu
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -25,6 +28,41 @@ export default function AdminSettings() {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+
+  // New states for admin password change
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordLoading, setPasswordLoading] = useState(false);
+  const [telegramMode, setTelegramMode] = useState<'polling' | 'webhook'>('polling');
+
+  const handleChangePassword = async () => {
+    if (!newPassword) {
+      toast.error('New password cannot be empty');
+      return;
+    }
+    if (newPassword.length < 6) {
+      toast.error('Password must be at least 6 characters');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      toast.error('Passwords do not match');
+      return;
+    }
+
+    setPasswordLoading(true);
+    try {
+      const { error } = await supabaseService.updatePassword(newPassword);
+      if (error) throw error;
+      toast.success('Admin password updated successfully!');
+      setNewPassword('');
+      setConfirmPassword('');
+    } catch (error: any) {
+      console.error('Password update error:', error);
+      toast.error(error.message || 'Failed to update password');
+    } finally {
+      setPasswordLoading(false);
+    }
+  };
   const [banks, setBanks] = useState<{
     bangladeshBanks: any[];
     indiaBanks: any[];
@@ -63,6 +101,9 @@ export default function AdminSettings() {
           nepalBanks: globalSettings.value?.nepalBanks || [],
           vietnamBanks: globalSettings.value?.vietnamBanks || []
         });
+        if (globalSettings.value?.telegramMode) {
+          setTelegramMode(globalSettings.value.telegramMode);
+        }
       }
       setLoading(false);
     });
@@ -126,6 +167,11 @@ export default function AdminSettings() {
       supportEmail: formData.get('supportEmail'),
       withdrawalFee: formData.get('withdrawalFee'),
       transferFee: formData.get('transferFee'),
+      facebookLink: formData.get('facebookLink'),
+      telegramLink: formData.get('telegramLink'),
+      whatsappLink: formData.get('whatsappLink'),
+      groupLink: formData.get('groupLink'),
+      telegramMode,
       // Keep legacy root fields just in case, but prioritize our new lists
       bankName: formData.get('bankName'),
       accountNumber: formData.get('accountNumber'),
@@ -432,6 +478,182 @@ export default function AdminSettings() {
                 className="bg-white/5 border-white/10 h-12 rounded-xl" 
               />
             </div>
+          </div>
+        </Card>
+
+        {/* Telegram Integration Settings */}
+        <Card className="glass-dark border-white/5 rounded-[2.5rem] p-8 h-fit">
+          <div className="flex items-center gap-3 mb-8">
+            <div className="w-10 h-10 bg-indigo-500/10 rounded-xl flex items-center justify-center text-indigo-400">
+              <Bot className="w-5 h-5" />
+            </div>
+            <h3 className="text-xl font-display font-bold">Telegram Bot Mode</h3>
+          </div>
+
+          <div className="space-y-6">
+            <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-3">
+              <div className="flex flex-col">
+                <Label className="text-sm font-bold text-slate-200">Bot Operation Mode</Label>
+                <p className="text-xs text-slate-400 mt-1">
+                  {telegramMode === 'polling' 
+                    ? 'Local background polling is currently active.' 
+                    : 'Vercel Serverless Webhook mode is active.'}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 mt-2">
+                <button
+                  type="button"
+                  onClick={() => setTelegramMode('polling')}
+                  className={cn(
+                    "p-3 rounded-xl border text-xs font-semibold flex flex-col items-center gap-1.5 transition-all duration-200",
+                    telegramMode === 'polling'
+                      ? "bg-indigo-600/20 border-indigo-500/40 text-indigo-300 shadow-lg shadow-indigo-600/5 font-bold"
+                      : "bg-transparent border-white/15 text-slate-400 hover:bg-white/5"
+                  )}
+                >
+                  <Cpu className="w-4 h-4" />
+                  Polling Mode
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTelegramMode('webhook')}
+                  className={cn(
+                    "p-3 rounded-xl border text-xs font-semibold flex flex-col items-center gap-1.5 transition-all duration-200",
+                    telegramMode === 'webhook'
+                      ? "bg-indigo-600/20 border-indigo-500/40 text-indigo-300 shadow-lg shadow-indigo-600/5 font-bold"
+                      : "bg-transparent border-white/15 text-slate-400 hover:bg-white/5"
+                  )}
+                >
+                  <Globe className="w-4 h-4" />
+                  Webhook Mode (Vercel)
+                </button>
+              </div>
+            </div>
+
+            {telegramMode === 'polling' ? (
+              <div className="text-xs text-slate-300 space-y-1 bg-yellow-500/5 border border-yellow-550/25 rounded-2xl p-4">
+                <span className="font-bold text-yellow-500 flex items-center gap-1">⚠️ Warning (অবশ্যই পড়ুন):</span>
+                <p className="leading-relaxed text-[11px] text-slate-400">
+                  Polling Mode-এ থাকলে Telegram প্রতি সেকেন্ডে বট চেক করে। কিন্তু আপনি যখন Vercel-এ Webhook সেট করে রাখেন, তখন Polling Mode অন থাকলে Telegram আপনার Vercel Webhook-টি <b>অটোমেটিক্যালি ডিলেট/বন্ধ</b> করে দেয়। 
+                  <br /><br />
+                  Vercel deployment সচল রাখতে এখানে <b>Webhook Mode (Vercel)</b> সিলেক্ট করে সেভ করুন।
+                </p>
+              </div>
+            ) : (
+              <div className="text-xs text-slate-300 space-y-3 bg-green-500/5 border border-green-500/20 rounded-2xl p-4">
+                <span className="font-bold text-green-400 flex items-center gap-1">✅ Webhook Mode Details:</span>
+                <p className="leading-relaxed text-[11px] text-slate-400">
+                  এই মোড সিলেক্ট করলে লোকাল সার্ভার ব্যাকগ্রাউন্ডে পোলিং স্টপ করে দেয়, ফলে Vercel-এর সাথে কোনো কনফ্লিক্ট বা অটো-অফ হওয়া প্রতিরোধ হয়।
+                </p>
+                <div className="space-y-1.5">
+                  <Label className="text-[10px] text-slate-400 uppercase">Your Webhook URL:</Label>
+                  <code className="block bg-black/40 text-sky-400 p-2 rounded text-[10px] select-all break-all border border-white/5">
+                    https://tuktakexchange.vercel.app/api/telegram-webhook
+                  </code>
+                </div>
+                <div className="pt-2">
+                  <a
+                    href="https://tuktakexchange.vercel.app/api/telegram-status?set=true"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center w-full px-3 h-10 bg-indigo-600 hover:bg-indigo-500 text-slate-950 font-extrabold rounded-xl text-[11px] transition-colors shadow-lg shadow-indigo-600/10"
+                  >
+                    🔗 Click to Automatically Set/Activate Webhook
+                  </a>
+                </div>
+              </div>
+            )}
+          </div>
+        </Card>
+
+        {/* Stay Connected (Social & Group Links) */}
+        <Card className="glass-dark border-white/5 rounded-[2.5rem] p-8 h-fit">
+          <div className="flex items-center gap-3 mb-8">
+            <div className="w-10 h-10 bg-blue-500/10 rounded-xl flex items-center justify-center text-blue-400">
+              <Globe className="w-5 h-5" />
+            </div>
+            <h3 className="text-xl font-display font-bold">Stay Connected Links</h3>
+          </div>
+          
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <Label className="text-xs uppercase text-slate-400">Facebook Page / Link</Label>
+              <Input 
+                name="facebookLink" 
+                defaultValue={settings?.value?.facebookLink || ''} 
+                placeholder="https://facebook.com/..." 
+                className="bg-white/5 border-white/10 h-12 rounded-xl" 
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs uppercase text-slate-400">Telegram Group / Channel Link</Label>
+              <Input 
+                name="telegramLink" 
+                defaultValue={settings?.value?.telegramLink || ''} 
+                placeholder="https://t.me/..." 
+                className="bg-white/5 border-white/10 h-12 rounded-xl" 
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs uppercase text-slate-400">WhatsApp Support / Group Link</Label>
+              <Input 
+                name="whatsappLink" 
+                defaultValue={settings?.value?.whatsappLink || ''} 
+                placeholder="https://chat.whatsapp.com/..." 
+                className="bg-white/5 border-white/10 h-12 rounded-xl" 
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs uppercase text-slate-400">Other Group / Website Link</Label>
+              <Input 
+                name="groupLink" 
+                defaultValue={settings?.value?.groupLink || ''} 
+                placeholder="https://..." 
+                className="bg-white/5 border-white/10 h-12 rounded-xl" 
+              />
+            </div>
+          </div>
+        </Card>
+
+        {/* Change Admin Password */}
+        <Card className="glass-dark border-white/5 rounded-[2.5rem] p-8 h-fit">
+          <div className="flex items-center gap-3 mb-8">
+            <div className="w-10 h-10 bg-yellow-500/10 rounded-xl flex items-center justify-center text-yellow-550">
+              <Lock className="w-5 h-5 text-yellow-500" />
+            </div>
+            <h3 className="text-xl font-display font-bold">Change Admin Password</h3>
+          </div>
+          
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <Label className="text-xs uppercase text-slate-400">New Password</Label>
+              <Input 
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Enter new password"
+                className="bg-white/5 border-white/10 h-12 rounded-xl" 
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs uppercase text-slate-400">Confirm Password</Label>
+              <Input 
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Confirm password"
+                className="bg-white/5 border-white/10 h-12 rounded-xl" 
+              />
+            </div>
+            <Button 
+              type="button"
+              onClick={handleChangePassword}
+              disabled={passwordLoading}
+              className="w-full h-12 bg-yellow-600 hover:bg-yellow-500 text-slate-950 font-black rounded-xl duration-250 mt-4 shadow-xl shadow-yellow-600/10"
+            >
+              {passwordLoading ? 'Updating Password...' : 'Change Password'}
+            </Button>
           </div>
         </Card>
 

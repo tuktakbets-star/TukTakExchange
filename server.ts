@@ -76,6 +76,20 @@ async function startServer() {
     const currentBaseUrl = `${protocol}://${host}`;
     const webhookUrl = `${currentBaseUrl}/api/telegram-webhook`;
 
+    if (req.query.set === 'true') {
+      try {
+        const setRes = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook?url=${webhookUrl}`);
+        const setData = await setRes.json();
+        return res.json({
+          message: 'Set Webhook request submitted to Telegram.',
+          response: setData,
+          webhook_target: webhookUrl
+        });
+      } catch (e: any) {
+        return res.status(500).json({ error: 'Failed to request setWebhook', details: e.message });
+      }
+    }
+
     try {
       const bRes = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getMe`);
       botInfo = await bRes.json();
@@ -264,14 +278,31 @@ async function startServer() {
   // --- TELEGRAM POLLING ENGINE ---
   // Since AI Studio security blocks incoming Webhooks, we use Polling as a reliable alternative.
   let offset = 0;
+  let lastSettingsCheckTime = 0;
+  let isPollingDeactivated = false;
+
   async function pollUpdates() {
-    log("📡 Polling Engine Started...");
+    log("📡 Polling Engine Ready. Checking Mode...");
     
-    // Clear any existing Webhook first to allow polling
+    // Clear any existing Webhook first to allow polling only if in polling mode
     try {
-      await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/deleteWebhook?drop_pending_updates=true`);
-      log("✅ Webhook deleted for polling");
-    } catch (e) {}
+      const { data: dbSettings } = await supabase
+        .from('admin_settings')
+        .select('*')
+        .eq('key', 'global_settings')
+        .maybeSingle();
+
+      const telegramMode = dbSettings?.value?.telegramMode || 'polling';
+      if (telegramMode === 'webhook') {
+        log("ℹ️ Telegram Bot Mode is WEBHOOK. Skipping initial webhook deletion & polling.");
+        isPollingDeactivated = true;
+      } else {
+        await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/deleteWebhook?drop_pending_updates=true`);
+        log("✅ Webhook deleted for polling (Polling Mode Active)");
+      }
+    } catch (e: any) {
+      log(`⚠️ Could not check initial Telegram mode: ${e.message}`);
+    }
 
     // Background task for timeouts (Every 30 seconds)
     setInterval(async () => {
@@ -357,6 +388,40 @@ async function startServer() {
 
     while (true) {
       try {
+        const nowMs = Date.now();
+        // Check database settings every 15 seconds to see if mode changed
+        if (nowMs - lastSettingsCheckTime > 15000) {
+          lastSettingsCheckTime = nowMs;
+          const { data: dbSettings } = await supabase
+            .from('admin_settings')
+            .select('*')
+            .eq('key', 'global_settings')
+            .maybeSingle();
+
+          const telegramMode = dbSettings?.value?.telegramMode || 'polling';
+          if (telegramMode === 'webhook') {
+            if (!isPollingDeactivated) {
+              log("ℹ️ Telegram Bot Mode changed to Webhook. Background polling PAUSED.");
+              isPollingDeactivated = true;
+            }
+          } else {
+            if (isPollingDeactivated) {
+              log("📡 Telegram Bot Mode changed to Polling. Resuming background polling...");
+              isPollingDeactivated = false;
+              // Clear webhook
+              try {
+                await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/deleteWebhook?drop_pending_updates=true`);
+                log("✅ Webhook deleted to resume polling");
+              } catch (e) {}
+            }
+          }
+        }
+
+        if (isPollingDeactivated) {
+          await new Promise(r => setTimeout(r, 5000));
+          continue;
+        }
+
         const response = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?offset=${offset}&timeout=30`);
         const data: any = await response.json();
         
