@@ -349,7 +349,7 @@ export default function Wallet() {
   };
 
   const handleTransactionClick = (tx: any) => {
-    const activeStatuses = ['pending', 'accepted', 'paid', 'disputed', 'waiting_confirmation', 'mark_as_paid'];
+    const activeStatuses = ['pending', 'accepted', 'paid', 'disputed', 'waiting_confirmation', 'mark_as_paid', 'waiting_payment_info', 'waiting_user_payment'];
     if (activeStatuses.includes(tx.status)) {
       navigate(`/waiting/${tx.id}`);
     } else {

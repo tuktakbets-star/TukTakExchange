@@ -596,10 +596,10 @@ export const supabaseService = {
 
   async claimOrder(orderId: string, operatorId: string) {
     try {
-      // First, find the order to check current status and assignee
+      // First, find the order to check current status, assignee, and type
       const { data: tx, error: fetchError } = await (supabase as any)
         .from('transactions')
-        .select('status, assigned_sub_admin_id')
+        .select('status, assigned_sub_admin_id, type')
         .eq('id', orderId)
         .maybeSingle();
 
@@ -619,13 +619,26 @@ export const supabaseService = {
         return { success: false, message: 'This order has already been claimed by another operator.' };
       }
 
+      let targetStatus = 'accepted';
+      const txType = tx.type?.toLowerCase();
+      if (txType === 'add_money' || txType === 'deposit') {
+        const { data: settings } = await (supabase as any)
+          .from('admin_settings')
+          .select('value')
+          .eq('key', 'add_money_settings')
+          .maybeSingle();
+        if (settings?.value?.systemType === 'system2') {
+          targetStatus = 'waiting_payment_info';
+        }
+      }
+
       const { error } = await (supabase as any)
         .from('transactions')
         .update({
-          status: 'accepted',
+          status: targetStatus,
           assigned_sub_admin_id: operatorId,
           claim_time: new Date().toISOString(),
-          sub_admin_action: 'accepted',
+          sub_admin_action: targetStatus,
           sub_admin_actioned_at: new Date().toISOString(),
           updated_at: new Date().toISOString()
         })

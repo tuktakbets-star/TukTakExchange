@@ -23,6 +23,9 @@ import {
   Download,
   Eye,
   RefreshCw,
+  Building2,
+  QrCode,
+  FileImage,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -56,6 +59,82 @@ export default function WaitingPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isChatOpen, setIsChatOpen] = useState(false);
   const { profile } = useAuth();
+
+  const [s2ProofFile, setS2ProofFile] = useState<File | null>(null);
+  const [s2ProofPreview, setS2ProofPreview] = useState<string | null>(null);
+  const [s2TransactionId, setS2TransactionId] = useState('');
+  const [s2Submitting, setS2Submitting] = useState(false);
+  const [s2TimeLeft, setS2TimeLeft] = useState(600); // 10 minutes total
+  const [howToPayVideoUrl, setHowToPayVideoUrl] = useState<string | null>(null);
+
+  const isWaitingPaymentInfo = tx?.status === 'waiting_payment_info';
+  const isWaitingUserPayment = tx?.status === 'waiting_user_payment';
+
+  useEffect(() => {
+    const fetchVideoSettings = async () => {
+      try {
+        const { data } = await supabaseService.client
+          .from('admin_settings')
+          .select('value')
+          .eq('key', 'add_money_settings')
+          .maybeSingle();
+        if (data?.value?.howToPayVideoUrl) {
+          setHowToPayVideoUrl(data.value.howToPayVideoUrl);
+        }
+      } catch (err) {
+        console.error("Failed to fetch custom how to pay video", err);
+      }
+    };
+    fetchVideoSettings();
+  }, []);
+
+  useEffect(() => {
+    if (tx?.status === 'waiting_user_payment') {
+      const submittedAt = tx.admin_payment_info_submitted_at || tx.adminPaymentInfoSubmittedAt || tx.payment_info_provided_at || tx.updated_at || tx.updatedAt || tx.created_at || tx.createdAt;
+      if (submittedAt) {
+        const interval = setInterval(() => {
+          const start = new Date(submittedAt).getTime();
+          const now = new Date().getTime();
+          const elapsed = Math.floor((now - start) / 1000);
+          const remaining = Math.max(0, 600 - elapsed); // 10 minutes countdown
+          setS2TimeLeft(remaining);
+          
+          if (remaining <= 0) {
+            clearInterval(interval);
+            toast.error("Time limit exceeded! Order automatically cancelled.");
+            handleCancel();
+          }
+        }, 1000);
+        return () => clearInterval(interval);
+      }
+    }
+  }, [tx?.status, tx]);
+
+  const handleS2ConfirmMethod = async () => {
+    if (!txId || !tx) return;
+    if (!s2ProofFile) {
+      toast.error('Please upload your payment screenshot!');
+      return;
+    }
+    setS2Submitting(true);
+    try {
+      const receiptUrl = await supabaseService.uploadFile(s2ProofFile);
+      await supabaseService.updateDocument('transactions', txId, {
+        status: 'processing',
+        proofUrl: receiptUrl,
+        transactionCode: s2TransactionId || null,
+        client_submitted_payment_at: new Date().toISOString(),
+        clientSubmittedPaymentAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      });
+      toast.success('Your payment screenshot has been uploaded. Waiting for manual approval.');
+    } catch (err) {
+      console.error(err);
+      toast.error('Failed to submit details.');
+    } finally {
+      setS2Submitting(false);
+    }
+  };
 
   const status = tx?.status?.toLowerCase().trim();
   const isAssigned = !!(tx?.assigned_sub_admin_id || tx?.assignedSubAdminId);
@@ -407,7 +486,9 @@ export default function WaitingPage() {
           
           <div className="space-y-4">
                 <h1 className="text-4xl font-display font-black tracking-tight">
-                  {isPurePending ? t('pending') :
+                  {isWaitingPaymentInfo ? t('setting_up_receipt_details', 'Setting Up Receipt Details...') :
+                   isWaitingUserPayment ? t('awaiting_your_transfer', 'Awaiting Your Transfer') :
+                   isPurePending ? t('pending') :
                    isClaimedPending ? t('agent_found_awaiting_accept') :
                    isAccepted ? t('agent_accepted_processing') :
                    isProcessing ? t('processing_payment') :
@@ -470,7 +551,9 @@ export default function WaitingPage() {
                       "font-black leading-tight tracking-tight text-center",
                       (isAnyProcessing || isPaid || isClaimedPending) ? "text-3xl sm:text-4xl text-white" : "text-xl text-slate-400"
                   )}>
-                    {isPurePending ? t('pending_desc') :
+                    {isWaitingPaymentInfo ? t('waiting_payment_info_desc_v2', 'Please stay on this page. The operator is setting up the bank/wallet information for your transfer.') :
+                     isWaitingUserPayment ? t('waiting_user_payment_desc_v2', 'The operator has submitted the payment details. Please transfer the funds within 5 minutes and upload your screenshot below.') :
+                     isPurePending ? t('pending_desc') :
                      isClaimedPending ? t('claimed_pending_desc') :
                      isAccepted ? t('accepted_status_desc') :
                      isProcessing ? t('processing_status_desc') :
@@ -500,6 +583,173 @@ export default function WaitingPage() {
             )}
           </div>
         </div>
+
+        {isWaitingPaymentInfo && (
+          <Card className="glass-dark border-cyan-500/20 rounded-[2rem] overflow-hidden p-8 text-center space-y-6">
+            <div className="w-16 h-16 bg-cyan-500/10 rounded-full flex items-center justify-center mx-auto animate-pulse">
+              <Clock className="w-8 h-8 text-cyan-400" />
+            </div>
+            <div className="space-y-2">
+              <h3 className="text-xl font-bold text-white">{t('pending_operator_action', 'Pending Operator Action')}</h3>
+              <p className="text-sm text-slate-400 max-w-md mx-auto leading-relaxed">
+                {t('pending_operator_desc', 'The operator has been assigned to your order. They are currently allocating a destination wallet or bank account for your transfer. Please stay on this page; it will update automatically as soon as details are ready.')}
+              </p>
+            </div>
+            <div className="inline-flex items-center gap-2 px-4 py-2 bg-cyan-500/10 text-cyan-400 text-xs font-bold uppercase tracking-widest rounded-full">
+              <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>
+              {t('waiting_for_bank_details', 'Waiting for bank details')}
+            </div>
+          </Card>
+        )}
+
+        {isWaitingUserPayment && (
+          <Card className="glass-dark border-amber-500/30 rounded-[2rem] overflow-hidden p-8 space-y-6">
+            <div className="p-4 bg-amber-500/5 border border-amber-500/20 rounded-2xl flex flex-col md:flex-row items-center justify-between gap-4">
+              <div className="flex gap-3 items-start text-left">
+                <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-xs text-amber-500 font-bold uppercase tracking-wider">{t('payment_window_open', 'Payment Window Is Open')}</p>
+                  <p className="text-[11px] text-slate-450 leading-relaxed max-w-sm">
+                    {t('payment_window_desc', 'Please transfer the exact amount and upload your receipt file within 5 minutes to avoid automatic session timeout.')}
+                  </p>
+                </div>
+              </div>
+              <div className="bg-black/40 px-4 py-2 rounded-xl border border-white/5 flex flex-col items-center shrink-0">
+                <span className="text-[10px] text-slate-500 font-bold uppercase tracking-widest leading-none mb-1">{t('time_remaining', 'Time Remaining')}</span>
+                <span className={cn(
+                  "text-2xl font-black font-mono tabular-nums leading-none",
+                  s2TimeLeft <= 60 ? "text-red-500 animate-pulse" : "text-amber-400"
+                )}>
+                  {Math.floor(s2TimeLeft / 60)}:{(s2TimeLeft % 60).toString().padStart(2, '0')}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-4 pt-2">
+              <h3 className="text-lg font-bold text-white flex items-center gap-2 pb-2 border-b border-white/5">
+                <Building2 className="w-5 h-5 text-amber-400" />
+                {t('official_deposit_target', 'Official Deposit Target')}
+              </h3>
+              
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                {/* Destination Details */}
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 gap-3 text-left">
+                    <div className="p-4 bg-white/5 rounded-xl border border-white/10">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase tracking-widest block mb-0.5">{t('destination_bank_method', 'Destination Bank / Method')}</span>
+                      <span className="text-sm font-bold text-white">{tx.admin_bank_name || tx.adminBankName || 'Operator Selected Method'}</span>
+                    </div>
+                    <div className="p-4 bg-white/5 rounded-xl border border-white/10 relative group">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase tracking-widest block mb-0.5">{t('account_number_id', 'Account Number / ID')}</span>
+                      <span className="text-sm font-semibold font-mono text-white break-all">{tx.admin_account_number || tx.adminAccountNumber}</span>
+                      <button 
+                        onClick={() => {
+                          navigator.clipboard.writeText(tx.admin_account_number || tx.adminAccountNumber || '');
+                          toast.success('Account number copied!');
+                        }}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 p-2 rounded-lg bg-white/5 opacity-50 hover:opacity-100 transition-opacity"
+                        title="Copy to clipboard"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="p-4 bg-white/5 rounded-xl border border-white/10">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase tracking-widest block mb-0.5">{t('account_holder_name', 'Account Holder Name')}</span>
+                      <span className="text-sm font-bold text-white">{tx.admin_account_holder || tx.adminAccountHolder || 'TukTak Authorized Agent'}</span>
+                    </div>
+                    {(tx.admin_transaction_message || tx.adminTransactionMessage) && (
+                      <div className="p-4 bg-blue-500/5 border border-blue-500/25 rounded-xl">
+                        <span className="text-[10px] text-cyan-400 font-bold uppercase tracking-widest block mb-0.5 font-bold">{t('required_reference_message', 'Required Reference Message / Notes')}</span>
+                        <span className="text-xs font-bold text-white">{tx.admin_transaction_message || tx.adminTransactionMessage}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* QR and Upload Section */}
+                <div className="space-y-4 flex flex-col justify-center">
+                  {(tx.admin_payment_qr || tx.adminPaymentQr) ? (
+                    <div className="p-4 bg-slate-950 rounded-2xl border border-white/10 flex flex-col items-center justify-center">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mb-2">{t('scan_qr_to_transfer', 'Scan QR to Transfer')}</span>
+                      <img 
+                        src={tx.admin_payment_qr || tx.adminPaymentQr} 
+                        alt="Payment QR" 
+                        className="max-h-[160px] max-w-full rounded-lg object-contain bg-white p-1" 
+                        referrerPolicy="no-referrer"
+                      />
+                    </div>
+                  ) : (
+                    <div className="p-6 bg-white/5 rounded-2xl border border-dashed border-white/10 text-center flex flex-col items-center justify-center h-full">
+                      <QrCode className="w-8 h-8 text-slate-700 mb-2 animate-pulse" />
+                      <span className="text-xs text-slate-500 font-bold">{t('auto_qr_not_generated', 'Automatic QR code not generated.')}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Proof Upload Module */}
+            <div className="mt-6 pt-6 border-t border-white/5 space-y-4 text-left">
+              <h4 className="text-sm font-bold text-white">{t('upload_proof_of_transfer', 'Upload Your Proof of Transfer')}</h4>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div 
+                  className={cn(
+                    "border-2 border-dashed rounded-2xl p-6 text-center cursor-pointer transition-all flex flex-col justify-center",
+                    s2ProofFile ? "border-amber-500 bg-amber-500/5" : "border-white/10 hover:border-amber-500/40"
+                  )}
+                  onClick={() => document.getElementById('s2-client-proof-upload')?.click()}
+                >
+                  <input 
+                    type="file" 
+                    className="hidden" 
+                    id="s2-client-proof-upload" 
+                    accept="image/*"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        setS2ProofFile(file);
+                        setS2ProofPreview(URL.createObjectURL(file));
+                      }
+                    }}
+                  />
+                  <div className="flex flex-col items-center gap-2">
+                    <FileImage className={cn("w-8 h-8", s2ProofFile ? "text-amber-400" : "text-slate-600")} />
+                    <p className="text-xs font-bold text-slate-300">{s2ProofFile ? s2ProofFile.name : t('select_screenshot', 'Select Screenshot')}</p>
+                    <p className="text-[10px] text-slate-500">{t('supported_formats', 'Supported formats: JPEG, PNG')}</p>
+                  </div>
+                </div>
+
+                {s2ProofPreview ? (
+                  <div className="relative aspect-video rounded-2xl bg-black border border-white/5 overflow-hidden">
+                    <img src={s2ProofPreview} alt="Receipt Preview" className="w-full h-full object-contain p-2" referrerPolicy="no-referrer" />
+                  </div>
+                ) : (
+                  <div className="border border-white/5 bg-white/5 rounded-2xl p-4 flex flex-col items-center justify-center text-center">
+                    <p className="text-xs text-slate-500">{t('preview_appear_here', 'Pre-upload preview will appear here')}</p>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5 mt-4">
+                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest pl-1">{t('transaction_ref_code', 'Transaction Ref Code/ID (Optional)')}</label>
+                <Input 
+                  placeholder="e.g. TRX9876543"
+                  value={s2TransactionId}
+                  onChange={(e) => setS2TransactionId(e.target.value)}
+                  className="h-12 bg-white/5 border-white/10 text-white rounded-xl text-xs font-mono"
+                />
+              </div>
+
+              <Button
+                onClick={handleS2ConfirmMethod}
+                disabled={s2Submitting || !s2ProofFile}
+                className="w-full h-14 bg-amber-500 hover:bg-amber-400 text-white rounded-xl font-bold font-mono text-xs shadow-lg shadow-amber-500/10 mt-6"
+              >
+                {s2Submitting ? t('uploading_receipt', 'Uploading Receipt...') : t('confirm_transfer_submit_receipt', 'CONFIRM TRANSFER & SUBMIT RECEIPT')}
+              </Button>
+            </div>
+          </Card>
+        )}
 
         {isAnyProcessing && (
           <Card className="bg-blue-500/5 border border-blue-500/20 rounded-3xl p-6 text-center">

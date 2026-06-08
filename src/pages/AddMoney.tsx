@@ -16,7 +16,8 @@ import {
   Calculator,
   Info,
   Clock,
-  MessageSquare
+  MessageSquare,
+  AlertTriangle
 } from 'lucide-react';
 import { 
   Card, 
@@ -31,13 +32,67 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 
 export default function AddMoney() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { profile } = useAuth();
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
   const [adminSettings, setAdminSettings] = useState<any>(null);
+  
+  // Localized warnings and button texts
+  const getWarningMessage = () => {
+    const lang = i18n.language || 'en';
+    if (lang === 'bn') {
+      return `আপনি কি সত্যিই এড মানি করতে চান? যদি আপনি এখানে কোনো প্রকার প্রতারণা / জালিয়াতি / পরীক্ষার ছলে অর্ডার তৈরি করেন তাহলে আপনার অ্যাকাউnte ওয়ার্নিং আসবে। ২ টার বেশি ওয়ার্নিং আসলে আপনার অ্যাকাউন্ট ব্লক হয়ে যাবে। এবং অর্ডার তৈরি করার পর এডমিন পেমেন্ট মেথড ইনফরমেশন দেওয়ার ৫ মিনিটের মধ্যে আপনাকে টাকা ট্রান্সফার করতে হবে, অন্যথায় অর্ডার বাতিল হয়ে যাবে এবং আপনার অ্যাকাউন্টে ওয়ার্নিং পড়বে। তাই অর্ডার করার আগে আপনার পেমেন্ট সোর্স ঠিক রাখুন, ধন্যবাদ।`;
+    }
+    if (lang === 'hi') {
+      return `क्या आप वाकई एड मनी (Add Money) करना चाहते हैं? यदि आप यहाँ किसी भी प्रकार की धोखाधड़ी / जालसाजी / मज़ाक में ऑर्डर बनाते हैं, तो आपके खाते पर चेतावनी दी जाएगी। 2 से अधिक चेतावनी आने पर आपका खाता ब्लॉक कर दिया जाएगा। और ऑर्डर बनाने के बाद एडमिन द्वारा भुगतान विवरण प्रदान किए जाने के 5 मिनट के भीतर आपको पैसे ट्रांसफर करने होंगे, अन्यथा ऑर्डर रद्द कर दिया जाएगा और आपके खाते पर चेतावनी दी जाएगी। इसलिए ऑर्डर करने से पहले अपनी भुगतान प्रणाली दुरुस्त रखें, धन्यवाद।`;
+    }
+    if (lang === 'vi') {
+      return `Bạn có thực sự muốn nạp tiền không? Nếu bạn tạo đơn hàng với mục đích lừa đảo / gian lận / đùa giỡn, tài khoản của bạn sẽ nhận cảnh báo. Nếu nhận quá 2 cảnh báo, tài khoản của bạn sẽ bị khóa. Sau khi tạo yêu cầu, khi quản trị viên cung cấp thông tin thanh toán, bạn phải chuyển tiền trong vòng 5 phút, nếu không đơn hàng sẽ bị hủy và tài khoản của bạn sẽ nhận cảnh báo. Vì vậy vui lòng chuẩn bị sẵn sàng hệ thống thanh toán trước khi yêu cầu, xin cảm ơn.`;
+    }
+    return `Do you really want to add money? If you create an order here out of any fraud / forgery / fun, a warning will be issued to your account. Your account will be blocked if you receive more than 2 warnings. Additionally, after creating the order, you must transfer the money within 5 minutes of the admin providing the payment method details; otherwise, the order will be cancelled and a warning will be added to your account. So please keep your payment system ready before ordering, thank you.`;
+  };
+
+  const getButtonText = () => {
+    const lang = i18n.language || 'en';
+    if (lang === 'bn') return 'হ্যাঁ, আমি সত্যিই এড মানি করতে চাই';
+    if (lang === 'hi') return 'हाँ, मैं वाकई एड मनी करना चाहता हूँ';
+    if (lang === 'vi') return 'Có, tôi thực sự muốn nạp tiền';
+    return 'Yes, I really want to add money';
+  };
+
+  const getCancelButtonText = () => {
+    const lang = i18n.language || 'en';
+    if (lang === 'bn') return 'বাতিল করুন';
+    if (lang === 'hi') return 'रद्द करें';
+    if (lang === 'vi') return 'Hủy bỏ';
+    return 'Cancel';
+  };
+
+  const getTitleText = () => {
+    const lang = i18n.language || 'en';
+    if (lang === 'bn') return '🚨 সতর্কবার্তা';
+    if (lang === 'hi') return '🚨 चेतावनी सूचना';
+    if (lang === 'vi') return '🚨 THÔNG BÁO CẢNH BÁO';
+    return '🚨 WARNING NOTICE';
+  };
+
+  const getAuthorizeLabel = () => {
+    const lang = i18n.language || 'en';
+    if (lang === 'bn') return 'অনুমোদন করতে আপনার পাসওয়ার্ড লিখুন';
+    if (lang === 'hi') return 'अधिकृत करने के लिए अपना पासवर्ड दर्ज करें';
+    if (lang === 'vi') return 'Nhập mật khẩu của bạn để xác thực';
+    return 'Enter Your Password to Authorize';
+  };
+
+  
+  // System 2 states
+  const [isWarningOpen, setIsWarningOpen] = useState(false);
+  const [s2Password, setS2Password] = useState('');
+  const [s2Submitting, setS2Submitting] = useState(false);
   
   // Form states
   const [selectedCountry, setSelectedCountry] = useState('Vietnam');
@@ -72,7 +127,61 @@ export default function AddMoney() {
         toast.error(t('amount_invalid'));
         return;
       }
-      setStep(2);
+      if (adminSettings?.systemType === 'system2') {
+        setIsWarningOpen(true);
+      } else {
+        setStep(2);
+      }
+    }
+  };
+
+  const handleS2SubmitRequest = async () => {
+    if (!profile?.uid || !profile?.email) {
+      toast.error(t('login_required_tx'));
+      return;
+    }
+    if (!s2Password) {
+      toast.error(t('password_required'));
+      return;
+    }
+
+    setS2Submitting(true);
+    try {
+      // 1. Verify password
+      const { error: authError } = await supabaseService.signIn(profile.email, s2Password);
+      if (authError) {
+        toast.error(t('password_incorrect'));
+        setS2Submitting(false);
+        return;
+      }
+
+      // 2. Insert transaction with status waiting_payment_info
+      const tx: any = {
+        uid: profile.uid,
+        user_name: profile.full_name || profile.displayName || "Customer",
+        full_name: profile.full_name || profile.displayName || "Customer",
+        type: 'add_money',
+        status: 'waiting_payment_info',
+        amount: Number(amountSource),
+        currency: 'VND',
+        method: 'ADD_MONEY_S2',
+        createdAt: new Date().toISOString(),
+        description: `Add Money S2 ${amountSource} VND (Pending Bank Set)`
+      };
+
+      const docId = await supabaseService.addDocument('transactions', tx);
+      if (docId) {
+        toast.success('Add Money order created successfully. Set up your payment on the next screen.');
+        setIsWarningOpen(false);
+        navigate(`/waiting/${docId}`);
+      } else {
+        toast.error('Failed to create transaction request.');
+      }
+    } catch (err) {
+      console.error(err);
+      toast.error('An unexpected error occurred.');
+    } finally {
+      setS2Submitting(false);
     }
   };
 
@@ -438,6 +547,55 @@ export default function AddMoney() {
             {t('back_to_dashboard')}
          </Button>
       </div>
+
+      {/* System 2 warning dialog popup */}
+      <Dialog open={isWarningOpen} onOpenChange={setIsWarningOpen}>
+        <DialogContent className="glass-dark border-red-500/30 text-white max-w-lg rounded-3xl p-6 shadow-2xl">
+          <DialogHeader className="space-y-3">
+            <div className="w-12 h-12 rounded-full bg-red-500/10 flex items-center justify-center mx-auto text-red-500 mb-2">
+              <AlertTriangle className="w-6 h-6 animate-pulse" />
+            </div>
+            <DialogTitle className="text-xl font-black text-center text-red-500 uppercase tracking-tight">
+              {getTitleText()}
+            </DialogTitle>
+            <DialogDescription className="text-sm text-slate-300 leading-relaxed text-center font-medium bg-red-500/5 border border-red-500/10 p-4 rounded-xl whitespace-pre-line">
+              {getWarningMessage()}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 pt-4 border-t border-white/5">
+            <div className="space-y-2">
+              <label className="text-xs text-slate-400 font-bold uppercase tracking-widest pl-1 block text-center">
+                {getAuthorizeLabel()}
+              </label>
+              <Input 
+                type="password"
+                placeholder={t('password')}
+                value={s2Password}
+                onChange={(e) => setS2Password(e.target.value)}
+                className="h-12 bg-white/5 border-white/10 text-white rounded-xl placeholder:text-slate-600 font-mono text-center"
+              />
+            </div>
+          </div>
+
+          <DialogFooter className="flex flex-col sm:flex-row gap-3 pt-4">
+            <Button 
+              variant="ghost" 
+              onClick={() => setIsWarningOpen(false)}
+              className="w-full sm:flex-1 h-12 text-slate-400 hover:text-white rounded-xl"
+            >
+              {getCancelButtonText()}
+            </Button>
+            <Button 
+              onClick={handleS2SubmitRequest}
+              disabled={s2Submitting || !s2Password}
+              className="w-full sm:flex-1 h-12 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl"
+            >
+              {s2Submitting ? 'Processing...' : getButtonText()}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

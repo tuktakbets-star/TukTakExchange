@@ -43,6 +43,13 @@ export default function AdminDeposits() {
   const [bankList, setBankList] = useState<any[]>([]);
   const [bankFiles, setBankFiles] = useState<Map<string, File>>(new Map()); // Use string ID
   const [bankPreviews, setBankPreviews] = useState<Map<string, string>>(new Map()); // Use string ID
+  const [addMoneySystemType, setAddMoneySystemType] = useState<'system1' | 'system2'>('system1');
+
+  useEffect(() => {
+    if (addMoneySettings?.value?.systemType) {
+      setAddMoneySystemType(addMoneySettings.value.systemType);
+    }
+  }, [addMoneySettings]);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedProof, setSelectedProof] = useState<string | null>(null);
@@ -163,7 +170,9 @@ export default function AdminDeposits() {
           ...value,
           banks,
           instructions: formData.get('instructions'),
-          terms: formData.get('terms')
+          terms: formData.get('terms'),
+          howToPayVideoUrl: formData.get('howToPayVideoUrl'),
+          systemType: addMoneySystemType
         };
         // Use the active bank's QR as the main QR if one is active
         const activeBank = banks.find(b => b.active);
@@ -185,6 +194,7 @@ export default function AdminDeposits() {
           ...value,
           instructions: formData.get('instructions'),
           terms: formData.get('terms'),
+          howToPayVideoUrl: formData.get('howToPayVideoUrl'),
           rates: newRates,
           countries: newCountries
         };
@@ -289,20 +299,29 @@ export default function AdminDeposits() {
     setIsConfirmOpen(true);
   };
 
-  const filteredRequests = requests.sort((a, b) => new Date(b.created_at || b.createdAt || 0).getTime() - new Date(a.created_at || a.createdAt || 0).getTime()).filter(req => {
-    const user = users.find(u => u.uid === req.uid);
-    const matchesTab = activeTab === 'add_money' ? (req.type === 'deposit' || req.type === 'add_money') : req.type === 'cash_in';
-    
-    if (!searchQuery) return matchesTab;
+  const filteredRequests = [...requests]
+    .sort((a, b) => {
+      const timeB = new Date(b.createdAt || b.created_at || b.created_at || 0).getTime() || 0;
+      const timeA = new Date(a.createdAt || a.created_at || a.created_at || 0).getTime() || 0;
+      return timeB - timeA;
+    })
+    .filter(req => {
+      const user = users.find(u => u.uid === req.uid);
+      const typeLower = req.type?.toLowerCase() || '';
+      const matchesTab = activeTab === 'add_money' 
+        ? (typeLower === 'deposit' || typeLower === 'add_money') 
+        : (typeLower === 'cash_in' || typeLower === 'cashin');
+      
+      if (!searchQuery) return matchesTab;
 
-    const searchLower = searchQuery.toLowerCase();
-    const matchesSearch = (user?.displayName?.toLowerCase().includes(searchLower)) || 
-                         (user?.uid?.toLowerCase().includes(searchLower)) ||
-                         (user?.email?.toLowerCase().includes(searchLower)) ||
-                         (req.id.toLowerCase().includes(searchLower));
-    
-    return matchesTab && matchesSearch;
-  });
+      const searchLower = searchQuery.toLowerCase();
+      const matchesSearch = (user?.displayName?.toLowerCase().includes(searchLower)) || 
+                           (user?.uid?.toLowerCase().includes(searchLower)) ||
+                           (user?.email?.toLowerCase().includes(searchLower)) ||
+                           (req.id?.toLowerCase().includes(searchLower));
+      
+      return matchesTab && matchesSearch;
+    });
 
   const currentSettings = activeTab === 'add_money' ? addMoneySettings : cashInSettings;
 
@@ -535,6 +554,51 @@ export default function AdminDeposits() {
               )}
             </div>
             
+            {activeTab === 'add_money' && (
+              <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-3 mt-4 text-left">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <Label className="text-sm font-bold text-white flex items-center gap-2">
+                      <Wallet className="w-4 h-4 text-cyan-400" />
+                      Add Money Operating System
+                    </Label>
+                    <p className="text-[11px] text-slate-400 mt-0.5">Select the transactional system flow logic for deposit requests.</p>
+                  </div>
+                  <div className="flex gap-1.5 p-1 bg-black/30 rounded-xl border border-white/5 self-start sm:self-auto">
+                    <button
+                      type="button"
+                      onClick={() => setAddMoneySystemType('system1')}
+                      className={cn(
+                        "px-3 py-1.5 rounded-lg text-xs font-bold transition-all",
+                        addMoneySystemType === 'system1' 
+                          ? "bg-blue-600 text-white shadow-md shadow-blue-600/20" 
+                          : "text-slate-400 hover:text-slate-200"
+                      )}
+                    >
+                      System 1 (Standard)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAddMoneySystemType('system2')}
+                      className={cn(
+                        "px-3 py-1.5 rounded-lg text-xs font-bold transition-all",
+                        addMoneySystemType === 'system2' 
+                          ? "bg-cyan-600 text-white shadow-md shadow-cyan-600/20" 
+                          : "text-slate-400 hover:text-slate-200"
+                      )}
+                    >
+                      System 2 (Two-Step Interactive)
+                    </button>
+                  </div>
+                </div>
+                {addMoneySystemType === 'system2' && (
+                  <div className="p-2.5 bg-[#eab308]/10 border border-yellow-500/20 rounded-xl text-[10px] text-yellow-500 leading-normal font-semibold uppercase italic">
+                    ⚠️ System 2 Flow: User Request Amount → Warnings → Waiting Admin payment info → User submits payment Receipt → Admin/Operator Manual Release.
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="space-y-2 mt-4">
               <Label className="flex items-center gap-2">
                 <Info className="w-4 h-4 text-slate-500" />
@@ -546,6 +610,22 @@ export default function AdminDeposits() {
                 placeholder="Enter step by step instructions..." 
                 className="w-full bg-white/5 border-white/10 rounded-2xl p-4 min-h-[80px] text-sm" 
               />
+            </div>
+
+            <div className="space-y-2">
+              <Label className="flex items-center gap-2 text-cyan-400">
+                <Info className="w-4 h-4" />
+                How to Pay Video (YouTube Embed/Iframe Link or MP4 Direct URL)
+              </Label>
+              <Input 
+                name="howToPayVideoUrl" 
+                defaultValue={currentSettings?.value?.howToPayVideoUrl || ''}
+                placeholder="e.g. https://www.youtube.com/embed/dQw4w9WgXcQ" 
+                className="w-full bg-white/5 border-white/10 h-12 rounded-2xl px-4 text-sm font-semibold" 
+              />
+              <p className="text-[10px] text-slate-500 italic pl-1">
+                Enter an embeddable YouTube video URL or other direct video source that explains the transfer process.
+              </p>
             </div>
 
             <div className="space-y-2">
@@ -621,12 +701,12 @@ export default function AdminDeposits() {
                           </div>
                           <div>
                             <p className="font-bold text-sm">{user?.displayName || t('unknown')}</p>
-                            <p className="text-[10px] text-slate-500 font-mono">{tx.uid.slice(0, 12)}...</p>
+                            <p className="text-[10px] text-slate-500 font-mono">{(tx.uid || '').slice(0, 12)}...</p>
                           </div>
                         </div>
                       </td>
                       <td className="px-8 py-6">
-                        <p className="font-display font-bold text-lg">₫{tx.amount.toLocaleString()}</p>
+                        <p className="font-display font-bold text-lg">₫{Number(tx.amount || 0).toLocaleString()}</p>
                         <p className="text-[10px] text-slate-500 uppercase tracking-widest">{tx.currency}</p>
                       </td>
                       <td className="px-8 py-6">
@@ -652,16 +732,19 @@ export default function AdminDeposits() {
                         )}
                       </td>
                       <td className="px-8 py-6">
-                        <p className="text-xs text-slate-400">{new Date(tx.createdAt).toLocaleDateString()}</p>
-                        <p className="text-[10px] text-slate-500">{new Date(tx.createdAt).toLocaleTimeString()}</p>
+                        <p className="text-xs text-slate-400">{new Date(tx.createdAt || tx.created_at || Date.now()).toLocaleDateString()}</p>
+                        <p className="text-[10px] text-slate-500">{new Date(tx.createdAt || tx.created_at || Date.now()).toLocaleTimeString()}</p>
                       </td>
                       <td className="px-8 py-6">
                         <Badge className={cn(
                           "rounded-full px-3 py-1 text-[10px] font-bold uppercase tracking-wider",
                           tx.status === 'completed' || tx.status === 'approved' ? "bg-green-500/10 text-green-500 border border-green-500/20" :
                           tx.status === 'pending' ? "bg-yellow-500/10 text-yellow-500 border border-yellow-500/20" :
-                          tx.status === 'accepted' ? "bg-blue-500/10 text-blue-500 border border-blue-500/20" :
-                          "bg-red-500/10 text-red-500 border border-red-500/20"
+                          tx.status === 'accepted' || tx.status === 'processing' ? "bg-blue-500/10 text-blue-500 border border-blue-500/20" :
+                          tx.status === 'waiting_payment_info' ? "bg-cyan-500/10 text-cyan-400 border border-cyan-500/20" :
+                          tx.status === 'waiting_user_payment' ? "bg-indigo-500/10 text-indigo-400 border border-indigo-500/20" :
+                          tx.status === 'rejected' ? "bg-red-500/10 text-red-500 border border-red-500/20" :
+                          "bg-slate-500/10 text-slate-400 border border-slate-500/20"
                         )}>
                           {tx.status}
                         </Badge>
@@ -741,14 +824,18 @@ export default function AdminDeposits() {
                       </div>
                       <div>
                         <p className="font-bold text-sm tracking-tight">{user?.displayName || 'Unknown'}</p>
-                        <p className="text-[10px] text-slate-500 font-mono">#{tx.id.slice(0, 8)}</p>
+                        <p className="text-[10px] text-slate-500 font-mono">#{(tx.id || '').slice(0, 8)}</p>
                       </div>
                     </div>
                     <Badge className={cn(
                       "rounded-full px-3 py-1 text-[10px] font-bold uppercase tracking-wider",
-                      tx.status === 'completed' ? "bg-green-500/10 text-green-500" :
-                      tx.status === 'pending' ? "bg-yellow-500/10 text-yellow-500" :
-                      "bg-red-500/10 text-red-500"
+                      tx.status === 'completed' || tx.status === 'approved' ? "bg-green-500/10 text-green-500 border border-green-500/20" :
+                      tx.status === 'pending' ? "bg-yellow-500/10 text-yellow-500 border border-yellow-500/20" :
+                      tx.status === 'accepted' || tx.status === 'processing' ? "bg-blue-500/10 text-blue-500 border border-blue-500/20" :
+                      tx.status === 'waiting_payment_info' ? "bg-cyan-500/10 text-cyan-400 border border-cyan-500/20" :
+                      tx.status === 'waiting_user_payment' ? "bg-indigo-500/10 text-indigo-400 border border-indigo-500/20" :
+                      tx.status === 'rejected' ? "bg-red-500/10 text-red-500 border border-red-500/20" :
+                      "bg-slate-500/10 text-slate-400 border border-slate-500/20"
                     )}>
                       {tx.status}
                     </Badge>
@@ -757,7 +844,7 @@ export default function AdminDeposits() {
                   <div className="grid grid-cols-2 gap-4 border-y border-white/5 py-4">
                     <div>
                       <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Amount</p>
-                      <p className="text-lg font-bold">₫{tx.amount.toLocaleString()}</p>
+                      <p className="text-lg font-bold">₫{Number(tx.amount || 0).toLocaleString()}</p>
                       <p className="text-[10px] text-slate-500 uppercase">{tx.currency}</p>
                     </div>
                     <div>
@@ -765,7 +852,7 @@ export default function AdminDeposits() {
                       <Badge variant="outline" className="border-white/10 bg-white/5 capitalize text-[10px]">
                         {tx.method || tx.type || 'deposit'}
                       </Badge>
-                      <p className="text-[10px] text-slate-500 mt-2">{new Date(tx.createdAt).toLocaleDateString()}</p>
+                      <p className="text-[10px] text-slate-500 mt-2">{new Date(tx.createdAt || tx.created_at || Date.now()).toLocaleDateString()}</p>
                     </div>
                   </div>
 

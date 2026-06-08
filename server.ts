@@ -515,9 +515,10 @@ async function startServer() {
             return;
           }
 
-          // Check if already claimed OR no longer pending
+          // Check if already claimed OR no longer pending/waiting_payment_info
           const currentAssignee = tx.assigned_sub_admin_id || tx.assignedSubAdminId;
-          if (currentAssignee || tx.status !== 'pending') {
+          const isValidStatus = tx.status === 'pending' || tx.status === 'waiting_payment_info';
+          if (currentAssignee || !isValidStatus) {
             log(`⏳ Already claimed or processing: ${txId} (Status: ${tx.status}, Assigned: ${currentAssignee})`);
             await sendMsg(TELEGRAM_BOT_TOKEN, cb.from.id, "⏳ দুঃখিত, এটি অলরেডি অন্য একজন ক্লেইম করেছেন বা প্রোসেসিং হচ্ছে।");
             return;
@@ -534,9 +535,17 @@ async function startServer() {
 
           // DB Update
           log(`✍️ Updating DB for Claim: ${txId} by ${subAdmin.full_name}`);
+          let targetClaimStatus = 'accepted';
+          if (txType === 'add_money' || txType === 'deposit') {
+            const { data: settings } = await supabase.from('admin_settings').select('value').eq('key', 'add_money_settings').maybeSingle();
+            if (settings?.value?.systemType === 'system2') {
+              targetClaimStatus = 'waiting_payment_info';
+            }
+          }
+
           const { error: upError } = await supabase.from('transactions').update({ 
             assigned_sub_admin_id: subAdmin.id, 
-            status: 'pending', 
+            status: targetClaimStatus, 
             claim_time: new Date().toISOString(),
             updated_at: new Date().toISOString(),
             reclaim_notified: false

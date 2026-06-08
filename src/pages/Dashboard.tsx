@@ -63,7 +63,7 @@ const data = [
 
 export default function Dashboard() {
   const { profile } = useAuth();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [wallets, setWallets] = useState<any[]>([]);
   const [transactions, setTransactions] = useState<any[]>([]);
   const [activeTransactions, setActiveTransactions] = useState<any[]>([]);
@@ -82,7 +82,7 @@ export default function Dashboard() {
     const fetchData = async () => {
       const activeData = await supabaseService.getCollection('transactions', [
         where('uid', '==', profile.uid),
-        where('status', 'in', ['pending', 'accepted', 'processing', 'paid', 'waiting_confirmation', 'mark_as_paid', 'disputed']),
+        where('status', 'in', ['pending', 'accepted', 'processing', 'paid', 'waiting_confirmation', 'mark_as_paid', 'disputed', 'waiting_payment_info', 'waiting_user_payment']),
         orderBy('createdAt', 'desc')
       ]);
       setActiveTransactions(activeData || []);
@@ -114,7 +114,7 @@ export default function Dashboard() {
       'transactions',
       [
         where('uid', '==', profile.uid), 
-        where('status', 'in', ['pending', 'accepted', 'processing', 'paid', 'waiting_confirmation', 'mark_as_paid', 'disputed']),
+        where('status', 'in', ['pending', 'accepted', 'processing', 'paid', 'waiting_confirmation', 'mark_as_paid', 'disputed', 'waiting_payment_info', 'waiting_user_payment']),
         orderBy('createdAt', 'desc')
       ],
       (data) => setActiveTransactions(data)
@@ -168,7 +168,7 @@ export default function Dashboard() {
   const totalBalanceVND = wallets.reduce((acc, curr) => acc + curr.balance, 0);
 
   const handleTransactionClick = (tx: any) => {
-    const activeStatuses = ['pending', 'accepted', 'processing', 'paid', 'waiting_confirmation', 'mark_as_paid', 'disputed'];
+    const activeStatuses = ['pending', 'accepted', 'processing', 'paid', 'waiting_confirmation', 'mark_as_paid', 'disputed', 'waiting_payment_info', 'waiting_user_payment'];
     if (activeStatuses.includes(tx.status)) {
       navigate(`/waiting/${tx.id}`);
     } else {
@@ -265,7 +265,9 @@ export default function Dashboard() {
                       <div>
                         <p className="text-sm font-bold">{tx.type === 'exchange' ? t('currency_exchange') : tx.type.toUpperCase()}</p>
                         <p className="text-[10px] text-slate-400">
-                          {(tx.status === 'paid' || tx.status === 'waiting_confirmation' || tx.status === 'mark_as_paid') ? t('status_action_required') : 
+                          {tx.status === 'waiting_payment_info' ? (i18n.language === 'bn' ? 'অপারেটর পেমেন্ট মেথড সেট আপ করছে' : 'Operator setting up payment method') :
+                           tx.status === 'waiting_user_payment' ? (i18n.language === 'bn' ? 'টাকা ট্রান্সফার করুন এবং স্ক্রিনশট দিন' : 'Transfer money & upload screenshot') :
+                           (tx.status === 'paid' || tx.status === 'waiting_confirmation' || tx.status === 'mark_as_paid') ? t('status_action_required') : 
                            (tx.status === 'accepted' || tx.status === 'processing') ? t('status_agent_assigned') : 
                            tx.status === 'disputed' ? t('status_under_investigation') : t('status_awaiting_agent')}
                         </p>

@@ -131,9 +131,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           return res.status(200).json({ success: false, reason: 'order_not_found' });
         }
 
-        // Check if already claimed OR if status is not pending
+        // Check if already claimed OR if status is not pending/waiting_payment_info
         const currentAssignee = tx.assigned_sub_admin_id || tx.assignedSubAdminId;
-        if (currentAssignee || tx.status !== 'pending') {
+        const isValidStatus = tx.status === 'pending' || tx.status === 'waiting_payment_info';
+        if (currentAssignee || !isValidStatus) {
           console.log(`⏳ Already claimed or processing: ${txId} (Status: ${tx.status}, Assigned: ${currentAssignee})`);
           await sendMsg(TELEGRAM_BOT_TOKEN, cb.from.id, "⏳ দুঃখিত, এটি অলরেডি অন্য একজন ক্লেইম করেছেন বা প্রোসেসিং হচ্ছে।");
           return res.status(200).json({ success: false, reason: 'already_claimed' });
@@ -150,9 +151,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
         // Update database with assignment details
         console.log(`✍️ Updating DB for Claim: ${txId} by ${subAdmin.full_name}`);
+        let targetClaimStatus = 'accepted';
+        if (txType === 'add_money' || txType === 'deposit') {
+          const { data: settings } = await supabase.from('admin_settings').select('value').eq('key', 'add_money_settings').maybeSingle();
+          if (settings?.value?.systemType === 'system2') {
+            targetClaimStatus = 'waiting_payment_info';
+          }
+        }
+
         const { error: upError } = await supabase.from('transactions').update({ 
           assigned_sub_admin_id: subAdmin.id, 
-          status: 'pending', 
+          status: targetClaimStatus, 
           claim_time: new Date().toISOString(),
           updated_at: new Date().toISOString(),
           reclaim_notified: false

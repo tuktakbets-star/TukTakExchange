@@ -18,7 +18,8 @@ import {
   FileText,
   Clock,
   ArrowRight,
-  MessageSquare
+  MessageSquare,
+  Building
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -51,6 +52,108 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
   const [loading, setLoading] = useState(true);
   const [operator, setOperator] = useState<any>(null);
 
+  // System 2 states
+  const [activeSystem, setActiveSystem] = useState<'system1' | 'system2'>('system1');
+  const [isPaymentInfoModalOpen, setIsPaymentInfoModalOpen] = useState(false);
+  const [adminBankName, setAdminBankName] = useState('');
+  const [adminAccountHolder, setAdminAccountHolder] = useState('');
+  const [adminAccountNumber, setAdminAccountNumber] = useState('');
+  const [adminTransactionMessage, setAdminTransactionMessage] = useState('');
+  const [adminPaymentQrFile, setAdminPaymentQrFile] = useState<File | null>(null);
+  const [adminPaymentQrPreview, setAdminPaymentQrPreview] = useState<string | null>(null);
+  const [configuredBanks, setConfiguredBanks] = useState<any[]>([]);
+
+  useEffect(() => {
+    // Sync configurations
+    const unsubSettings = supabaseService.subscribeToCollection('admin_settings', [], (data) => {
+      const amInfo = data.find((s: any) => s.key === 'add_money_settings');
+      if (amInfo && amInfo.value) {
+        if (amInfo.value.banks) {
+          setConfiguredBanks(amInfo.value.banks);
+        }
+        if (amInfo.value.systemType) {
+          setActiveSystem(amInfo.value.systemType);
+        }
+      }
+    });
+    return () => {
+      unsubSettings();
+    };
+  }, [isPaymentInfoModalOpen]);
+
+  const handleToggleSystem = async (sys: 'system1' | 'system2') => {
+    setActiveSystem(sys);
+    toast.loading('Switching system...', { id: 'sys-switch' });
+    try {
+      const { data: list } = await supabaseService.client.from('admin_settings').select('*').eq('key', 'add_money_settings').maybeSingle();
+      if (list) {
+        const val = list.value || {};
+        val.systemType = sys;
+        await supabaseService.updateDocument('admin_settings', list.id, { value: val });
+        toast.success(`Switched to ${sys === 'system1' ? 'System 1' : 'System 2'} successfully`, { id: 'sys-switch' });
+      } else {
+        await supabaseService.addDocument('admin_settings', { key: 'add_money_settings', value: { systemType: sys, banks: [] } });
+        toast.success(`Switched to ${sys === 'system1' ? 'System 1' : 'System 2'} successfully`, { id: 'sys-switch' });
+      }
+    } catch (e: any) {
+      toast.error('Failed to change system: ' + e.message, { id: 'sys-switch' });
+    }
+  };
+
+  const handleSelectPreconfiguredBank = (bankId: string) => {
+    const bank = configuredBanks.find(b => b.id === bankId);
+    if (bank) {
+      setAdminBankName(bank.bankName || '');
+      setAdminAccountHolder(bank.accountHolder || '');
+      setAdminAccountNumber(bank.accountNumber || '');
+      setAdminPaymentQrPreview(bank.qrUrl || '');
+    }
+  };
+
+  const handleSubmitPaymentInfo = async () => {
+    if (!selectedOrder) return;
+    if (!adminBankName || !adminAccountHolder || !adminAccountNumber) {
+      toast.error('Please fill in bank name, account holder, and account number!');
+      return;
+    }
+
+    setIsSubmitting(true);
+    toast.loading('Submitting payment instructions...', { id: 'provide-payment-info' });
+
+    try {
+      let qrUrl = adminPaymentQrPreview || '';
+      if (adminPaymentQrFile) {
+        qrUrl = await supabaseService.uploadFile(adminPaymentQrFile);
+      }
+
+      const updateData = {
+        status: 'waiting_user_payment',
+        assigned_sub_admin_id: operator?.id || null,
+        admin_bank_name: adminBankName,
+        admin_account_holder: adminAccountHolder,
+        admin_account_number: adminAccountNumber,
+        admin_transaction_message: adminTransactionMessage,
+        admin_payment_qr: qrUrl,
+        payment_info_provided_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      };
+
+      const res = await supabaseService.updateDocument('transactions', selectedOrder.id, updateData);
+      
+      if (res.success) {
+        toast.success('Payment details provided. Awaiting customer deposit!', { id: 'provide-payment-info' });
+        setIsPaymentInfoModalOpen(false);
+        fetchData();
+      } else {
+        toast.error('Failed to submit details.', { id: 'provide-payment-info' });
+      }
+    } catch (err: any) {
+      toast.error('Error: ' + err.message, { id: 'provide-payment-info' });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   useEffect(() => {
     fetchData();
   }, [statusFilter, type]);
@@ -69,7 +172,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
     ];
     if (statusFilter === 'pending') {
       // Fetch pending, accepted, processing, and waiting confirmation
-      constraints.push(where('status', 'in', ['pending', 'accepted', 'processing', 'waiting_confirmation', 'mark_as_paid']));
+      constraints.push(where('status', 'in', ['pending', 'accepted', 'processing', 'waiting_confirmation', 'mark_as_paid', 'waiting_payment_info', 'waiting_user_payment']));
     } else if (statusFilter !== 'all') {
       constraints.push(where('status', '==', statusFilter));
     }
@@ -349,7 +452,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                 {orders
                   .filter(o => {
                     if (statusFilter === 'pending') {
-                      return o.status === 'pending' || o.status === 'accepted' || o.status === 'processing' || o.status === 'waiting_confirmation' || o.status === 'mark_as_paid';
+                      return o.status === 'pending' || o.status === 'accepted' || o.status === 'processing' || o.status === 'waiting_confirmation' || o.status === 'mark_as_paid' || o.status === 'waiting_payment_info' || o.status === 'waiting_user_payment';
                     }
                     if (statusFilter === 'all') return true;
                     return o.status === statusFilter;
@@ -412,9 +515,13 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                             order.status === 'processing' && "bg-indigo-500/10 text-indigo-500",
                             (order.status === 'waiting_confirmation' || order.status === 'mark_as_paid') && "bg-purple-500/10 text-purple-500",
                             (order.status === 'completed' || order.status === 'approved') && "bg-green-500/10 text-green-500",
-                            order.status === 'disputed' && "bg-red-500/10 text-red-500"
+                            order.status === 'disputed' && "bg-red-500/10 text-red-500",
+                            order.status === 'waiting_payment_info' && "bg-indigo-600/10 text-cyan-400 border border-cyan-500/20",
+                            order.status === 'waiting_user_payment' && "bg-amber-500/10 text-amber-400 border border-amber-500/20 animate-pulse"
                           )}>
-                            {(order.status === 'waiting_confirmation' || order.status === 'mark_as_paid') ? 'WAITING USER' : 
+                            {order.status === 'waiting_payment_info' ? 'PROVIDE INFO' :
+                             order.status === 'waiting_user_payment' ? 'AWAITING USER' :
+                             (order.status === 'waiting_confirmation' || order.status === 'mark_as_paid') ? 'WAITING USER' : 
                              (order.status === 'pending' && order.assigned_sub_admin_id) ? 'ASSIGNED' :
                              order.status === 'accepted' ? 'CLAIMED' :
                              order.status?.toUpperCase()}
@@ -446,8 +553,28 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                        </button>
                     </td>
                     <td className="px-6 py-5 text-right">
-                      {(order.status === 'pending' || order.status === 'accepted' || order.status === 'processing') ? (
+                      {(order.status === 'pending' || order.status === 'accepted' || order.status === 'processing' || order.status === 'waiting_payment_info' || order.status === 'waiting_user_payment') ? (
                         <div className="flex items-center justify-end gap-2">
+                           {order.status === 'waiting_payment_info' && (
+                             <Button 
+                               onClick={() => {
+                                 setSelectedOrder(order);
+                                 setAdminBankName('');
+                                 setAdminAccountHolder('');
+                                 setAdminAccountNumber('');
+                                 setAdminTransactionMessage('');
+                                 setAdminPaymentQrPreview('');
+                                 setAdminPaymentQrFile(null);
+                                 setIsPaymentInfoModalOpen(true);
+                               }}
+                               className="h-9 px-4 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl text-xs font-bold animate-pulse"
+                             >
+                               Accept & Set Bank
+                             </Button>
+                           )}
+                           {order.status === 'waiting_user_payment' && (
+                             <span className="text-xs font-semibold text-amber-500 italic block mr-2 animate-pulse">Awaiting Payment...</span>
+                           )}
                            {order.status === 'pending' && !(order.assigned_sub_admin_id || order.assignedSubAdminId) && (
                              <Button 
                               onClick={() => {
@@ -492,7 +619,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                                 Finalize
                              </Button>
                            )}
-                           {(order.status === 'accepted' || order.status === 'processing' || order.status === 'waiting_confirmation' || order.status === 'mark_as_paid') && (
+                           {(order.status === 'accepted' || order.status === 'processing' || order.status === 'waiting_confirmation' || order.status === 'mark_as_paid' || order.status === 'waiting_user_payment') && (
                              <Button 
                                onClick={() => navigate(`/operator/appeal/${order.id}`)}
                                variant="ghost"
@@ -502,16 +629,18 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                                <MessageSquare className="w-4 h-4" />
                              </Button>
                            )}
-                           <Button 
-                            onClick={() => {
-                              setSelectedOrder(order);
-                              setIsRejectModalOpen(true);
-                            }}
-                            variant="dark" 
-                            className="h-9 px-4 bg-[#ef4444]/10 text-red-500 border-red-500/20 hover:bg-red-500/20 rounded-xl text-xs font-bold"
-                           >
-                             Reject
-                           </Button>
+                           {(order.status === 'pending' || order.status === 'waiting_payment_info') && (
+                             <Button 
+                              onClick={() => {
+                                setSelectedOrder(order);
+                                setIsRejectModalOpen(true);
+                              }}
+                              variant="dark" 
+                              className="h-9 px-4 bg-[#ef4444]/10 text-red-500 border-red-500/20 hover:bg-red-500/20 rounded-xl text-xs font-bold"
+                             >
+                               Reject
+                             </Button>
+                           )}
                         </div>
                       ) : (
                         <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest italic">Action Taken</span>
@@ -530,7 +659,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
             {orders
               .filter(o => {
                 if (statusFilter === 'pending') {
-                  return o.status === 'pending' || o.status === 'accepted' || o.status === 'processing' || o.status === 'waiting_confirmation' || o.status === 'mark_as_paid';
+                  return o.status === 'pending' || o.status === 'accepted' || o.status === 'processing' || o.status === 'waiting_confirmation' || o.status === 'mark_as_paid' || o.status === 'waiting_payment_info' || o.status === 'waiting_user_payment';
                 }
                 if (statusFilter === 'all') return true;
                 return o.status === statusFilter;
@@ -572,7 +701,9 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                     (order.status === 'completed' || order.status === 'approved') && "bg-green-500/10 text-green-500",
                     order.status === 'disputed' && "bg-red-500/10 text-red-500"
                   )}>
-                    {(order.status === 'waiting_confirmation' || order.status === 'mark_as_paid') ? 'WAITING USER' : 
+                    {order.status === 'waiting_payment_info' ? 'PROVIDE INFO' :
+                     order.status === 'waiting_user_payment' ? 'AWAITING USER' :
+                     (order.status === 'waiting_confirmation' || order.status === 'mark_as_paid') ? 'WAITING USER' : 
                      (order.status === 'pending' && order.assigned_sub_admin_id) ? 'ASSIGNED' :
                      order.status === 'accepted' ? 'CLAIMED' :
                      order.status?.toUpperCase()}
@@ -601,8 +732,30 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                 </div>
 
                   <div className="flex gap-2 border-t border-white/5 pt-4 font-bold">
-                    {(order.status === 'pending' || order.status === 'accepted' || order.status === 'processing') ? (
+                    {(order.status === 'pending' || order.status === 'accepted' || order.status === 'processing' || order.status === 'waiting_payment_info' || order.status === 'waiting_user_payment') ? (
                       <>
+                        {order.status === 'waiting_payment_info' && (
+                          <Button 
+                            onClick={() => {
+                              setSelectedOrder(order);
+                              setAdminBankName('');
+                              setAdminAccountHolder('');
+                              setAdminAccountNumber('');
+                              setAdminTransactionMessage('');
+                              setAdminPaymentQrPreview('');
+                              setAdminPaymentQrFile(null);
+                              setIsPaymentInfoModalOpen(true);
+                            }}
+                            className="flex-1 h-11 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl text-xs animate-pulse"
+                          >
+                            Set Bank Info
+                          </Button>
+                        )}
+                        {order.status === 'waiting_user_payment' && (
+                          <div className="flex-1 flex items-center justify-center p-2 rounded-xl bg-amber-500/10 border border-amber-500/20">
+                            <span className="text-xs font-semibold text-amber-500 italic animate-pulse">Awaiting Payment...</span>
+                          </div>
+                        )}
                         {order.status === 'pending' && !(order.assigned_sub_admin_id || order.assignedSubAdminId) && (
                           <Button 
                             onClick={() => {
@@ -647,7 +800,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                             Finalize
                           </Button>
                         )}
-                        {(order.status === 'accepted' || order.status === 'processing' || order.status === 'waiting_confirmation' || order.status === 'mark_as_paid') && (
+                        {(order.status === 'accepted' || order.status === 'processing' || order.status === 'waiting_confirmation' || order.status === 'mark_as_paid' || order.status === 'waiting_user_payment') && (
                           <Button 
                             onClick={() => navigate(`/operator/appeal/${order.id}`)}
                             className="h-11 px-4 bg-blue-500 hover:bg-blue-400 text-white rounded-xl text-xs font-bold shadow-lg shadow-blue-500/20 flex gap-2 items-center justify-center"
@@ -656,17 +809,19 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                             Chat
                           </Button>
                         )}
-                        <Button 
-                        onClick={() => {
-                          setSelectedOrder(order);
-                          setIsRejectModalOpen(true);
-                        }}
-                        className="flex-1 h-11 bg-red-600/10 text-red-500 border border-red-500/20 hover:bg-red-500/20 rounded-xl text-xs"
-                      >
-                        Reject
-                      </Button>
-                    </>
-                  ) : (
+                        {(order.status === 'pending' || order.status === 'waiting_payment_info') && (
+                          <Button 
+                            onClick={() => {
+                              setSelectedOrder(order);
+                              setIsRejectModalOpen(true);
+                            }}
+                            className="flex-1 h-11 bg-red-600/10 text-red-500 border border-red-500/20 hover:bg-red-500/20 rounded-xl text-xs"
+                          >
+                            Reject
+                          </Button>
+                        )}
+                      </>
+                    ) : (
                     <div className="w-full h-11 flex items-center justify-center bg-white/5 rounded-xl border border-white/5">
                       <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest italic">Action Taken</span>
                     </div>
@@ -910,6 +1065,127 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
              >
                {isSubmitting ? 'Processing...' : 'Yes, Complete Order'}
              </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* System 2 - Set Payment Info Dialog */}
+      <Dialog open={isPaymentInfoModalOpen} onOpenChange={setIsPaymentInfoModalOpen}>
+        <DialogContent className="max-w-md bg-[#0F141C] border border-white/10 text-white rounded-3xl p-6">
+          <DialogHeader>
+            <DialogTitle className="text-xl font-bold flex items-center gap-2">
+              <Building className="w-5 h-5 text-cyan-400" />
+              Submit Payment Instructions
+            </DialogTitle>
+            <p className="text-slate-400 text-xs">
+              Provide the account or payment destination details so the client knows where to transfer the money.
+            </p>
+          </DialogHeader>
+
+          <div className="space-y-4 my-4 text-left">
+            {configuredBanks && configuredBanks.length > 0 && (
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Select From Configured Banks</label>
+                <select
+                  onChange={(e) => handleSelectPreconfiguredBank(e.target.value)}
+                  className="w-full h-11 bg-white/5 border border-white/10 px-4 rounded-xl text-xs font-semibold focus:ring-1 focus:ring-cyan-500"
+                  defaultValue=""
+                >
+                  <option value="" className="bg-[#0F141C] text-slate-400">-- Choose Preconfigured Bank --</option>
+                  {configuredBanks.map((b: any) => (
+                    <option key={b.id || b.bankName} value={b.id} className="bg-[#0F141C] text-white">
+                      {b.bankName} - {b.accountNumber} ({b.accountHolder})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Bank / Wallet Name</label>
+              <Input
+                placeholder="e.g. Bkash, Nagad, City Bank"
+                value={adminBankName}
+                onChange={(e) => setAdminBankName(e.target.value)}
+                className="h-11 bg-white/5 border-white/10 text-slate-100 rounded-xl text-xs font-semibold focus:ring-cyan-500"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Account Holder Name</label>
+              <Input
+                placeholder="e.g. John Doe"
+                value={adminAccountHolder}
+                onChange={(e) => setAdminAccountHolder(e.target.value)}
+                className="h-11 bg-white/5 border-white/10 text-slate-100 rounded-xl text-xs font-semibold focus:ring-cyan-500"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Account Number / ID</label>
+              <Input
+                placeholder="e.g. 01712345678"
+                value={adminAccountNumber}
+                onChange={(e) => setAdminAccountNumber(e.target.value)}
+                className="h-11 bg-white/5 border-white/10 text-slate-100 rounded-xl text-xs font-semibold focus:ring-cyan-500"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Transaction Ref Message / Remittance Alert (Optional)</label>
+              <Input
+                placeholder="e.g. Enter your system ID as reference message"
+                value={adminTransactionMessage}
+                onChange={(e) => setAdminTransactionMessage(e.target.value)}
+                className="h-11 bg-white/5 border-white/10 text-slate-100 rounded-xl text-xs font-semibold focus:ring-cyan-500"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Dynamic QR Code (Optional)</label>
+              <div className="flex gap-3 items-center">
+                {adminPaymentQrPreview && (
+                  <img
+                    src={adminPaymentQrPreview}
+                    alt="Bank QR Preview"
+                    className="w-12 h-12 rounded-lg object-cover border border-white/10"
+                    referrerPolicy="no-referrer"
+                  />
+                )}
+                <input
+                  type="file"
+                  accept="image/*"
+                  id="admin-qr-file-upload"
+                  className="hidden"
+                  onChange={(e) => {
+                     const file = e.target.files?.[0];
+                     if (file) {
+                       setAdminPaymentQrFile(file);
+                       setAdminPaymentQrPreview(URL.createObjectURL(file));
+                     }
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => document.getElementById('admin-qr-file-upload')?.click()}
+                  className="h-10 text-xs border-dashed border-white/10 hover:border-cyan-500 transition-all text-slate-400 font-semibold"
+                >
+                  Upload Custom QR
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <DialogFooter className="flex gap-2">
+            <Button variant="ghost" className="rounded-xl h-12 flex-1" onClick={() => setIsPaymentInfoModalOpen(false)}>Cancel</Button>
+            <Button
+              onClick={handleSubmitPaymentInfo}
+              disabled={isSubmitting}
+              className="h-12 flex-1 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl font-bold shadow-lg shadow-cyan-600/10"
+            >
+              {isSubmitting ? 'Submitting...' : 'Submit details'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
