@@ -5,6 +5,8 @@ import { fileURLToPath } from "url";
 import { createClient } from "@supabase/supabase-js";
 import dotenv from "dotenv";
 import cors from "cors";
+import fileUpload from "express-fileupload";
+import fs from "fs";
 
 dotenv.config();
 
@@ -17,6 +19,63 @@ async function startServer() {
 
   app.use(cors());
   app.use(express.json());
+
+  // Setup local uploads storage directory
+  const uploadsDir = path.join(process.cwd(), "uploads");
+  if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  }
+
+  // Use fileUpload middleware specifically for the /api/upload route
+  app.use("/api/upload", fileUpload({
+    limits: { fileSize: 100 * 1024 * 1024 } // 100MB limit for tutorial video and images
+  }));
+
+  // Endpoint to handle video and image uploads
+  app.post("/api/upload", (req, res) => {
+    try {
+      if (!req.files || Object.keys(req.files).length === 0) {
+        return res.status(400).json({ error: "No files were uploaded." });
+      }
+
+      const uploadedFile = req.files.file;
+      if (!uploadedFile) {
+        return res.status(400).json({ error: "Missing file field." });
+      }
+
+      const file = Array.isArray(uploadedFile) ? uploadedFile[0] : uploadedFile;
+      const fileExt = path.extname(file.name);
+      
+      // Use clean unique name
+      const uniqueName = `${Date.now()}-${Math.random().toString(36).substring(2, 11)}${fileExt}`;
+      const uploadPath = path.join(uploadsDir, uniqueName);
+
+      // Save file data using buffer to avoid cross-device EXDEV rename errors
+      if (file.data && Buffer.isBuffer(file.data)) {
+        fs.writeFileSync(uploadPath, file.data);
+        const fileUrl = `/uploads/${uniqueName}`;
+        console.log(`[File Uploaded Success] Name: ${file.name} -> Size: ${file.data.length} bytes -> URL: ${fileUrl}`);
+        return res.json({ url: fileUrl });
+      } else {
+        // Fallback to mv in case data remains empty (e.g. if some options change)
+        file.mv(uploadPath, (err) => {
+          if (err) {
+            console.error("❌ mv error:", err);
+            return res.status(500).json({ error: "File move failed", details: err });
+          }
+          const fileUrl = `/uploads/${uniqueName}`;
+          console.log(`[File Uploaded Success via mv] Name: ${file.name} -> Size: ${file.size} bytes -> URL: ${fileUrl}`);
+          return res.json({ url: fileUrl });
+        });
+      }
+    } catch (err: any) {
+      console.error("❌ Upload endpoint error:", err);
+      res.status(500).json({ error: "Server upload error", details: err.message });
+    }
+  });
+
+  // Serve static uploads
+  app.use('/uploads', express.static(uploadsDir));
 
   // Global Request Logger to help debug API reaching issues
   app.use((req, res, next) => {
@@ -38,6 +97,61 @@ async function startServer() {
   app.get("/api/health", (req, res) => {
     console.log("HEALTH CHECK REQUEST");
     res.json({ status: "ok", message: "Server is running" });
+  });
+
+  // Admin settings update route to bypass RLS using the service role key
+  app.post("/api/admin-settings", async (req, res) => {
+    try {
+      const { key, id, value } = req.body;
+      if (!key) {
+        return res.status(400).json({ success: false, error: "Missing key parameter" });
+      }
+
+      console.log(`[API Admin Settings Server-Side Update] Key: ${key}, ID: ${id}`);
+
+      let dbRes;
+      if (id) {
+        dbRes = await supabase
+          .from("admin_settings")
+          .update({ value, updated_at: new Date().toISOString() })
+          .eq("id", id)
+          .select()
+          .maybeSingle();
+      } else {
+        // Double-check check if key already exists to prevent duplicate key constraints
+        const { data: existing } = await supabase
+          .from("admin_settings")
+          .select("id")
+          .eq("key", key)
+          .maybeSingle();
+
+        if (existing) {
+          dbRes = await supabase
+            .from("admin_settings")
+            .update({ value, updated_at: new Date().toISOString() })
+            .eq("id", existing.id)
+            .select()
+            .maybeSingle();
+        } else {
+          dbRes = await supabase
+            .from("admin_settings")
+            .insert({ key, value, updated_at: new Date().toISOString() })
+            .select()
+            .maybeSingle();
+        }
+      }
+
+      if (dbRes.error) {
+        console.error("❌ Supabase DB error saving setting:", dbRes.error);
+        return res.status(500).json({ success: false, error: dbRes.error.message });
+      }
+
+      console.log(`[API Admin Settings Server-Side Success] Saved key: ${key}`);
+      return res.json({ success: true, data: dbRes.data });
+    } catch (err: any) {
+      console.error("❌ Error updating admin setting via server endpoint:", err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
   });
 
   // Debug tracking

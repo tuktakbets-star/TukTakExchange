@@ -52,6 +52,18 @@ function getEmbedUrl(url: string | null) {
   }
   return null;
 }
+
+function cleanMediaUrl(url: string | null | undefined): string {
+  if (!url) return '';
+  if (url.includes('/uploads/')) {
+    const parts = url.split('/uploads/');
+    return `/uploads/${parts[parts.length - 1]}`;
+  }
+  if (url.startsWith('http://') && window.location.protocol === 'https:') {
+    return url.replace('http://', 'https://');
+  }
+  return url;
+}
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { ImageViewer } from '@/components/ImageViewer';
@@ -638,7 +650,7 @@ export default function WaitingPage() {
           </Card>
         )}
 
-        {(isPurePending || isClaimedPending || isWaitingPaymentInfo) && howToPayVideoUrl && (
+        {howToPayVideoUrl && !isCompleted && !isCancelled && !isDisputed && (
           <Card className="glass-dark border-white/5 rounded-[2rem] overflow-hidden p-6 space-y-3">
             <p className="text-sm font-bold text-white flex items-center gap-2 text-left">
               <Smartphone className="w-5 h-5 text-amber-500" />
@@ -653,9 +665,10 @@ export default function WaitingPage() {
               />
             ) : (
               <video 
-                src={howToPayVideoUrl} 
+                src={cleanMediaUrl(howToPayVideoUrl)} 
                 controls 
                 className="w-full aspect-video rounded-xl border border-white/5 bg-black"
+                key={cleanMediaUrl(howToPayVideoUrl)}
               />
             )}
           </Card>
@@ -705,30 +718,6 @@ export default function WaitingPage() {
                 </p>
               </div>
             </div>
-
-            {/* How To Pay Video Player */}
-            {howToPayVideoUrl && (
-              <div className="p-4 bg-white/5 border border-white/10 rounded-2xl space-y-3">
-                <p className="text-sm font-bold text-white flex items-center gap-2 text-left">
-                  <Smartphone className="w-4 h-4 text-amber-500" />
-                  ডিপোজিট বা পেমেন্ট টিউটোরিয়াল (টিউটোরিয়াল ভিডিও)
-                </p>
-                {getEmbedUrl(howToPayVideoUrl) ? (
-                  <iframe 
-                    src={getEmbedUrl(howToPayVideoUrl)!} 
-                    className="w-full aspect-video rounded-xl border border-white/5" 
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" 
-                    allowFullScreen
-                  />
-                ) : (
-                  <video 
-                    src={howToPayVideoUrl} 
-                    controls 
-                    className="w-full aspect-video rounded-xl border border-white/5 bg-black"
-                  />
-                )}
-              </div>
-            )}
 
             <div className="space-y-4 pt-2">
               <h3 className="text-lg font-bold text-white flex items-center gap-2 pb-2 border-b border-white/5">

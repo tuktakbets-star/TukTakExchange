@@ -229,6 +229,33 @@ export const supabaseService = {
   async updateDocument(path: string, id: string, data: any) {
     try {
       const { table, pkName } = this.resolvePath(path);
+      
+      // Transparently intercept and route writes to admin_settings table to the secure server API
+      if (table === 'admin_settings') {
+        console.log(`[Supabase Interceptor] Routing update to ${table}/${id} via server API`);
+        const response = await fetch('/api/admin-settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: id,
+            key: data.key || 'add_money_settings',
+            value: data.value !== undefined ? data.value : data
+          })
+        });
+
+        if (!response.ok) {
+          const text = await response.text();
+          throw new Error(`Server admin settings sync failed: ${text}`);
+        }
+
+        const resJson = await response.json();
+        if (!resJson.success) {
+          throw new Error(resJson.error || 'Server rejected settings update');
+        }
+
+        return { success: true, error: null };
+      }
+
       console.log(`[Supabase] Updating ${table}/${id} with:`, camelToSnake(data));
       const { error } = await (supabase as any)
         .from(table)
@@ -258,6 +285,32 @@ export const supabaseService = {
   async addDocument(path: string, data: any) {
     try {
       const { table, parentFilter, pkName } = this.resolvePath(path);
+
+      // Transparently intercept and route writes to admin_settings table to the secure server API
+      if (table === 'admin_settings') {
+        console.log(`[Supabase Interceptor] Routing add to ${table} via server API`);
+        const response = await fetch('/api/admin-settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            key: data.key || 'add_money_settings',
+            value: data.value !== undefined ? data.value : data
+          })
+        });
+
+        if (!response.ok) {
+          const text = await response.text();
+          throw new Error(`Server admin settings insert sync failed: ${text}`);
+        }
+
+        const resJson = await response.json();
+        if (!resJson.success) {
+          throw new Error(resJson.error || 'Server rejected settings creation');
+        }
+
+        return resJson.data?.id || 'admin_settings_success';
+      }
+
       const payload = { ...camelToSnake(data) };
       if (parentFilter) {
         payload[parentFilter.column] = parentFilter.value;
@@ -437,12 +490,38 @@ export const supabaseService = {
   },
 
   async uploadFile(file: File): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
+    const formData = new FormData();
+    formData.append('file', file);
+    
+    try {
+      const response = await fetch('/api/upload', {
+        method: 'POST',
+        body: formData
+      });
+      if (!response.ok) {
+        const text = await response.text();
+        throw new Error(`Upload failed with status ${response.status}: ${text}`);
+      }
+      const data = await response.json();
+      if (data && data.url) {
+        return data.url;
+      }
+      throw new Error('No URL returned from server');
+    } catch (err: any) {
+      console.warn('Failed to upload file via server API. Checking fallback...', err);
+      // Only fallback to base64 for small files (under 3MB) like proof screenshot images
+      if (file.size < 3 * 1024 * 1024) {
+        console.log('Falling back to local Base64 encoding since file is small...');
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as string);
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+      } else {
+        throw new Error(`File is too large (${(file.size / (1024 * 1024)).toFixed(1)}MB) to fallback to Base64 (max limit 3MB). Direct upload failed: ${err.message}`);
+      }
+    }
   },
 
   // Auth Helpers

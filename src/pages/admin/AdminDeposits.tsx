@@ -35,6 +35,18 @@ import {
   DialogFooter 
 } from '@/components/ui/dialog';
 
+function cleanMediaUrl(url: string | null | undefined): string {
+  if (!url) return '';
+  if (url.includes('/uploads/')) {
+    const parts = url.split('/uploads/');
+    return `/uploads/${parts[parts.length - 1]}`;
+  }
+  if (url.startsWith('http://') && window.location.protocol === 'https:') {
+    return url.replace('http://', 'https://');
+  }
+  return url;
+}
+
 export default function AdminDeposits() {
   const { t } = useTranslation();
   const [requests, setRequests] = useState<any[]>([]);
@@ -241,15 +253,15 @@ export default function AdminDeposits() {
       }
 
       if (currentSettings) {
-        const res = await supabaseService.updateDocument('admin_settings', currentSettings.id, { value, updated_at: new Date().toISOString() });
+        const res = await supabaseService.updateDocument('admin_settings', currentSettings.id, { key: settingsKey, value, updated_at: new Date().toISOString() });
         if (!res.success) {
           toast.error(res.error?.message || 'Failed to save settings in database.');
           return;
         }
       } else {
-        const res = await supabaseService.addDocument('admin_settings', { key: settingsKey, value, updated_at: new Date().toISOString() });
-        if (!res.success) {
-          toast.error(res.error?.message || 'Failed to save settings in database.');
+        const docId = await supabaseService.addDocument('admin_settings', { key: settingsKey, value, updated_at: new Date().toISOString() });
+        if (!docId) {
+          toast.error('Failed to save settings in database.');
           return;
         }
       }
@@ -261,9 +273,9 @@ export default function AdminDeposits() {
       setVideoPreview(null);
       
       toast.success('Settings updated successfully');
-    } catch (error) {
+    } catch (error: any) {
       console.error(error);
-      toast.error('Failed to update settings');
+      toast.error('Failed to update settings: ' + (error?.message || String(error)));
     } finally {
       setIsUploading(false);
     }
@@ -813,9 +825,10 @@ export default function AdminDeposits() {
                       />
                     ) : (
                       <video 
-                        src={currentSettings?.value?.howToPayVideoUrl} 
+                        src={cleanMediaUrl(currentSettings?.value?.howToPayVideoUrl)} 
                         controls 
                         className="w-full h-full object-contain"
+                        key={cleanMediaUrl(currentSettings?.value?.howToPayVideoUrl)}
                       />
                     )}
                   </div>
