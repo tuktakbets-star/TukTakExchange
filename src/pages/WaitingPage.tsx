@@ -38,6 +38,20 @@ import {
   DialogFooter
 } from '@/components/ui/dialog';
 import { Card, CardContent } from '@/components/ui/card';
+
+function getEmbedUrl(url: string | null) {
+  if (!url) return null;
+  if (url.includes('youtube.com/embed/')) return url;
+  if (url.includes('youtube.com/watch?v=')) {
+    const id = url.split('v=')[1]?.split('&')[0];
+    return `https://www.youtube.com/embed/${id}`;
+  }
+  if (url.includes('youtu.be/')) {
+    const id = url.split('youtu.be/')[1]?.split('?')[0];
+    return `https://www.youtube.com/embed/${id}`;
+  }
+  return null;
+}
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { ImageViewer } from '@/components/ImageViewer';
@@ -71,22 +85,27 @@ export default function WaitingPage() {
   const isWaitingUserPayment = tx?.status === 'waiting_user_payment';
 
   useEffect(() => {
+    if (!tx) return;
     const fetchVideoSettings = async () => {
       try {
+        const isCashIn = tx.type === 'cash_in' || tx.type === 'cashin' || tx.type === 'cash_out';
+        const key = isCashIn ? 'cash_in_settings' : 'add_money_settings';
         const { data } = await supabaseService.client
           .from('admin_settings')
           .select('value')
-          .eq('key', 'add_money_settings')
+          .eq('key', key)
           .maybeSingle();
-        if (data?.value?.howToPayVideoUrl) {
-          setHowToPayVideoUrl(data.value.howToPayVideoUrl);
+        
+        if (data?.value) {
+          const videoUrl = data.value.how_to_pay_video_url || data.value.howToPayVideoUrl || null;
+          setHowToPayVideoUrl(videoUrl);
         }
       } catch (err) {
         console.error("Failed to fetch custom how to pay video", err);
       }
     };
     fetchVideoSettings();
-  }, []);
+  }, [tx?.type]);
 
   useEffect(() => {
     if (tx?.status === 'waiting_user_payment') {
@@ -119,15 +138,28 @@ export default function WaitingPage() {
     setS2Submitting(true);
     try {
       const receiptUrl = await supabaseService.uploadFile(s2ProofFile);
-      await supabaseService.updateDocument('transactions', txId, {
+      const res = await supabaseService.updateDocument('transactions', txId, {
         status: 'processing',
         proofUrl: receiptUrl,
         transactionCode: s2TransactionId || null,
-        client_submitted_payment_at: new Date().toISOString(),
-        clientSubmittedPaymentAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       });
-      toast.success('Your payment screenshot has been uploaded. Waiting for manual approval.');
+      
+      if (res.success) {
+        toast.success('Your payment screenshot has been uploaded. Waiting for manual approval.');
+        setTx({
+          ...tx,
+          status: 'processing',
+          proofUrl: receiptUrl,
+          proof_url: receiptUrl,
+          transactionCode: s2TransactionId || null,
+          transaction_code: s2TransactionId || null,
+          updatedAt: new Date().toISOString(),
+          updated_at: new Date().toISOString()
+        });
+      } else {
+        toast.error('Failed to save payment status to database.');
+      }
     } catch (err) {
       console.error(err);
       toast.error('Failed to submit details.');
@@ -356,11 +388,13 @@ export default function WaitingPage() {
   }, [tx?.status, navigate]);
 
   useEffect(() => {
-    if (timeLeft <= 0 && tx?.status?.toLowerCase().trim() === 'pending' && !isDisputed) {
+    const s = tx?.status?.toLowerCase().trim();
+    const activeStates = ['pending', 'processing', 'accepted'];
+    if (timeLeft <= 0 && s === 'pending' && !isDisputed) {
       handleCancel();
       return;
     }
-    if (timeLeft <= 0 || tx?.status?.toLowerCase().trim() !== 'pending' || isDisputed) return;
+    if (timeLeft <= 0 || !activeStates.includes(s) || isDisputed) return;
 
     const timer = setInterval(() => {
       setTimeLeft((prev) => {
@@ -416,7 +450,9 @@ export default function WaitingPage() {
   const handleCancel = async () => {
     if (!txId || !tx) return;
     try {
-      if (tx.status !== 'pending' && tx.status !== 'disputed') {
+      const currentStatus = tx.status?.trim();
+      const cancelableStatuses = ['pending', 'disputed', 'waiting_payment_info', 'waiting_user_payment'];
+      if (!cancelableStatuses.includes(currentStatus)) {
         toast.error('Cannot cancel an accepted order');
         return;
       }
@@ -602,6 +638,29 @@ export default function WaitingPage() {
           </Card>
         )}
 
+        {(isPurePending || isClaimedPending || isWaitingPaymentInfo) && howToPayVideoUrl && (
+          <Card className="glass-dark border-white/5 rounded-[2rem] overflow-hidden p-6 space-y-3">
+            <p className="text-sm font-bold text-white flex items-center gap-2 text-left">
+              <Smartphone className="w-5 h-5 text-amber-500" />
+              ডিপোজিট বা পেমেন্ট টিউটোরিয়াল (টিউটোরিয়াল ভিডিও)
+            </p>
+            {getEmbedUrl(howToPayVideoUrl) ? (
+              <iframe 
+                src={getEmbedUrl(howToPayVideoUrl)!} 
+                className="w-full aspect-video rounded-xl border border-white/5" 
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" 
+                allowFullScreen
+              />
+            ) : (
+              <video 
+                src={howToPayVideoUrl} 
+                controls 
+                className="w-full aspect-video rounded-xl border border-white/5 bg-black"
+              />
+            )}
+          </Card>
+        )}
+
         {isWaitingUserPayment && (
           <Card className="glass-dark border-amber-500/30 rounded-[2rem] overflow-hidden p-8 space-y-6">
             <div className="p-4 bg-amber-500/5 border border-amber-500/20 rounded-2xl flex flex-col md:flex-row items-center justify-between gap-4">
@@ -618,12 +677,58 @@ export default function WaitingPage() {
                 <span className="text-[10px] text-slate-500 font-bold uppercase tracking-widest leading-none mb-1">{t('time_remaining', 'Time Remaining')}</span>
                 <span className={cn(
                   "text-2xl font-black font-mono tabular-nums leading-none",
-                  s2TimeLeft <= 60 ? "text-red-500 animate-pulse" : "text-amber-400"
+                  s2TimeLeft <= 300 ? "text-red-500 animate-pulse" : "text-amber-400"
                 )}>
                   {Math.floor(s2TimeLeft / 60)}:{(s2TimeLeft % 60).toString().padStart(2, '0')}
                 </span>
               </div>
             </div>
+
+            {/* Critical Bengali Warning Box */}
+            <div className="p-4 bg-red-600/10 border-2 border-red-500/30 rounded-2xl text-left space-y-2 mt-4">
+              <p className="text-red-500 font-bold text-sm flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 animate-pulse text-red-500" />
+                জরুরী সতর্কবার্তা / CRITICAL WARNING
+              </p>
+              <div className="text-xs text-slate-300 space-y-2 leading-relaxed">
+                <p>
+                  ১. <strong>অবশ্যই সঠিক ammount লিখবেন।</strong> পেমেন্ট করার সময় এক টাকাও কম বা বেশি পাঠাবেন না।
+                </p>
+                <p>
+                  ২. অবশ্যই <span className="text-yellow-400 font-bold underline">Required Reference Message / Notes</span> টা পেমেন্ট করার সময় রেফারেন্স বা নোটে লিখবেন। এটি না লিখলে বা ভুল লিখলে <strong>অর্ডার ক্যান্সেল করা হবে এবং কোনো রিফান্ড দেওয়া হবে না।</strong>
+                </p>
+                <p>
+                  ৩. <strong>৫ মিনিটের মধ্যে</strong> ট্রানজেকশন সফল করে পেমেন্ট প্রুফ ও স্ক্রিনশট সাবমিট করতে হবে, অন্যথায় অর্ডার ক্যান্সেল হয়ে যাবে।
+                </p>
+                <p>
+                  ৪. কোনো প্রকার জালিয়াতি বা ফেক স্ক্রিনশট দেওয়ার চেষ্টা করবেন না, অন্যথায় <strong>অ্যাকাউন্ট চিরতরে ব্লক করে দেওয়া হবে।</strong>
+                </p>
+              </div>
+            </div>
+
+            {/* How To Pay Video Player */}
+            {howToPayVideoUrl && (
+              <div className="p-4 bg-white/5 border border-white/10 rounded-2xl space-y-3">
+                <p className="text-sm font-bold text-white flex items-center gap-2 text-left">
+                  <Smartphone className="w-4 h-4 text-amber-500" />
+                  ডিপোজিট বা পেমেন্ট টিউটোরিয়াল (টিউটোরিয়াল ভিডিও)
+                </p>
+                {getEmbedUrl(howToPayVideoUrl) ? (
+                  <iframe 
+                    src={getEmbedUrl(howToPayVideoUrl)!} 
+                    className="w-full aspect-video rounded-xl border border-white/5" 
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" 
+                    allowFullScreen
+                  />
+                ) : (
+                  <video 
+                    src={howToPayVideoUrl} 
+                    controls 
+                    className="w-full aspect-video rounded-xl border border-white/5 bg-black"
+                  />
+                )}
+              </div>
+            )}
 
             <div className="space-y-4 pt-2">
               <h3 className="text-lg font-bold text-white flex items-center gap-2 pb-2 border-b border-white/5">
@@ -874,7 +979,7 @@ export default function WaitingPage() {
           </Card>
         )}
 
-        {isPurePending && (
+        {(isPurePending || isClaimedPending || isProcessing || isAccepted) && (
           <Card className="glass-dark border-brand-blue/20 rounded-[2rem] overflow-hidden">
             <CardContent className="p-8 text-center space-y-6">
               <div className="space-y-1">
@@ -886,7 +991,7 @@ export default function WaitingPage() {
               
               <div className="w-full bg-white/5 h-2 rounded-full overflow-hidden">
                 <motion.div 
-                  initial={{ width: '100%' }}
+                  initial={{ width: '105%' }}
                   animate={{ width: `${(timeLeft / 1800) * 100}%` }}
                   className="h-full bg-brand-blue"
                 />
@@ -1015,7 +1120,7 @@ export default function WaitingPage() {
               )}
 
               
-              {(tx.status?.toLowerCase().trim() === 'pending') && (
+              {['pending', 'waiting_payment_info', 'waiting_user_payment'].includes(tx.status?.toLowerCase().trim()) && (
                 <div className="space-y-4">
                   {showCancelConfirm ? (
                     <div className="p-4 bg-red-500/10 border border-red-500/20 rounded-2xl space-y-3">

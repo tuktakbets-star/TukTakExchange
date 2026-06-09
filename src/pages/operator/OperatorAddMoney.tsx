@@ -156,6 +156,28 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
 
   useEffect(() => {
     fetchData();
+
+    const sessionStr = sessionStorage.getItem('operator_session');
+    if (!sessionStr) return;
+    const session = JSON.parse(sessionStr);
+
+    const constraints = [
+      where('type', '==', type),
+      orderBy('created_at', 'desc')
+    ];
+    if (statusFilter === 'pending') {
+      constraints.push(where('status', 'in', ['pending', 'accepted', 'processing', 'waiting_confirmation', 'mark_as_paid', 'waiting_payment_info', 'waiting_user_payment']));
+    } else if (statusFilter !== 'all') {
+      constraints.push(where('status', '==', statusFilter));
+    }
+
+    const unsubTransactions = supabaseService.subscribeToCollection('transactions', constraints, (data) => {
+      setOrders(data || []);
+    });
+
+    return () => {
+      unsubTransactions();
+    };
   }, [statusFilter, type]);
 
   const fetchData = async () => {
@@ -205,11 +227,32 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
       
       if (res.success) {
         toast.success('Order claimed successfully!', { id: 'accept' });
-        const updatedOrder = { ...selectedOrder, status: 'accepted', assigned_sub_admin_id: operator.id };
+        
+        // Retrieve the updated order from database to get the correct target status
+        const { data: updatedDbOrder } = await supabaseService.getDocument('transactions', selectedOrder.id);
+        const actualStatus = updatedDbOrder?.status || 'accepted';
+        
+        const updatedOrder = { 
+          ...selectedOrder, 
+          status: actualStatus, 
+          assigned_sub_admin_id: operator.id,
+          assignedSubAdminId: operator.id 
+        };
         setSelectedOrder(updatedOrder);
         setOrders((prev: any[]) => prev.map(o => o.id === selectedOrder.id ? updatedOrder : o));
         setIsAcceptConfirmOpen(false);
-        setIsStartConfirmOpen(true);
+        
+        if (actualStatus === 'waiting_payment_info') {
+          setAdminBankName('');
+          setAdminAccountHolder('');
+          setAdminAccountNumber('');
+          setAdminTransactionMessage('');
+          setAdminPaymentQrPreview('');
+          setAdminPaymentQrFile(null);
+          setIsPaymentInfoModalOpen(true);
+        } else {
+          setIsStartConfirmOpen(true);
+        }
       } else {
         toast.error(res.message || 'Failed to claim order', { id: 'accept' });
         setIsAcceptConfirmOpen(false);
@@ -616,7 +659,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                                }}
                                className="h-9 px-4 bg-green-600 hover:bg-green-500 text-white rounded-xl text-xs font-bold"
                              >
-                                Finalize
+                                {type === 'add_money' ? 'Confirm & Release' : 'Finalize'}
                              </Button>
                            )}
                            {(order.status === 'accepted' || order.status === 'processing' || order.status === 'waiting_confirmation' || order.status === 'mark_as_paid' || order.status === 'waiting_user_payment') && (
@@ -797,7 +840,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                             }}
                             className="flex-1 h-11 bg-green-600 hover:bg-green-500 text-white rounded-xl text-xs"
                           >
-                            Finalize
+                            {type === 'add_money' ? 'Confirm & Release' : 'Finalize'}
                           </Button>
                         )}
                         {(order.status === 'accepted' || order.status === 'processing' || order.status === 'waiting_confirmation' || order.status === 'mark_as_paid' || order.status === 'waiting_user_payment') && (
@@ -882,7 +925,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                   disabled={selectedOrder?.status !== 'pending' && selectedOrder?.status !== 'accepted' && selectedOrder?.status !== 'processing'}
                   className="h-12 px-8 bg-green-600 hover:bg-green-500 text-white rounded-xl font-bold"
                 >
-                  {selectedOrder?.status === 'pending' ? 'Accept Now' : selectedOrder?.status === 'accepted' ? 'Start Processing' : 'Finalize Task'}
+                  {selectedOrder?.status === 'pending' ? 'Accept Now' : selectedOrder?.status === 'accepted' ? 'Start Processing' : (type === 'add_money' ? 'Confirm & Release' : 'Finalize Task')}
                 </Button>
                 <Button 
                   onClick={() => {

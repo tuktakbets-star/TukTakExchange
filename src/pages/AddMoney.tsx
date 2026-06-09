@@ -127,7 +127,8 @@ export default function AddMoney() {
         toast.error(t('amount_invalid'));
         return;
       }
-      if (adminSettings?.systemType === 'system2') {
+      const parsedAmount = Number(amountSource);
+      if (parsedAmount >= 1000000) {
         setIsWarningOpen(true);
       } else {
         setStep(2);

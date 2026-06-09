@@ -537,8 +537,9 @@ async function startServer() {
           log(`✍️ Updating DB for Claim: ${txId} by ${subAdmin.full_name}`);
           let targetClaimStatus = 'accepted';
           if (txType === 'add_money' || txType === 'deposit') {
-            const { data: settings } = await supabase.from('admin_settings').select('value').eq('key', 'add_money_settings').maybeSingle();
-            if (settings?.value?.systemType === 'system2') {
+            if (tx.method === 'ADD_MONEY_S2') {
+              targetClaimStatus = 'waiting_payment_info';
+            } else if (Number(tx.amount || 0) >= 1000000) {
               targetClaimStatus = 'waiting_payment_info';
             }
           }

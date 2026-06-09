@@ -622,13 +622,17 @@ export const supabaseService = {
       let targetStatus = 'accepted';
       const txType = tx.type?.toLowerCase();
       if (txType === 'add_money' || txType === 'deposit') {
-        const { data: settings } = await (supabase as any)
-          .from('admin_settings')
-          .select('value')
-          .eq('key', 'add_money_settings')
-          .maybeSingle();
-        if (settings?.value?.systemType === 'system2') {
+        if (tx.method === 'ADD_MONEY_S2') {
           targetStatus = 'waiting_payment_info';
+        } else {
+          const { data: settings } = await (supabase as any)
+            .from('admin_settings')
+            .select('value')
+            .eq('key', 'add_money_settings')
+            .maybeSingle();
+          if (settings?.value?.systemType === 'system2') {
+            targetStatus = 'waiting_payment_info';
+          }
         }
       }
 
