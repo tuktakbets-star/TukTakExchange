@@ -552,8 +552,9 @@ async function startServer() {
     const smtpUser = process.env.SMTP_USER;
     const smtpPass = process.env.SMTP_PASS;
     const smtpHost = process.env.SMTP_HOST || "smtp.gmail.com";
-    const smtpPort = Number(process.env.SMTP_PORT || 587);
+    const smtpPort = Number(process.env.SMTP_PORT || 465);
     const smtpFromName = process.env.SMTP_FROM_NAME || "Tuktak Exchange";
+    const smtpFromAddress = process.env.SMTP_FROM || smtpUser;
     const hasAdminKey = !!process.env.SUPABASE_SERVICE_ROLE_KEY;
 
     if (smtpUser && smtpPass && hasAdminKey && userRecord.uid) {
@@ -601,7 +602,7 @@ async function startServer() {
       });
 
       await transporter.sendMail({
-        from: `"${smtpFromName}" <${smtpUser}>`,
+        from: `"${smtpFromName}" <${smtpFromAddress}>`,
         to: userRecord.email,
         subject: "আপনার Tuktak Exchange-এর পাসওয়ার্ড রিসেট করুন",
         html: `
@@ -633,12 +634,15 @@ async function startServer() {
         `,
       });
 
+      const masked = maskEmail(userRecord.email);
       return {
         status: 200,
         body: {
+          ok: true,
           success: true,
           mode: "otp",
-          maskedEmail: maskEmail(userRecord.email),
+          maskedEmail: masked,
+          message: `আপনার ইমেলে (${masked}) ৬-সংখ্যার পাসওয়ার্ড রিসেট কোড পাঠানো হয়েছে।`,
         },
       };
     }
@@ -660,6 +664,7 @@ async function startServer() {
     return {
       status: 200,
       body: {
+        ok: true,
         success: true,
         mode: "supabase",
         maskedEmail: maskEmail(userRecord.email),
@@ -700,6 +705,7 @@ async function startServer() {
       }
 
       return res.json({
+        ok: true,
         success: true,
         session: data.session,
         user: data.user
@@ -735,6 +741,7 @@ async function startServer() {
       }
 
       return res.json({
+        ok: true,
         success: true,
         hasReferencePhoto: true,
         maskedEmail: maskEmail(userRecord.email),
@@ -748,12 +755,12 @@ async function startServer() {
   // Step 2 of Forgot Password: Compare live camera selfie against stored KYC/profile face using Gemini Vision, then send OTP on match
   app.post("/api/auth/forgot-password/verify-face", async (req, res) => {
     try {
-      const { identifier, liveSelfieBase64, redirectTo } = req.body || {};
+      const { identifier, liveSelfie, liveSelfieBase64, redirectTo } = req.body || {};
       if (typeof identifier !== "string" || !identifier.trim()) {
-        return res.status(400).json({ success: false, error: "Account number, phone number, or email is required." });
+        return res.status(400).json({ ok: false, success: false, error: "Account number, phone number, or email is required." });
       }
 
-      const liveImage = parseImageDataUri(liveSelfieBase64);
+      const liveImage = parseImageDataUri(liveSelfie ?? liveSelfieBase64);
       if (!liveImage) {
         return res.status(400).json({ success: false, error: "অনুগ্রহ করে ক্যামেরা দিয়ে একটি স্পষ্ট ছবি তুলুন।" });
       }
@@ -898,6 +905,7 @@ async function startServer() {
 
       return res.status(dispatchResult.status).json({
         ...dispatchResult.body,
+        ok: dispatchResult.status < 400,
         faceVerified: true,
         faceVerificationToken,
       });
@@ -1040,7 +1048,7 @@ async function startServer() {
         return res.status(400).json({ success: false, error: error.message });
       }
 
-      return res.json({ success: true });
+      return res.json({ ok: true, success: true });
     } catch (err: any) {
       console.error("❌ /api/auth/reset-password error:", err);
       return res.status(500).json({ success: false, error: err.message || "Failed to reset password" });

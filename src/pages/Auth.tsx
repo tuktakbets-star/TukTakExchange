@@ -71,6 +71,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
   const [forgotIdentifier, setForgotIdentifier] = useState('');
   const [forgotMaskedEmail, setForgotMaskedEmail] = useState('');
   const [faceVerificationToken, setFaceVerificationToken] = useState('');
+  const [resetOtpToken, setResetOtpToken] = useState('');
   const [resetOtp, setResetOtp] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
@@ -451,6 +452,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
       }
 
       setFaceVerificationToken(data.faceVerificationToken || '');
+      if (data.otpToken) setResetOtpToken(data.otpToken);
       if (data.maskedEmail) setForgotMaskedEmail(data.maskedEmail);
       stopCamera();
       setForgotStep('otp');
@@ -478,6 +480,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
       if (!resp.ok || !data?.ok) {
         throw new Error(data?.error || t('reset_link_failed'));
       }
+      if (data.otpToken) setResetOtpToken(data.otpToken);
       toast.success(data.message || t('password_reset_otp_sent'));
     } catch (err: any) {
       toast.error(err?.message || t('reset_link_failed'));
@@ -504,6 +507,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
         body: JSON.stringify({
           identifier: forgotIdentifier.trim(),
           otp: resetOtp.trim(),
+          otpToken: resetOtpToken || undefined,
           newPassword,
         }),
       });
@@ -515,6 +519,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
       setIsForgotMode(false);
       setForgotStep('identifier');
       setResetOtp('');
+      setResetOtpToken('');
       setNewPassword('');
       setConfirmNewPassword('');
       setFaceVerificationToken('');
