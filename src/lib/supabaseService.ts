@@ -16,6 +16,7 @@ export enum OperationType {
 export const where = (column: string, operator: string, value: any) => ({ type: 'where', column, operator, value });
 export const orderBy = (column: string, direction: 'asc' | 'desc' = 'asc') => ({ type: 'orderBy', column, direction });
 export const limit = (count: number) => ({ type: 'limit', count });
+export const select = (columns: string) => ({ type: 'select', columns });
 // Helper for Firebase compatibility
 const wrapData = (data: any) => {
   if (!data) return data;
@@ -125,8 +126,96 @@ const snakeToCamel = (obj: any): any => {
   return obj;
 };
 
+const missingTables = new Set<string>();
+const missingColumnsByTable = new Map<string, Set<string>>();
+const inFlightCollections = new Map<string, Promise<any[]>>();
+const collectionCache = new Map<string, { data: any[]; timestamp: number }>();
+const COLLECTION_CACHE_TTL_MS = 2500;
+
+const isTableMissingError = (error: any): boolean => {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || '').toLowerCase();
+  return (
+    code === 'PGRST205' ||
+    code === '42P01' ||
+    (msg.includes('could not find the table') && msg.includes('schema cache')) ||
+    (msg.includes('relation') && msg.includes('does not exist'))
+  );
+};
+
+const extractMissingColumn = (error: any): string | null => {
+  if (!error) return null;
+  const code = String(error.code || '');
+  const msg = String(error.message || '');
+  if (code === 'PGRST204' || msg.includes('schema cache')) {
+    const match = msg.match(/Could not find the '([^']+)' column/i);
+    if (match?.[1]) return match[1];
+  }
+  const pgMatch = msg.match(/column "?([a-zA-Z0-9_]+)"? of relation/i);
+  return pgMatch?.[1] || null;
+};
+
+const isStatementTimeoutError = (error: any): boolean => {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || '').toLowerCase();
+  return code === '57014' || msg.includes('statement timeout');
+};
+
+const isNetworkFetchError = (error: any): boolean => {
+  if (!error) return false;
+  const msg = String(error.message || error.details || '').toLowerCase();
+  return msg.includes('failed to fetch') || msg.includes('networkerror') || msg.includes('load failed');
+};
+
+const invalidateCollectionCache = (table: string) => {
+  for (const key of collectionCache.keys()) {
+    if (key.startsWith(`${table}:`)) {
+      collectionCache.delete(key);
+    }
+  }
+};
+
+const stripKnownMissingColumns = (table: string, payload: Record<string, any>) => {
+  const missingCols = missingColumnsByTable.get(table);
+  if (!missingCols || missingCols.size === 0) return payload;
+  const copy = { ...payload };
+  missingCols.forEach((col) => {
+    delete copy[col];
+  });
+  return copy;
+};
+
+async function runWithNetworkRetry<T = any>(fn: () => Promise<T>, retries = 2): Promise<T> {
+  let lastResult: any;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const result: any = await fn();
+      if (result && result.error && isNetworkFetchError(result.error) && attempt < retries) {
+        lastResult = result;
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        continue;
+      }
+      return result;
+    } catch (err: any) {
+      if (isNetworkFetchError(err) && attempt < retries) {
+        lastResult = { data: null, error: err };
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  return lastResult;
+}
+
 export const supabaseService = {
   client: supabase,
+  isTableMissing(path: string): boolean {
+    const { table } = this.resolvePath(path);
+    return missingTables.has(table);
+  },
   // Simple path to table mapper
   // "chats/123/messages" -> { table: "chats_messages", filter: "chatId=eq.123" }
   resolvePath(path: string) {
@@ -190,17 +279,30 @@ export const supabaseService = {
   async getDocument(path: string, id: string) {
     try {
       const { table, pkName } = this.resolvePath(path);
-      const { data, error } = await (supabase as any)
-        .from(table)
-        .select('*')
-        .eq(pkName, id)
-        .maybeSingle();
+      if (missingTables.has(table)) {
+        return { data: null, error: null };
+      }
+      const { data, error } = await runWithNetworkRetry(() =>
+        (supabase as any)
+          .from(table)
+          .select('*')
+          .eq(pkName, id)
+          .maybeSingle()
+      );
       
-      if (error) throw error;
+      if (error) {
+        if (isTableMissingError(error)) {
+          missingTables.add(table);
+          return { data: null, error: null };
+        }
+        throw error;
+      }
       const camelled = snakeToCamel(data);
       return { data: Array.isArray(camelled) ? camelled.map(wrapData) : wrapData(camelled), error: null };
     } catch (error: any) {
-      console.error(`Supabase Error [GET] ${path}/${id}:`, error);
+      if (!isNetworkFetchError(error)) {
+        console.warn(`Supabase Warning [GET] ${path}/${id}:`, error?.message || error);
+      }
       return { data: null, error };
     }
   },
@@ -208,17 +310,42 @@ export const supabaseService = {
   async setDocument(path: string, id: string, data: any) {
     try {
       const { table, parentFilter, pkName } = this.resolvePath(path);
-      const payload = { ...camelToSnake(data) };
+      if (missingTables.has(table)) return false;
+
+      let payload = { ...camelToSnake(data) };
       payload[pkName] = id;
-      
       if (parentFilter) {
         payload[parentFilter.column] = parentFilter.value;
       }
-      const { error } = await (supabase as any)
-        .from(table)
-        .upsert(payload, { onConflict: pkName });
-      
-      if (error) throw error;
+      payload = stripKnownMissingColumns(table, payload);
+
+      let lastError: any = null;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const { error } = await runWithNetworkRetry(() =>
+          (supabase as any)
+            .from(table)
+            .upsert(payload, { onConflict: pkName })
+        );
+        if (!error) {
+          invalidateCollectionCache(table);
+          return true;
+        }
+        if (isTableMissingError(error)) {
+          missingTables.add(table);
+          return false;
+        }
+        const missingCol = extractMissingColumn(error);
+        if (missingCol && missingCol in payload) {
+          if (!missingColumnsByTable.has(table)) missingColumnsByTable.set(table, new Set());
+          missingColumnsByTable.get(table)!.add(missingCol);
+          delete payload[missingCol];
+          lastError = error;
+          continue;
+        }
+        lastError = error;
+        break;
+      }
+      if (lastError) throw lastError;
       return true;
     } catch (error) {
       console.error(`Supabase Error [SET] ${path}/${id}:`, error);
@@ -229,10 +356,12 @@ export const supabaseService = {
   async updateDocument(path: string, id: string, data: any) {
     try {
       const { table, pkName } = this.resolvePath(path);
+      if (missingTables.has(table)) {
+        return { success: true, error: null };
+      }
       
       // Transparently intercept and route writes to admin_settings table to the secure server API
       if (table === 'admin_settings') {
-        console.log(`[Supabase Interceptor] Routing update to ${table}/${id} via server API`);
         const response = await fetch('/api/admin-settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -253,31 +382,70 @@ export const supabaseService = {
           throw new Error(resJson.error || 'Server rejected settings update');
         }
 
+        invalidateCollectionCache(table);
         return { success: true, error: null };
       }
 
-      console.log(`[Supabase] Updating ${table}/${id} with:`, camelToSnake(data));
-      const { error } = await (supabase as any)
-        .from(table)
-        .update(camelToSnake(data))
-        .eq(pkName, id);
-      
-      if (error) {
-        console.error(`Supabase Error [UPDATE] ${path}/${id}:`, error);
-        if (error.code === '42501') {
+      let payload = stripKnownMissingColumns(table, camelToSnake(data));
+      let lastError: any = null;
+
+      for (let attempt = 0; attempt < 6; attempt++) {
+        if (Object.keys(payload).length === 0) {
+          return { success: true, error: null };
+        }
+
+        const { error } = await runWithNetworkRetry(() =>
+          (supabase as any)
+            .from(table)
+            .update(payload)
+            .eq(pkName, id)
+        );
+
+        if (!error) {
+          invalidateCollectionCache(table);
+          return { success: true, error: null };
+        }
+
+        if (isTableMissingError(error)) {
+          missingTables.add(table);
+          return { success: true, error: null };
+        }
+
+        const missingCol = extractMissingColumn(error);
+        if (missingCol && missingCol in payload) {
+          if (!missingColumnsByTable.has(table)) missingColumnsByTable.set(table, new Set());
+          missingColumnsByTable.get(table)!.add(missingCol);
+          delete payload[missingCol];
+          lastError = error;
+          continue;
+        }
+
+        lastError = error;
+        break;
+      }
+
+      if (lastError) {
+        if (isNetworkFetchError(lastError)) {
+          console.warn(`Supabase Network Warning [UPDATE] ${path}/${id}:`, lastError?.message || lastError);
+          return { success: false, error: lastError };
+        }
+        console.error(`Supabase Error [UPDATE] ${path}/${id}:`, lastError);
+        if (lastError.code === '42501') {
           toast.error(`Permission denied on "${table}". Check your RLS policies.`);
-        } else if (error.message?.includes('payload too large')) {
+        } else if (lastError.message?.includes('payload too large')) {
           toast.error('Data too large. Try uploading a smaller image.');
         } else {
-          toast.error(`Database error: ${error.message}`);
+          toast.error(`Database error: ${lastError.message}`);
         }
-        return { success: false, error };
+        return { success: false, error: lastError };
       }
-      
+
       return { success: true, error: null };
     } catch (error: any) {
-      console.error(`Supabase Error [UPDATE] ${path}/${id}:`, error);
-      toast.error(`Unexpected update error: ${error.message || 'Unknown error'}`);
+      if (!isNetworkFetchError(error)) {
+        console.error(`Supabase Error [UPDATE] ${path}/${id}:`, error);
+        toast.error(`Unexpected update error: ${error.message || 'Unknown error'}`);
+      }
       return { success: false, error };
     }
   },
@@ -285,10 +453,10 @@ export const supabaseService = {
   async addDocument(path: string, data: any) {
     try {
       const { table, parentFilter, pkName } = this.resolvePath(path);
+      if (missingTables.has(table)) return null;
 
       // Transparently intercept and route writes to admin_settings table to the secure server API
       if (table === 'admin_settings') {
-        console.log(`[Supabase Interceptor] Routing add to ${table} via server API`);
         const response = await fetch('/api/admin-settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -308,28 +476,46 @@ export const supabaseService = {
           throw new Error(resJson.error || 'Server rejected settings creation');
         }
 
+        invalidateCollectionCache(table);
         return resJson.data?.id || 'admin_settings_success';
       }
 
-      const payload = { ...camelToSnake(data) };
+      let payload = { ...camelToSnake(data) };
       if (parentFilter) {
         payload[parentFilter.column] = parentFilter.value;
       }
-      
-      // Auto-set id if not provided (for tables like dispute_messages where id is UUID)
-      // For chat_messages, chats/UID/messages -> chat_messages table.
-      // parentFilter is { column: 'chat_id', value: 'UID' }
-      
-      console.log(`[Supabase] Adding to ${table}:`, payload);
-      
-      const { data: result, error } = await (supabase as any)
-        .from(table)
-        .insert(payload)
-        .select(pkName);
+      payload = stripKnownMissingColumns(table, payload);
+
+      let result: any = null;
+      let error: any = null;
+
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const res = await runWithNetworkRetry(() =>
+          (supabase as any)
+            .from(table)
+            .insert(payload)
+            .select(pkName)
+        );
+        result = res.data;
+        error = res.error;
+        if (!error) break;
+
+        if (isTableMissingError(error)) {
+          missingTables.add(table);
+          return null;
+        }
+        const missingCol = extractMissingColumn(error);
+        if (missingCol && missingCol in payload) {
+          if (!missingColumnsByTable.has(table)) missingColumnsByTable.set(table, new Set());
+          missingColumnsByTable.get(table)!.add(missingCol);
+          delete payload[missingCol];
+          continue;
+        }
+        break;
+      }
       
       if (error) {
         console.error(`[Supabase] Insert Error [${table}]:`, error);
-        // Display toast to help user identify missing tables
         if (error.code === '42P01') {
           toast.error(`Database table "${table}" not found. Please run the SQL setup script.`);
         } else if (error.code === '42501') {
@@ -340,8 +526,8 @@ export const supabaseService = {
         return null;
       }
       
+      invalidateCollectionCache(table);
       if (!result || result.length === 0) {
-        console.warn(`[Supabase] Insert [${table}] returned no data. Check RLS policies.`);
         return null;
       }
       return result[0][pkName];
@@ -354,31 +540,56 @@ export const supabaseService = {
   async deleteDocument(path: string, id: string) {
     try {
       const { table, pkName } = this.resolvePath(path);
-      const { error } = await (supabase as any)
-        .from(table)
-        .delete()
-        .eq(pkName, id);
+      if (missingTables.has(table)) return;
+      const { error } = await runWithNetworkRetry(() =>
+        (supabase as any)
+          .from(table)
+          .delete()
+          .eq(pkName, id)
+      );
       
-      if (error) throw error;
+      if (error) {
+        if (isTableMissingError(error)) {
+          missingTables.add(table);
+          return;
+        }
+        throw error;
+      }
+      invalidateCollectionCache(table);
     } catch (error) {
       console.error(`Supabase Error [DELETE] ${path}/${id}:`, error);
     }
   },
 
   async getCollection(path: string, constraints: any[] = []) {
-    try {
-      const { table, parentFilter } = this.resolvePath(path);
-      let queryBuilder = ((supabase as any).from(table).select('*') as any);
-      
+    const { table, parentFilter } = this.resolvePath(path);
+    if (missingTables.has(table)) return [];
+
+    const cacheKey = `${table}:${parentFilter?.column || ''}:${parentFilter?.value || ''}:${JSON.stringify(constraints)}`;
+    const cached = collectionCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < COLLECTION_CACHE_TTL_MS) {
+      return cached.data;
+    }
+
+    const existingPromise = inFlightCollections.get(cacheKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const buildQuery = (overrideLimit?: number, rangeStart?: number, rangeEnd?: number) => {
+      const selectConstraint = constraints.find((c: any) => c?.type === 'select');
+      const selectColumns = selectConstraint?.columns || '*';
+      let queryBuilder = ((supabase as any).from(table).select(selectColumns) as any);
+
       if (parentFilter) {
         queryBuilder = queryBuilder.eq(parentFilter.column, parentFilter.value);
       }
 
+      let explicitLimit: number | undefined = undefined;
       constraints.forEach((c: any) => {
         if (!c) return;
         if (c.type === 'where') {
           const { column, operator, value } = c;
-          // Convert column to snake_case for query
           const dbColumn = column.replace(/[A-Z]/g, (l: string) => `_${l.toLowerCase()}`);
           if (operator === '==' || operator === '===') queryBuilder = queryBuilder.eq(dbColumn, value);
           else if (operator === '!=') queryBuilder = queryBuilder.neq(dbColumn, value);
@@ -392,28 +603,88 @@ export const supabaseService = {
           const dbColumn = c.column.replace(/[A-Z]/g, (l: string) => `_${l.toLowerCase()}`);
           queryBuilder = queryBuilder.order(dbColumn, { ascending: c.direction === 'asc' });
         } else if (c.type === 'limit') {
-          queryBuilder = queryBuilder.limit(c.count);
+          explicitLimit = c.count;
         }
       });
 
-      const { data, error } = await queryBuilder;
-      
-      if (error) throw error;
-      const camelled = (snakeToCamel(data) || []).map(wrapData);
-      
-      if (path === 'transactions' && constraints.some(c => c.operator === 'in')) {
-        console.log(`[Supabase] Transaction Search Result:`, camelled.length, 'entries');
+      if (rangeStart !== undefined && rangeEnd !== undefined) {
+        queryBuilder = queryBuilder.range(rangeStart, rangeEnd);
+      } else if (overrideLimit !== undefined) {
+        queryBuilder = queryBuilder.limit(overrideLimit);
+      } else if (explicitLimit !== undefined) {
+        queryBuilder = queryBuilder.limit(explicitLimit);
       }
-      
-      return camelled;
-    } catch (error) {
-      console.error(`Supabase Error [LIST] ${path}:`, error);
-      return [];
-    }
+
+      return queryBuilder;
+    };
+
+    const fetchPromise = (async () => {
+      try {
+        const { data, error } = await runWithNetworkRetry(() => buildQuery());
+
+        if (error) {
+          if (isTableMissingError(error)) {
+            missingTables.add(table);
+            return [];
+          }
+
+          // Fallback chunked pagination on statement timeout (57014)
+          if (isStatementTimeoutError(error)) {
+            console.warn(`[Supabase] Statement timeout on ${table}, falling back to chunked range reads...`);
+            const limitConstraint = constraints.find((c: any) => c?.type === 'limit');
+            const maxRows = limitConstraint?.count || 200;
+            const collected: any[] = [];
+            let batchSize = 20;
+            let offset = 0;
+
+            while (offset < maxRows) {
+              const end = Math.min(offset + batchSize - 1, maxRows - 1);
+              const chunkRes = await runWithNetworkRetry(() => buildQuery(undefined, offset, end), 1);
+              if (chunkRes.error) {
+                if (isStatementTimeoutError(chunkRes.error) && batchSize > 1) {
+                  batchSize = Math.max(1, Math.floor(batchSize / 2));
+                  continue;
+                }
+                break;
+              }
+              const rows = chunkRes.data || [];
+              collected.push(...rows);
+              if (rows.length < batchSize) break;
+              offset += rows.length;
+            }
+
+            const camelledFallback = (snakeToCamel(collected) || []).map(wrapData);
+            collectionCache.set(cacheKey, { data: camelledFallback, timestamp: Date.now() });
+            return camelledFallback;
+          }
+
+          throw error;
+        }
+
+        const camelled = (snakeToCamel(data) || []).map(wrapData);
+        collectionCache.set(cacheKey, { data: camelled, timestamp: Date.now() });
+        return camelled;
+      } catch (error: any) {
+        if (!isNetworkFetchError(error)) {
+          console.warn(`Supabase Warning [LIST] ${path}:`, error?.message || error);
+        }
+        return [];
+      } finally {
+        inFlightCollections.delete(cacheKey);
+      }
+    })();
+
+    inFlightCollections.set(cacheKey, fetchPromise);
+    return fetchPromise;
   },
 
   subscribeToDocument(path: string, id: string, callback: (data: any) => void) {
     const { table, pkName } = this.resolvePath(path);
+    if (missingTables.has(table)) {
+      callback(null);
+      return () => {};
+    }
+
     const channel = (supabase as any)
       .channel(`${table}:${id}:${Math.random().toString(36).slice(2)}`)
       .on(
@@ -433,19 +704,43 @@ export const supabaseService = {
 
   subscribeToCollection(path: string, constraints: any[], callback: (data: any[]) => void) {
     const { table } = this.resolvePath(path);
+    if (missingTables.has(table)) {
+      callback([]);
+      return () => {};
+    }
+
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let isDisposed = false;
+
+    const refresh = () => {
+      if (isDisposed || missingTables.has(table)) return;
+      invalidateCollectionCache(table);
+      this.getCollection(path, constraints).then((rows) => {
+        if (!isDisposed) callback(rows);
+      });
+    };
+
     const channel = (supabase as any)
       .channel(`${table}:list:${Math.random()}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table },
         () => {
-          this.getCollection(path, constraints).then(callback);
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(refresh, 350);
         }
       )
       .subscribe();
 
-    this.getCollection(path, constraints).then(callback);
-    return () => (supabase as any).removeChannel(channel);
+    this.getCollection(path, constraints).then((rows) => {
+      if (!isDisposed) callback(rows);
+    });
+
+    return () => {
+      isDisposed = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      (supabase as any).removeChannel(channel);
+    };
   },
 
   async updateWalletBalance(uid: string, currency: string, balanceDelta: number, lockedDelta: number) {

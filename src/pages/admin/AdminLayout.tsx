@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { supabaseService } from '../../lib/supabaseService';
+import { supabaseService, select } from '../../lib/supabaseService';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '@/lib/utils';
 
@@ -40,11 +40,11 @@ export default function AdminLayout() {
   const [adminBalance, setAdminBalance] = useState<number>(0);
 
   React.useEffect(() => {
-    const unsubKYC = supabaseService.subscribeToCollection('kyc_submissions', [], (data) => {
+    const unsubKYC = supabaseService.subscribeToCollection('kyc_submissions', [select('id, status')], (data) => {
       setPendingKYCCount(data.filter((k: any) => k.status === 'pending').length);
     });
 
-    const unsubTX = supabaseService.subscribeToCollection('transactions', [], (data) => {
+    const unsubTX = supabaseService.subscribeToCollection('transactions', [select('id, type, status')], (data) => {
       const activeStatuses = ['pending', 'accepted', 'processing', 'waiting_confirmation', 'mark_as_paid'];
       setPendingExchangeCount(data.filter((tx: any) => tx.type === 'exchange' && activeStatuses.includes(tx.status)).length);
     });

@@ -1,5 +1,6 @@
 {
   "name": "Tuktak Exchange",
   "description": "Premium fintech platform for seamless currency exchange and international transfers between Vietnam and South Asia.",
-  "requestFramePermissions": ["camera", "microphone"]
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

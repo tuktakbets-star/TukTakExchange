@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { supabaseService } from '../../lib/supabaseService';
+import { supabaseService, select } from '../../lib/supabaseService';
 import { useTranslation } from 'react-i18next';
 import { 
   Users, 
@@ -46,12 +46,12 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const unsubUsers = supabaseService.subscribeToCollection('users', [], (data) => {
+    const unsubUsers = supabaseService.subscribeToCollection('users', [select('uid')], (data) => {
       setStats(prev => ({ ...prev, users: data.length }));
     });
 
-    const unsubWallets = supabaseService.subscribeToCollection('wallets', [], (walletsData) => {
-      supabaseService.getCollection('sub_admins').then(subAdminsData => {
+    const unsubWallets = supabaseService.subscribeToCollection('wallets', [select('id, currency, balance')], (walletsData) => {
+      supabaseService.getCollection('sub_admins', [select('id, wallet_balance')]).then(subAdminsData => {
         const userTotal = walletsData.reduce((acc, curr) => {
           const amount = curr.currency === 'VND' ? (Number(curr.balance) || 0) : (Number(curr.balance) || 0) * 25000;
           return acc + amount;
@@ -66,7 +66,7 @@ export default function AdminDashboard() {
       });
     });
 
-    const unsubTX = supabaseService.subscribeToCollection('transactions', [], (data) => {
+    const unsubTX = supabaseService.subscribeToCollection('transactions', [select('id, type, status, amount, created_at')], (data) => {
       const activeStatuses = ['pending', 'accepted', 'processing', 'waiting_confirmation', 'mark_as_paid'];
       const pendingD = data.filter((tx: any) => (tx.type === 'deposit' || tx.type === 'cash_in' || tx.type === 'add_money') && activeStatuses.includes(tx.status)).length;
       const pendingS = data.filter((tx: any) => tx.type === 'send' && activeStatuses.includes(tx.status)).length;
@@ -106,15 +106,15 @@ export default function AdminDashboard() {
       setStats(prev => ({ ...prev, rates: data }));
     });
 
-    const unsubMessages = supabaseService.subscribeToCollection('chats', [], (data) => {
+    const unsubMessages = supabaseService.subscribeToCollection('chats', [select('id')], (data) => {
       setStats(prev => ({ ...prev, messages: data.length }));
     });
 
-    const unsubNotifications = supabaseService.subscribeToCollection('notifications', [], (data) => {
+    const unsubNotifications = supabaseService.subscribeToCollection('notifications', [select('id')], (data) => {
       setStats(prev => ({ ...prev, notifications: data.length }));
     });
 
-    const unsubKYC = supabaseService.subscribeToCollection('kyc_submissions', [], (data) => {
+    const unsubKYC = supabaseService.subscribeToCollection('kyc_submissions', [select('id, status, user_name, user_email, submitted_at')], (data) => {
       const pending = data.filter((k: any) => k.status === 'pending' || k.status === 'submitted');
       setStats(prev => ({ ...prev, pendingKYC: pending.length }));
       setPendingKYCList(pending.slice(0, 5));

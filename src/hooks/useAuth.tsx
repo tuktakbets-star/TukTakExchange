@@ -139,14 +139,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setProfile(profileData);
             setLoading(false);
 
-            // Listen for login requests for this user
-            if (!unsubscribeRequests) {
+            // Listen for login requests for this user (skip if table does not exist in DB)
+            if (!unsubscribeRequests && !supabaseService.isTableMissing('login_requests')) {
               unsubscribeRequests = supabaseService.subscribeToCollection('login_requests', [
                 where('uid', '==', sbUser.id),
                 where('status', '==', 'pending')
               ], (requests) => {
                 if (requests && requests.length > 0) {
-                  // Only show if it's not from THIS device (though device info is just for display)
                   setPendingLoginRequest(requests[0]);
                 } else {
                   setPendingLoginRequest(null);
@@ -181,7 +180,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       } else {
         if (unsubscribeProfile) unsubscribeProfile();
+        if (unsubscribeRequests) unsubscribeRequests();
         unsubscribeProfile = null;
+        unsubscribeRequests = null;
         setProfile(null);
         setLoading(false);
       }
@@ -190,6 +191,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       subscription.unsubscribe();
       if (unsubscribeProfile) unsubscribeProfile();
+      if (unsubscribeRequests) unsubscribeRequests();
     };
   }, []);
 

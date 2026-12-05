@@ -28,7 +28,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../hooks/useAuth';
 import { cn } from '@/lib/utils';
-import { supabaseService } from '../lib/supabaseService';
+import { supabaseService, where, select } from '../lib/supabaseService';
 
 export default function Landing() {
   const { t, i18n } = useTranslation();
@@ -42,12 +42,16 @@ export default function Landing() {
   const [adminSettings, setAdminSettings] = useState<any>(null);
 
   useEffect(() => {
-    const unsub = supabaseService.subscribeToCollection('adminSettings', [], (data) => {
-      const globalSettings = data.find((s: any) => s.key === 'global_settings');
-      if (globalSettings) {
-        setAdminSettings(globalSettings.value);
+    const unsub = supabaseService.subscribeToCollection(
+      'adminSettings',
+      [where('key', '==', 'global_settings'), select('id, key, value')],
+      (data) => {
+        const globalSettings = data.find((s: any) => s.key === 'global_settings');
+        if (globalSettings) {
+          setAdminSettings(globalSettings.value);
+        }
       }
-    });
+    );
     return () => unsub();
   }, []);
 
