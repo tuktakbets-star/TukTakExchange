@@ -1,12 +1,195 @@
 import crypto from "crypto";
 import { VercelRequest, VercelResponse } from "@vercel/node";
-import {
-  getSupabaseAdmin,
-  getSupabaseConfig,
-  resolveUserByIdentifier,
-  sha256Hex,
-  verifyStatelessToken,
-} from "../_lib/authHelpers.js";
+import { createClient } from "@supabase/supabase-js";
+
+const getSupabaseConfig = () => {
+  const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "";
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  const anonKey = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || "";
+  return { supabaseUrl, serviceRoleKey, anonKey };
+};
+
+const getSupabaseAdmin = () => {
+  const { supabaseUrl, serviceRoleKey, anonKey } = getSupabaseConfig();
+  const key = serviceRoleKey || anonKey;
+  if (!supabaseUrl || !key) return null;
+  return createClient(supabaseUrl, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+};
+
+const sha256Hex = (val: string): string =>
+  crypto.createHash("sha256").update(val).digest("hex");
+
+const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString("hex");
+
+const getSigningSecret = (): string => {
+  const material =
+    process.env.AUTH_TOKEN_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.GEMINI_API_KEY ||
+    EPHEMERAL_FALLBACK_SECRET;
+  return crypto.createHash("sha256").update(`tuktak-auth-v1:${material}`).digest("hex");
+};
+
+const verifyStatelessToken = <T extends Record<string, any>>(token: unknown): T | null => {
+  if (typeof token !== "string") return null;
+  const parts = token.trim().split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac("sha256", getSigningSecret())
+    .update(encoded)
+    .digest("base64url");
+
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expBuf = Buffer.from(expectedSig, "utf8");
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as T;
+    if (!parsed || typeof parsed.exp !== "number" || Date.now() > parsed.exp) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const resolveUserByIdentifier = async (
+  rawIdentifier: string
+): Promise<{ uid: string; email: string; displayName: string } | null> => {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return null;
+
+  const clean = (rawIdentifier || "").trim();
+  if (!clean || clean.length > 150) return null;
+
+  if (clean.includes("@")) {
+    const lowerEmail = clean.toLowerCase();
+    const { data: byEmail } = await supabase
+      .from("users")
+      .select("uid, email, display_name")
+      .ilike("email", lowerEmail)
+      .limit(1)
+      .maybeSingle();
+    if (byEmail?.email && byEmail?.uid) {
+      return { uid: byEmail.uid, email: byEmail.email, displayName: byEmail.display_name || "User" };
+    }
+    return { uid: "", email: lowerEmail, displayName: "User" };
+  }
+
+  const stripped = clean.replace(/[\s\-()]/g, "");
+
+  const { data: byAccount } = await supabase
+    .from("users")
+    .select("uid, email, display_name, account_number, phone_number")
+    .eq("account_number", clean)
+    .limit(1)
+    .maybeSingle();
+  if (byAccount?.email) {
+    return { uid: byAccount.uid, email: byAccount.email, displayName: byAccount.display_name || "User" };
+  }
+
+  const { data: byPhone } = await supabase
+    .from("users")
+    .select("uid, email, display_name, account_number, phone_number")
+    .eq("phone_number", clean)
+    .limit(1)
+    .maybeSingle();
+  if (byPhone?.email) {
+    return { uid: byPhone.uid, email: byPhone.email, displayName: byPhone.display_name || "User" };
+  }
+
+  if (stripped && stripped !== clean) {
+    const { data: byStrippedAcc } = await supabase
+      .from("users")
+      .select("uid, email, display_name")
+      .eq("account_number", stripped)
+      .limit(1)
+      .maybeSingle();
+    if (byStrippedAcc?.email) {
+      return { uid: byStrippedAcc.uid, email: byStrippedAcc.email, displayName: byStrippedAcc.display_name || "User" };
+    }
+
+    const { data: byStrippedPhone } = await supabase
+      .from("users")
+      .select("uid, email, display_name")
+      .eq("phone_number", stripped)
+      .limit(1)
+      .maybeSingle();
+    if (byStrippedPhone?.email) {
+      return { uid: byStrippedPhone.uid, email: byStrippedPhone.email, displayName: byStrippedPhone.display_name || "User" };
+    }
+  }
+
+  const digitsOnly = clean.replace(/\D/g, "");
+  if (digitsOnly.length >= 6) {
+    const tailDigits = digitsOnly.slice(-6);
+    const { data: candidates } = await supabase
+      .from("users")
+      .select("uid, email, display_name, account_number, phone_number")
+      .ilike("phone_number", `%${tailDigits}%`)
+      .limit(20);
+
+    if (candidates && candidates.length > 0) {
+      const match = candidates.find((u: any) => {
+        const normPhone = (u.phone_number || "").replace(/[\s\-()]/g, "");
+        const normAcc = (u.account_number || "").replace(/[\s\-()]/g, "");
+        return normPhone === stripped || normAcc === stripped;
+      });
+      if (match?.email) {
+        return { uid: match.uid, email: match.email, displayName: match.display_name || "User" };
+      }
+      if (digitsOnly.length >= 8) {
+        const tail9 = digitsOnly.slice(-9);
+        const digitMatches = candidates.filter((u: any) => {
+          const pDigits = (u.phone_number || "").replace(/\D/g, "");
+          const aDigits = (u.account_number || "").replace(/\D/g, "");
+          return (pDigits.length >= 8 && pDigits.slice(-9) === tail9) || (aDigits.length >= 8 && aDigits.slice(-9) === tail9);
+        });
+        if (digitMatches.length === 1 && digitMatches[0]?.email) {
+          return { uid: digitMatches[0].uid, email: digitMatches[0].email, displayName: digitMatches[0].display_name || "User" };
+        }
+      }
+    }
+
+    const { data: accCandidates } = await supabase
+      .from("users")
+      .select("uid, email, display_name, account_number, phone_number")
+      .ilike("account_number", `%${tailDigits}%`)
+      .limit(20);
+
+    if (accCandidates && accCandidates.length > 0) {
+      const match = accCandidates.find((u: any) => {
+        const normPhone = (u.phone_number || "").replace(/[\s\-()]/g, "");
+        const normAcc = (u.account_number || "").replace(/[\s\-()]/g, "");
+        return normPhone === stripped || normAcc === stripped;
+      });
+      if (match?.email) {
+        return { uid: match.uid, email: match.email, displayName: match.display_name || "User" };
+      }
+      if (digitsOnly.length >= 8) {
+        const tail9 = digitsOnly.slice(-9);
+        const digitMatches = accCandidates.filter((u: any) => {
+          const pDigits = (u.phone_number || "").replace(/\D/g, "");
+          const aDigits = (u.account_number || "").replace(/\D/g, "");
+          return (pDigits.length >= 8 && pDigits.slice(-9) === tail9) || (aDigits.length >= 8 && aDigits.slice(-9) === tail9);
+        });
+        if (digitMatches.length === 1 && digitMatches[0]?.email) {
+          return { uid: digitMatches[0].uid, email: digitMatches[0].email, displayName: digitMatches[0].display_name || "User" };
+        }
+      }
+    }
+  }
+
+  return null;
+};
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method === "OPTIONS") {
@@ -70,7 +253,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    // Verify single-use by comparing user's current updated_at in Supabase Auth
     const { data: authUserRes } = await supabase.auth.admin.getUserById(userRecord.uid);
     const currentUpdatedAt = authUserRes?.user?.updated_at || "";
     if (challenge.uAt && currentUpdatedAt && challenge.uAt !== currentUpdatedAt) {
