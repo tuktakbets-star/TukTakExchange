@@ -24,7 +24,7 @@ export interface LocalFaceVerifyResult {
   reason: string;
 }
 
-const MAX_IMAGE_DIM = 480;
+const MAX_IMAGE_DIM = 340;
 const MATCH_DISTANCE_THRESHOLD = 0.62;
 
 let faceApiInitPromise: Promise<any> | null = null;
@@ -225,30 +225,19 @@ async function extractPrimaryFaceDescriptor(faceapi: any, image: FaceImageInput)
 
   const tensor = rgbaToResizedRgbTensor(faceapi, rgba);
   try {
-    let detections = await faceapi
-      .detectAllFaces(tensor, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.3 }))
+    let detection = await faceapi
+      .detectSingleFace(tensor, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.25 }))
       .withFaceLandmarks(true)
-      .withFaceDescriptors();
+      .withFaceDescriptor();
 
-    if (!detections || detections.length === 0) {
-      detections = await faceapi
-        .detectAllFaces(tensor, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.22 }))
+    if (!detection) {
+      detection = await faceapi
+        .detectSingleFace(tensor, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.2 }))
         .withFaceLandmarks(true)
-        .withFaceDescriptors();
+        .withFaceDescriptor();
     }
 
-    if (!detections || detections.length === 0) {
-      return null;
-    }
-
-    // Pick the largest prominent face (handles KYC selfies where a passport photo also appears)
-    detections.sort((a: any, b: any) => {
-      const areaA = (a.detection?.box?.width || 0) * (a.detection?.box?.height || 0);
-      const areaB = (b.detection?.box?.width || 0) * (b.detection?.box?.height || 0);
-      return areaB - areaA;
-    });
-
-    return detections[0]?.descriptor || null;
+    return detection?.descriptor || null;
   } finally {
     tensor.dispose();
   }
@@ -289,8 +278,8 @@ export async function verifyFaceLocally(
       if (distance < bestDistance) {
         bestDistance = distance;
       }
-      if (bestDistance <= 0.48) {
-        break; // Strong match found early
+      if (bestDistance <= MATCH_DISTANCE_THRESHOLD) {
+        break;
       }
     }
   }

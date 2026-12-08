@@ -437,7 +437,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
       const video = videoRef.current;
       const srcWidth = video.videoWidth || 640;
       const srcHeight = video.videoHeight || 480;
-      const maxWidth = 640;
+      const maxWidth = 420;
       const scale = srcWidth > maxWidth ? maxWidth / srcWidth : 1;
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(srcWidth * scale);
@@ -445,7 +445,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('Unable to capture image');
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const liveSelfie = canvas.toDataURL('image/jpeg', 0.85);
+      const liveSelfie = canvas.toDataURL('image/jpeg', 0.82);
 
       const resp = await fetch('/api/auth/forgot-password/verify-face', {
         method: 'POST',

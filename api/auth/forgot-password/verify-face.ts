@@ -341,7 +341,7 @@ const resolveUserReferenceFaceImages = async (
 };
 
 // --- Offline Neural Face Verification (runs cleanly without GEMINI_API_KEY) ---
-const MAX_IMAGE_DIM = 480;
+const MAX_IMAGE_DIM = 340;
 const MATCH_DISTANCE_THRESHOLD = 0.62;
 let faceApiInitPromise: Promise<any> | null = null;
 
@@ -503,23 +503,17 @@ async function extractPrimaryFaceDescriptor(faceapi: any, image: { mimeType: str
   if (!rgba) return null;
   const tensor = rgbaToResizedRgbTensor(faceapi, rgba);
   try {
-    let detections = await faceapi
-      .detectAllFaces(tensor, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.3 }))
+    let detection = await faceapi
+      .detectSingleFace(tensor, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.25 }))
       .withFaceLandmarks(true)
-      .withFaceDescriptors();
-    if (!detections || detections.length === 0) {
-      detections = await faceapi
-        .detectAllFaces(tensor, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.22 }))
+      .withFaceDescriptor();
+    if (!detection) {
+      detection = await faceapi
+        .detectSingleFace(tensor, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.2 }))
         .withFaceLandmarks(true)
-        .withFaceDescriptors();
+        .withFaceDescriptor();
     }
-    if (!detections || detections.length === 0) return null;
-    detections.sort((a: any, b: any) => {
-      const areaA = (a.detection?.box?.width || 0) * (a.detection?.box?.height || 0);
-      const areaB = (b.detection?.box?.width || 0) * (b.detection?.box?.height || 0);
-      return areaB - areaA;
-    });
-    return detections[0]?.descriptor || null;
+    return detection?.descriptor || null;
   } finally {
     tensor.dispose();
   }
@@ -548,7 +542,7 @@ async function verifyFaceLocally(
       comparedCount += 1;
       const distance = faceapi.euclideanDistance(liveDescriptor, refDescriptor);
       if (distance < bestDistance) bestDistance = distance;
-      if (bestDistance <= 0.48) break;
+      if (bestDistance <= MATCH_DISTANCE_THRESHOLD) break;
     }
   }
 
@@ -623,6 +617,9 @@ const issueAndSendOtpEmail = async (userRecord: {
     port: smtpPort,
     secure: smtpPort === 465,
     auth: { user: smtpUser, pass: smtpPass },
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
   });
 
   await transporter.sendMail({

@@ -277,6 +277,9 @@ const issueAndSendOtpEmail = async (userRecord: {
       user: smtpUser,
       pass: smtpPass,
     },
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
   });
 
   await transporter.sendMail({
