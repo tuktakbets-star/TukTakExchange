@@ -1,5 +1,11 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../hooks/useAuth';
+import { useUsdRates } from '../hooks/useUsdRates';
+import {
+  formatCurrencyAmount,
+  PAYOUT_CURRENCIES,
+  roundByCurrency,
+} from '../lib/currencyConfig';
 import { supabaseService, where, orderBy, limit } from '../lib/supabaseService';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
@@ -62,19 +68,32 @@ const data = [
 ];
 
 export default function Dashboard() {
-  const { profile } = useAuth();
+  const { profile, userCountry, userCurrency, nationalityCurrency } = useAuth();
+  const { usdRates, convert, crossRate, localToUsd, usdToLocal } = useUsdRates();
   const { t, i18n } = useTranslation();
   const [wallets, setWallets] = useState<any[]>([]);
   const [transactions, setTransactions] = useState<any[]>([]);
   const [activeTransactions, setActiveTransactions] = useState<any[]>([]);
-  const [rates, setRates] = useState<any[]>([]);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [showBalance, setShowBalance] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [calcAmount, setCalcAmount] = useState('1000000');
-  const [calcTarget, setCalcTarget] = useState('BDT');
+  const [calcAmount, setCalcAmount] = useState('100');
+  const [calcTarget, setCalcTarget] = useState(nationalityCurrency || 'BDT');
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (nationalityCurrency) {
+      setCalcTarget(nationalityCurrency);
+    }
+  }, [nationalityCurrency]);
+
+  useEffect(() => {
+    const defaultLocal = roundByCurrency(usdToLocal(40, userCurrency), userCurrency);
+    if (defaultLocal > 0) {
+      setCalcAmount(String(defaultLocal));
+    }
+  }, [userCurrency]);
 
   useEffect(() => {
     if (!profile?.uid) return;
@@ -120,10 +139,6 @@ export default function Dashboard() {
       (data) => setActiveTransactions(data)
     );
 
-    const unsubRates = supabaseService.subscribeToCollection('rates', [], (data) => {
-      setRates(data);
-    });
-
     const unsubNotifications = supabaseService.subscribeToCollection(
       'notifications',
       [where('uid', '==', profile.uid), orderBy('createdAt', 'desc'), limit(5)],
@@ -136,7 +151,6 @@ export default function Dashboard() {
       unsubWallets();
       unsubTransactions();
       unsubActive();
-      unsubRates();
       unsubNotifications();
     };
   }, [profile?.uid]);
@@ -163,9 +177,24 @@ export default function Dashboard() {
     setTimeout(() => setIsRefreshing(false), 1000);
   };
 
-  const currentRate = rates.find(r => r.target?.toUpperCase() === calcTarget?.toUpperCase())?.rate || 0;
-  const calcResult = (currentRate > 0 ? parseFloat(calcAmount) / currentRate : 0);
-  const totalBalanceVND = wallets.reduce((acc, curr) => acc + curr.balance, 0);
+  const calculatorTargets = useMemo(
+    () => [
+      ...PAYOUT_CURRENCIES.map((p) => p.code),
+      'USD',
+    ],
+    []
+  );
+
+  const directCrossRate = crossRate(userCurrency, calcTarget);
+  const inverseCrossRate = crossRate(calcTarget, userCurrency);
+  const numericCalcAmount = parseFloat(calcAmount) || 0;
+  const calcResult = convert(numericCalcAmount, userCurrency, calcTarget);
+  const calcUsdEquiv = localToUsd(numericCalcAmount, userCurrency);
+
+  // Only show the user's selected country wallet balance
+  const primaryWallet = wallets.find((w) => w.currency === userCurrency);
+  const localBalance = Number(primaryWallet?.balance || 0);
+  const localUsdEquiv = localToUsd(localBalance, userCurrency);
 
   const handleTransactionClick = (tx: any) => {
     const activeStatuses = ['pending', 'accepted', 'processing', 'paid', 'waiting_confirmation', 'mark_as_paid', 'disputed', 'waiting_payment_info', 'waiting_user_payment'];
@@ -187,22 +216,20 @@ export default function Dashboard() {
         day: days[d.getDay()],
         date: d.toLocaleDateString(),
         timestamp: d.getTime(),
-        value: totalBalanceVND
+        value: localBalance
       };
     }).reverse();
 
     if (transactions.length === 0) {
-      return last7Days.map(d => ({ name: d.day, value: totalBalanceVND }));
+      return last7Days.map(d => ({ name: d.day, value: localBalance }));
     }
 
-    // Work backwards from current balance
-    let currentBalance = totalBalanceVND;
+    let currentBalance = localBalance;
     const result = [...last7Days].reverse().map((d, idx) => {
       if (idx === 0) {
         return { name: d.day, value: currentBalance };
       }
 
-      // Find transactions that happened between this day and the next day in our reversed list
       const prevDay = last7Days[last7Days.length - idx];
       const dayTx = transactions.filter(tx => {
         const txDate = new Date(tx.createdAt).getTime();
@@ -210,8 +237,9 @@ export default function Dashboard() {
       });
 
       const dayImpact = dayTx.reduce((acc, tx) => {
-        const amount = tx.currency === 'VND' ? tx.amount : tx.amount * 25000; // rough conversion
-        return acc + (tx.type === 'deposit' || tx.type === 'receive' ? amount : -amount);
+        const txCurrency = tx.currency || userCurrency;
+        const amount = txCurrency === userCurrency ? Number(tx.amount || 0) : convert(Number(tx.amount || 0), txCurrency, userCurrency);
+        return acc + (tx.type === 'deposit' || tx.type === 'receive' || tx.type === 'add_money' || tx.type === 'cash_in' ? amount : -amount);
       }, 0);
 
       currentBalance -= dayImpact;
@@ -219,7 +247,7 @@ export default function Dashboard() {
     });
 
     return result.reverse();
-  }, [transactions, totalBalanceVND]);
+  }, [transactions, localBalance, userCurrency, convert]);
 
   return (
     <div className="space-y-8 pb-32 lg:pb-12 px-1">
@@ -319,7 +347,12 @@ export default function Dashboard() {
       <Card className="glass-dark border-white/5 rounded-[2.5rem] overflow-hidden relative">
         <div className="absolute top-0 right-0 w-64 h-64 bg-brand-blue/10 blur-[100px] -mr-32 -mt-32"></div>
         <CardHeader className="relative z-10 flex flex-row items-center justify-between">
-          <CardTitle className="text-slate-400 font-medium text-xs md:text-sm uppercase tracking-wider">{t('totalBalance')} (VND)</CardTitle>
+          <div className="flex items-center gap-2">
+            <span className="text-lg">{userCountry.flag}</span>
+            <CardTitle className="text-slate-400 font-medium text-xs md:text-sm uppercase tracking-wider">
+              {t('totalBalance')} ({userCurrency})
+            </CardTitle>
+          </div>
           <div className="flex items-center gap-2">
             <Button 
               variant="ghost" 
@@ -341,14 +374,21 @@ export default function Dashboard() {
         </CardHeader>
         <CardContent className="relative z-10">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-8">
-            <div className="flex flex-wrap items-baseline gap-2 md:gap-4">
-              <h2 className="text-3xl md:text-5xl font-display font-bold">
-                {showBalance ? `₫${totalBalanceVND.toLocaleString()}` : '••••••••'}
-              </h2>
-              <div className="flex items-center gap-1 text-green-400 text-xs font-bold bg-green-400/10 px-2 py-1 rounded-full">
-                <TrendingUp className="w-3 h-3" />
-                +2.4%
+            <div>
+              <div className="flex flex-wrap items-baseline gap-2 md:gap-4">
+                <h2 className="text-3xl md:text-5xl font-display font-bold tabular-nums">
+                  {showBalance ? formatCurrencyAmount(localBalance, userCurrency) : '••••••••'}
+                </h2>
+                <div className="flex items-center gap-1 text-green-400 text-xs font-bold bg-green-400/10 px-2 py-1 rounded-full">
+                  <TrendingUp className="w-3 h-3" />
+                  {userCountry.name}
+                </div>
               </div>
+              <p className="text-xs text-slate-400 mt-1.5 font-mono">
+                {showBalance
+                  ? `≈ ${localUsdEquiv.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC`
+                  : 'Tuktak Coin (TC)'}
+              </p>
             </div>
             
             {/* Account ID / Phone Number Display */}
@@ -397,33 +437,36 @@ export default function Dashboard() {
         
         <div className="grid md:grid-cols-2 gap-6">
           <div className="space-y-2">
-            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">{t('amount')} (VND)</label>
+            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+              {t('amount')} ({userCurrency})
+            </label>
             <div className="relative">
               <Input 
                 type="number" 
+                step="any"
                 value={calcAmount}
                 onChange={(e) => setCalcAmount(e.target.value)}
-                className="bg-white/5 border-white/10 h-14 rounded-2xl text-xl font-display font-bold text-white"
+                className="bg-white/5 border-white/10 h-14 rounded-2xl text-xl font-mono font-bold text-white pr-16 tabular-nums"
               />
-              <span className="absolute right-4 top-1/2 -translate-y-1/2 font-bold text-slate-500">VND</span>
+              <span className="absolute right-4 top-1/2 -translate-y-1/2 font-bold text-slate-500">{userCurrency}</span>
             </div>
           </div>
           
           <div className="space-y-2">
             <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">{t('rates')}</label>
             <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-hide">
-              {rates.map((r) => (
+              {calculatorTargets.map((targetCode) => (
                 <button
-                  key={r.target}
-                  onClick={() => setCalcTarget(r.target)}
+                  key={targetCode}
+                  onClick={() => setCalcTarget(targetCode)}
                   className={cn(
-                    "min-w-[80px] h-14 rounded-2xl font-bold transition-all border shrink-0",
-                    calcTarget === r.target 
+                    "min-w-[80px] h-14 rounded-2xl font-bold transition-all border shrink-0 px-3",
+                    calcTarget === targetCode 
                       ? "bg-brand-blue border-brand-blue text-white shadow-lg shadow-blue-600/20" 
                       : "bg-white/5 border-white/10 text-slate-400 hover:bg-white/10"
                   )}
                 >
-                  {r.target}
+                  {targetCode === 'USD' ? 'TC' : targetCode}
                 </button>
               ))}
             </div>
@@ -433,14 +476,24 @@ export default function Dashboard() {
         <div className="mt-6 p-6 rounded-2xl bg-brand-blue/5 border border-brand-blue/10 flex flex-col md:flex-row items-center justify-between gap-4">
           <div>
             <p className="text-xs text-slate-500 font-bold uppercase tracking-widest mb-1">{t('estimated_result')}</p>
-            <p className="text-3xl font-display font-bold text-white">
-              {calcResult.toLocaleString(undefined, { maximumFractionDigits: 2 })} {calcTarget}
+            <p className="text-3xl font-mono font-bold text-white tabular-nums">
+              {calcResult.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {calcTarget === 'USD' ? 'TC' : calcTarget}
+            </p>
+            <p className="text-[11px] text-slate-400 mt-1 font-mono">
+              Tuktak Coin Base: {calcUsdEquiv.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC
             </p>
           </div>
-          <div className="text-right">
+          <div className="text-center md:text-right">
             <p className="text-xs text-slate-500 font-bold uppercase tracking-widest mb-1">{t('current_rate')}</p>
-            <p className="text-sm font-bold text-brand-blue">
-              {currentRate > 0 ? `1 ${calcTarget} = ${currentRate} VND` : t('rate_not_set')}
+            <p className="text-sm font-bold text-brand-blue font-mono">
+              {directCrossRate >= 1
+                ? `1 ${userCurrency} = ${directCrossRate.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${calcTarget === 'USD' ? 'TC' : calcTarget}`
+                : inverseCrossRate > 0
+                  ? `1 ${calcTarget === 'USD' ? 'TC' : calcTarget} = ${inverseCrossRate.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${userCurrency}`
+                  : t('rate_not_set')}
+            </p>
+            <p className="text-[10px] text-slate-500 mt-0.5 font-mono">
+              1 TC = {(usdRates[userCurrency] || 0).toLocaleString()} {userCurrency} • 1 TC = {(usdRates[calcTarget] || 0).toLocaleString()} {calcTarget === 'USD' ? 'TC' : calcTarget}
             </p>
           </div>
         </div>
@@ -534,7 +587,7 @@ export default function Dashboard() {
                     {tx.type === 'deposit' || tx.type === 'receive' ? '+' : '-'} {tx.amount.toLocaleString()} {tx.currency}
                   </p>
                   <p className="text-[10px] text-slate-500">
-                    {t('fee')}: ₫{(tx.fee || tx.commission_amount || tx.commissionAmount || 0).toLocaleString()}
+                    {t('fee')}: {formatCurrencyAmount(tx.fee || tx.commission_amount || tx.commissionAmount || 0, tx.currency || userCurrency)}
                   </p>
                 </div>
                 <div className="flex items-center gap-3">

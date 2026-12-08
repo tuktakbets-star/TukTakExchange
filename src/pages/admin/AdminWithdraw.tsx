@@ -23,9 +23,12 @@ import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
+import { useUsdRates } from '@/hooks/useUsdRates';
+import { formatCurrencyAmount, roundByCurrency } from '@/lib/currencyConfig';
 
 export default function AdminWithdraw() {
   const { t } = useTranslation();
+  const { usdRates, convert } = useUsdRates();
   const [requests, setRequests] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -128,22 +131,29 @@ export default function AdminWithdraw() {
           await supabaseService.updateWalletBalance(tx.uid, tx.currency, -totalToDeduct, -totalToDeduct);
 
           // 2. CRITICAL: Update sub-admin balance if assigned
+          let latestSaBalance: number | undefined = undefined;
           if (tx.assignedSubAdminId || tx.assigned_sub_admin_id) {
             const saId = tx.assignedSubAdminId || tx.assigned_sub_admin_id;
             const { data: subAdmin } = await supabaseService.getDocument('sub_admins', saId);
             if (subAdmin) {
-              const currentBalance = Number(subAdmin.walletBalance || subAdmin.wallet_balance || subAdmin.vndBalance || subAdmin.vnd_balance || 0);
-              const newSaBalance = currentBalance + totalToDeduct;
+              const saCurr = String(subAdmin.balanceType || subAdmin.balance_type || 'VND').toUpperCase();
+              const txCurr = String(tx.currency || 'USD').toUpperCase();
+              const saDelta = roundByCurrency(convert(totalToDeduct, txCurr, saCurr), saCurr);
+              const currentBalance = Number(subAdmin.walletBalance || subAdmin.wallet_balance || 0);
+              const newSaBalance = roundByCurrency(currentBalance + saDelta, saCurr);
+              latestSaBalance = newSaBalance;
               
               await supabaseService.updateDocument('sub_admins', saId, {
                 wallet_balance: newSaBalance,
+                ...(saCurr === 'VND' ? { vnd_balance: newSaBalance } : {}),
                 updated_at: new Date().toISOString()
               });
               
               await supabaseService.addDocument('sub_admin_wallet_transactions', {
                 sub_admin_id: saId,
                 type: 'credit',
-                amount: totalToDeduct,
+                amount: saDelta,
+                currency: saCurr,
                 reason: `Withdrawal #${tx.id} completed by admin`,
                 order_id: tx.id,
                 balance_after: newSaBalance,
@@ -159,7 +169,7 @@ export default function AdminWithdraw() {
           });
 
           // 3. Process Sub-Admin Commission
-          await supabaseService.processSubAdminCommission(tx);
+          await supabaseService.processSubAdminCommission(tx, latestSaBalance, usdRates);
 
           await supabaseService.addDocument('notifications', {
             uid: tx.uid,
@@ -306,7 +316,7 @@ export default function AdminWithdraw() {
                         </div>
                       </td>
                       <td className="px-8 py-6">
-                        <p className="font-display font-bold text-lg">₫{tx.amount.toLocaleString()}</p>
+                        <p className="font-display font-bold text-lg">{formatCurrencyAmount(tx.amount, tx.currency || 'USD')}</p>
                         <p className="text-[10px] text-slate-500 uppercase tracking-widest">{tx.currency}</p>
                       </td>
                       <td className="px-8 py-6">
@@ -496,7 +506,7 @@ export default function AdminWithdraw() {
                   <div className="grid grid-cols-2 gap-4 border-y border-white/5 py-4">
                     <div>
                       <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Amount</p>
-                      <p className="text-lg font-bold">₫{tx.amount.toLocaleString()}</p>
+                      <p className="text-lg font-bold">{formatCurrencyAmount(tx.amount, tx.currency || 'USD')} {tx.currency}</p>
                     </div>
                     <div>
                       <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Bank</p>

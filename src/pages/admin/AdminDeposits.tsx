@@ -34,6 +34,8 @@ import {
   DialogTitle, 
   DialogFooter 
 } from '@/components/ui/dialog';
+import { useUsdRates } from '@/hooks/useUsdRates';
+import { formatCurrencyAmount, SENDER_COUNTRIES } from '@/lib/currencyConfig';
 
 function cleanMediaUrl(url: string | null | undefined): string {
   if (!url) return '';
@@ -49,6 +51,7 @@ function cleanMediaUrl(url: string | null | undefined): string {
 
 export default function AdminDeposits() {
   const { t } = useTranslation();
+  const { usdRates, convert } = useUsdRates();
   const [requests, setRequests] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
   const [wallets, setWallets] = useState<any[]>([]);
@@ -56,6 +59,7 @@ export default function AdminDeposits() {
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoPreview, setVideoPreview] = useState<string | null>(null);
   const [selectedSetupCountry, setSelectedSetupCountry] = useState('BDT');
+  const [selectedAddMoneyCountry, setSelectedAddMoneyCountry] = useState('SAR');
   const [addMoneySettings, setAddMoneySettings] = useState<any>(null);
   const [cashInSettings, setCashInSettings] = useState<any>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -127,13 +131,15 @@ export default function AdminDeposits() {
   useEffect(() => {
     let banks = [];
     if (activeTab === 'add_money') {
-      banks = addMoneySettings?.value?.banks || [];
+      const countryBanks = addMoneySettings?.value?.countries?.[selectedAddMoneyCountry]?.banks;
+      const legacyBanks = selectedAddMoneyCountry === 'VND' ? (addMoneySettings?.value?.banks || []) : [];
+      banks = countryBanks || legacyBanks || [];
     } else {
       banks = cashInSettings?.value?.countries?.[selectedSetupCountry]?.banks || [];
     }
     // Ensure all banks have a stable ID for react state management
     setBankList(banks.map((b: any) => ({ ...b, id: b.id || Math.random().toString(36).substr(2, 9) })));
-  }, [activeTab, selectedSetupCountry, addMoneySettings, cashInSettings]);
+  }, [activeTab, selectedSetupCountry, selectedAddMoneyCountry, addMoneySettings, cashInSettings]);
 
   const addBankRow = () => {
     const newId = Math.random().toString(36).substr(2, 9);
@@ -215,9 +221,17 @@ export default function AdminDeposits() {
       let value = { ...currentSettings?.value };
 
       if (activeTab === 'add_money') {
+        const newCountries = {
+          ...(value.countries || {}),
+          [selectedAddMoneyCountry]: {
+            banks,
+            updatedAt: new Date().toISOString()
+          }
+        };
         value = {
           ...value,
-          banks,
+          countries: newCountries,
+          ...(selectedAddMoneyCountry === 'VND' ? { banks } : {}),
           instructions: formData.get('instructions'),
           terms: formData.get('terms'),
           howToPayVideoUrl: finalVideoUrl,
@@ -225,7 +239,7 @@ export default function AdminDeposits() {
         };
         // Use the active bank's QR as the main QR if one is active
         const activeBank = banks.find(b => b.active);
-        if (activeBank) value.qrCode = activeBank.qrUrl;
+        if (activeBank && selectedAddMoneyCountry === 'VND') value.qrCode = activeBank.qrUrl;
       } else {
         const countryKey = selectedSetupCountry;
         const rate = parseFloat(formData.get('rate') as string) || 0;
@@ -272,13 +286,22 @@ export default function AdminDeposits() {
       setVideoFile(null);
       setVideoPreview(null);
       
-      toast.success('Settings updated successfully');
+      toast.success(`Settings updated successfully for ${activeTab === 'add_money' ? selectedAddMoneyCountry : selectedSetupCountry}`);
     } catch (error: any) {
       console.error(error);
       toast.error('Failed to update settings: ' + (error?.message || String(error)));
     } finally {
       setIsUploading(false);
     }
+  };
+
+  const getConfiguredBanksForOrder = (tx: any) => {
+    const curr = String(tx?.currency || '').toUpperCase();
+    const countryBanks = addMoneySettings?.value?.countries?.[curr]?.banks;
+    if (Array.isArray(countryBanks) && countryBanks.length > 0) return countryBanks;
+    const allCountryBanks = Object.values(addMoneySettings?.value?.countries || {}).flatMap((c: any) => c?.banks || []);
+    if (allCountryBanks.length > 0) return allCountryBanks;
+    return addMoneySettings?.value?.banks || [];
   };
 
   const handleSelectPreconfiguredBank = (bankId: string) => {
@@ -348,6 +371,7 @@ export default function AdminDeposits() {
       if (targetStatus === 'waiting_payment_info') {
         toast.success('Required: Please select Set Bank Info to provide payment instructions.');
         setSelectedOrder(tx);
+        setConfiguredBanks(getConfiguredBanksForOrder(tx));
         setAdminBankName('');
         setAdminAccountHolder('');
         setAdminAccountNumber('');
@@ -459,7 +483,7 @@ export default function AdminDeposits() {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div>
           <h1 className="text-3xl font-display font-bold">Deposit Management</h1>
-          <p className="text-slate-400 mt-1">Manage Add Money (Vietnam) and Cash In (Bangladesh) requests.</p>
+          <p className="text-slate-400 mt-1">Manage Multi-Country Local Bank / Mobile Wallet Add Money and Cash In requests.</p>
         </div>
 
         <div className="flex p-1 bg-white/5 rounded-2xl border border-white/5">
@@ -470,7 +494,7 @@ export default function AdminDeposits() {
               activeTab === 'add_money' ? "bg-red-600 text-white shadow-lg shadow-red-600/20" : "text-slate-400 hover:text-white"
             )}
           >
-            Add Money (VN)
+            Add Money (Local Banks)
           </button>
           <button
             onClick={() => setActiveTab('cash_in')}
@@ -479,28 +503,50 @@ export default function AdminDeposits() {
               activeTab === 'cash_in' ? "bg-red-600 text-white shadow-lg shadow-red-600/20" : "text-slate-400 hover:text-white"
             )}
           >
-            Cash In (BD)
+            Cash In (Payout Countries)
           </button>
         </div>
       </div>
 
       {/* Admin Settings Section */}
       <Card className="glass-dark border-white/5 rounded-[2.5rem] p-8">
-        <div className="flex items-center justify-between gap-3 mb-8">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 mb-8">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 bg-red-600/10 rounded-xl flex items-center justify-center text-red-500">
               <Building2 className="w-5 h-5" />
             </div>
             <h3 className="text-xl font-display font-bold">
-              {activeTab === 'add_money' ? 'Add Money Setup (Vietnam)' : 'Cash In Setup (Multiple Countries)'}
+              {activeTab === 'add_money'
+                ? `Add Money Setup — ${selectedAddMoneyCountry} Local Bank / Mobile Wallet`
+                : 'Cash In Setup (Multiple Countries)'}
             </h3>
           </div>
 
-          {activeTab === 'cash_in' && (
+          {activeTab === 'add_money' ? (
+            <div className="flex flex-wrap gap-1.5 p-1.5 bg-white/5 rounded-2xl border border-white/5">
+              {SENDER_COUNTRIES.map(c => (
+                <button
+                  key={c.code}
+                  type="button"
+                  onClick={() => setSelectedAddMoneyCountry(c.currency)}
+                  className={cn(
+                    "px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5",
+                    selectedAddMoneyCountry === c.currency
+                      ? "bg-red-600 text-white shadow-lg shadow-red-600/20"
+                      : "text-slate-400 hover:text-white hover:bg-white/5"
+                  )}
+                >
+                  <span>{c.flag}</span>
+                  <span>{c.currency}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
             <div className="flex gap-2 p-1 bg-white/5 rounded-xl border border-white/5">
               {['BDT', 'INR', 'PKR', 'NPR'].map(curr => (
                 <button
                   key={curr}
+                  type="button"
                   onClick={() => setSelectedSetupCountry(curr)}
                   className={cn(
                     "px-4 py-1.5 rounded-lg text-xs font-bold transition-all",
@@ -514,12 +560,20 @@ export default function AdminDeposits() {
           )}
         </div>
         
-        <form key={`${activeTab}-${selectedSetupCountry}-${currentSettings?.id}`} onSubmit={handleUpdateSettings} className="grid md:grid-cols-4 gap-8">
+        <form key={`${activeTab}-${activeTab === 'add_money' ? selectedAddMoneyCountry : selectedSetupCountry}-${currentSettings?.id}`} onSubmit={handleUpdateSettings} className="grid md:grid-cols-4 gap-8">
           <div className="space-y-4 md:col-span-3">
             <div className="flex items-center justify-between mb-4">
               <div>
-                <Label className="text-lg font-display font-bold block">Bank Account Settings</Label>
-                <p className="text-xs text-slate-500">Configure receiving accounts for this section. Only one account can be active at a time.</p>
+                <Label className="text-lg font-display font-bold block">
+                  {activeTab === 'add_money'
+                    ? `${selectedAddMoneyCountry} Bank & Mobile Wallet Accounts`
+                    : 'Bank Account Settings'}
+                </Label>
+                <p className="text-xs text-slate-500">
+                  {activeTab === 'add_money'
+                    ? `Users in ${SENDER_COUNTRIES.find(c => c.currency === selectedAddMoneyCountry)?.name || selectedAddMoneyCountry} will see active ${selectedAddMoneyCountry} accounts here when depositing.`
+                    : 'Configure receiving accounts for this section. Only one account can be active at a time.'}
+                </p>
               </div>
               <Button 
                 type="button" 
@@ -529,13 +583,20 @@ export default function AdminDeposits() {
                 className="h-10 px-4 rounded-xl border-white/10 hover:bg-white/5 flex items-center gap-2 font-bold"
               >
                 <Plus className="w-4 h-4" />
-                Add New Bank
+                Add New Bank / Wallet
               </Button>
             </div>
 
             {activeTab === 'cash_in' && (
-              <div className="p-4 bg-red-500/5 border border-red-500/10 rounded-2xl mb-6">
-                <Label className="text-[10px] uppercase text-red-400 font-bold tracking-widest block mb-1">Cash In Rate Settings ({selectedSetupCountry})</Label>
+              <div className="p-4 bg-red-500/5 border border-red-500/10 rounded-2xl mb-6 space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label className="text-[10px] uppercase text-red-400 font-bold tracking-widest block">
+                    Cash In TC Override Rate ({selectedSetupCountry})
+                  </Label>
+                  <span className="text-[11px] font-mono text-emerald-400">
+                    Hub Live: 1 TC = {(usdRates[selectedSetupCountry] || 0).toLocaleString()} {selectedSetupCountry}
+                  </span>
+                </div>
                 <div className="flex items-center gap-3">
                   <div className="flex-1 relative">
                      <Input 
@@ -543,10 +604,10 @@ export default function AdminDeposits() {
                       type="number"
                       step="0.00000001"
                       defaultValue={currentSettings?.value?.rates?.[selectedSetupCountry]}
-                      placeholder="e.g. 0.0035" 
-                      className="bg-white/5 border-white/10 h-12 rounded-xl pl-10" 
+                      placeholder={`Leave blank to use hub rate (${usdRates[selectedSetupCountry] || ''})`} 
+                      className="bg-white/5 border-white/10 h-12 rounded-xl pl-36" 
                     />
-                    <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 font-mono text-xs">1 {selectedSetupCountry} = ? VND</span>
+                    <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 font-mono text-xs">1 TC = ? {selectedSetupCountry}</span>
                   </div>
                 </div>
               </div>
@@ -858,7 +919,7 @@ export default function AdminDeposits() {
             <Button type="submit" variant="send" disabled={isUploading} className="w-full h-14 font-bold rounded-2xl">
               {isUploading ? 'Uploading...' : 'Save All Settings'}
             </Button>
-            <p className="text-[10px] text-slate-500 mt-2 text-center">Settings globally updated for {activeTab === 'cash_in' ? selectedSetupCountry : 'Vietnam'}.</p>
+            <p className="text-[10px] text-slate-500 mt-2 text-center">Settings updated for {activeTab === 'cash_in' ? selectedSetupCountry : selectedAddMoneyCountry}.</p>
           </div>
         </form>
       </Card>
@@ -918,8 +979,10 @@ export default function AdminDeposits() {
                         </div>
                       </td>
                       <td className="px-8 py-6">
-                        <p className="font-display font-bold text-lg">₫{Number(tx.amount || 0).toLocaleString()}</p>
-                        <p className="text-[10px] text-slate-500 uppercase tracking-widest">{tx.currency}</p>
+                        <p className="font-display font-bold text-lg">{formatCurrencyAmount(tx.amount, tx.currency || 'USD')}</p>
+                        <p className="text-[10px] text-slate-500 uppercase tracking-widest">
+                          {tx.currency === 'USD' ? 'TC' : (tx.currency || 'TC')} • ≈ {convert(Number(tx.amount || 0), tx.currency || 'USD', 'USD').toFixed(2)} TC
+                        </p>
                       </td>
                       <td className="px-8 py-6">
                         <Badge variant="outline" className="border-white/10 bg-white/5 capitalize text-[10px]">
@@ -971,6 +1034,7 @@ export default function AdminDeposits() {
                                   className="bg-cyan-600 hover:bg-cyan-500 h-9 px-4 rounded-xl text-white animate-pulse font-bold text-xs"
                                   onClick={() => {
                                     setSelectedOrder(tx);
+                                    setConfiguredBanks(getConfiguredBanksForOrder(tx));
                                     setAdminBankName('');
                                     setAdminAccountHolder('');
                                     setAdminAccountNumber('');
@@ -1085,8 +1149,10 @@ export default function AdminDeposits() {
                   <div className="grid grid-cols-2 gap-4 border-y border-white/5 py-4">
                     <div>
                       <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Amount</p>
-                      <p className="text-lg font-bold">₫{Number(tx.amount || 0).toLocaleString()}</p>
-                      <p className="text-[10px] text-slate-500 uppercase">{tx.currency}</p>
+                      <p className="text-lg font-bold">{formatCurrencyAmount(tx.amount, tx.currency || 'USD')}</p>
+                      <p className="text-[10px] text-slate-500 uppercase">
+                        {tx.currency === 'USD' ? 'TC' : (tx.currency || 'TC')} • ≈ {convert(Number(tx.amount || 0), tx.currency || 'USD', 'USD').toFixed(2)} TC
+                      </p>
                     </div>
                     <div>
                       <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Method</p>
@@ -1122,6 +1188,7 @@ export default function AdminDeposits() {
                           className="flex-1 bg-cyan-600 hover:bg-cyan-500 text-white h-11 rounded-2xl font-bold text-xs animate-pulse"
                           onClick={() => {
                             setSelectedOrder(tx);
+                            setConfiguredBanks(getConfiguredBanksForOrder(tx));
                             setAdminBankName('');
                             setAdminAccountHolder('');
                             setAdminAccountNumber('');

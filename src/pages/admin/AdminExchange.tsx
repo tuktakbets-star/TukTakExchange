@@ -37,9 +37,12 @@ import {
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
+import { useUsdRates } from '@/hooks/useUsdRates';
+import { DEFAULT_USD_RATES, formatCurrencyAmount, roundByCurrency } from '@/lib/currencyConfig';
 
 export default function AdminExchange() {
   const { t } = useTranslation();
+  const { usdRates, convert } = useUsdRates();
   const [requests, setRequests] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
   const [rates, setRates] = useState<any[]>([]);
@@ -98,7 +101,7 @@ export default function AdminExchange() {
       } else {
         const docId = await supabaseService.addDocument('rates', {
           ...payload,
-          base: 'VND'
+          base: 'USD'
         });
         success = !!docId;
       }
@@ -259,22 +262,29 @@ export default function AdminExchange() {
           const amountToDeduct = Number(tx.total_to_deduct || tx.totalToDeduct || tx.amount);
           
           // CRITICAL: Update sub-admin balance if assigned
+          let latestSaBalance: number | undefined = undefined;
           if (tx.assignedSubAdminId || tx.assigned_sub_admin_id) {
             const saId = tx.assignedSubAdminId || tx.assigned_sub_admin_id;
             const { data: subAdmin } = await supabaseService.getDocument('sub_admins', saId);
             if (subAdmin) {
-              const currentBalance = Number(subAdmin.walletBalance || subAdmin.wallet_balance || subAdmin.vndBalance || subAdmin.vnd_balance || 0);
-              const newSaBalance = currentBalance + amountToDeduct;
+              const saCurr = String(subAdmin.balanceType || subAdmin.balance_type || 'VND').toUpperCase();
+              const txCurr = String(tx.currency || 'USD').toUpperCase();
+              const saDelta = roundByCurrency(convert(amountToDeduct, txCurr, saCurr), saCurr);
+              const currentBalance = Number(subAdmin.walletBalance || subAdmin.wallet_balance || 0);
+              const newSaBalance = roundByCurrency(currentBalance + saDelta, saCurr);
+              latestSaBalance = newSaBalance;
               
               await supabaseService.updateDocument('sub_admins', saId, {
                 wallet_balance: newSaBalance,
+                ...(saCurr === 'VND' ? { vnd_balance: newSaBalance } : {}),
                 updated_at: new Date().toISOString()
               });
               
               await supabaseService.addDocument('sub_admin_wallet_transactions', {
                 sub_admin_id: saId,
                 type: 'credit',
-                amount: amountToDeduct,
+                amount: saDelta,
+                currency: saCurr,
                 reason: `Exchange #${tx.id} completed by admin`,
                 order_id: tx.id,
                 balance_after: newSaBalance,
@@ -294,7 +304,7 @@ export default function AdminExchange() {
           });
 
           // 3. Process Sub-Admin Commission
-          await supabaseService.processSubAdminCommission(tx);
+          await supabaseService.processSubAdminCommission(tx, latestSaBalance, usdRates);
 
           // Optimistic update
           setRequests(prev => prev.map(r => r.id === tx.id ? { ...r, status: 'completed' } : r));
@@ -418,12 +428,19 @@ export default function AdminExchange() {
               <div className="pt-4 border-t border-white/5">
                 <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-2 font-bold">Pricing Rules</p>
                 <div className="space-y-2">
-                  {(rate.tieredRates || []).slice(0, 3).map((tier: any, i: number) => (
-                    <div key={i} className="flex justify-between text-xs">
-                      <span className="text-slate-400">{tier.min?.toLocaleString()} - {tier.max === 0 || !tier.max ? '∞' : tier.max.toLocaleString()}</span>
-                      <span className="font-mono font-bold text-brand-blue">{tier.rate} VND</span>
-                    </div>
-                  ))}
+                  {(rate.tieredRates || []).slice(0, 3).map((tier: any, i: number) => {
+                    const isUsdTier = tier.currency === 'USD' || rate.base === 'USD';
+                    return (
+                      <div key={i} className="flex justify-between text-xs">
+                        <span className="text-slate-400">
+                          {tier.min?.toLocaleString()} - {tier.max === 0 || !tier.max ? '∞' : tier.max.toLocaleString()} {isUsdTier ? 'TC' : 'VND'}
+                        </span>
+                        <span className="font-mono font-bold text-brand-blue">
+                          {isUsdTier ? `1 TC = ${tier.rate} ${rate.target}` : `${tier.rate} VND`}
+                        </span>
+                      </div>
+                    );
+                  })}
                   {(rate.tieredRates || []).length > 3 && (
                     <p className="text-[10px] text-slate-600">+ {(rate.tieredRates || []).length - 3} more tiers</p>
                   )}
@@ -500,7 +517,9 @@ export default function AdminExchange() {
                       </td>
                       <td className="px-8 py-6">
                         <p className="font-bold text-emerald-500">
-                          {tx.commissionAmount || tx.commission_amount ? `₫${(tx.commissionAmount || tx.commission_amount).toLocaleString()}` : '-'}
+                          {tx.commissionAmount || tx.commission_amount
+                            ? formatCurrencyAmount(tx.commissionAmount || tx.commission_amount, tx.commissionCurrency || tx.commission_currency || tx.currency || 'USD')
+                            : '-'}
                         </p>
                       </td>
                       <td className="px-8 py-6">
@@ -841,13 +860,13 @@ function RateSettingsModal({ isOpen, onClose, rates, onUpdate }: {
       } else if (rateDoc && Array.isArray(rateDoc.tieredRates) && !selectedAccountType) {
         setLocalTiers(rateDoc.tieredRates);
       } else {
-        setLocalTiers([{ min: 0, max: 99999999, rate: 200 }]); // Default VND rate
+        setLocalTiers([{ min: 0, max: 0, rate: DEFAULT_USD_RATES[selectedCurrency] || 100, currency: 'USD' }]);
       }
     }
   }, [isOpen, selectedCurrency, selectedAccountType, rates]);
 
   const addTier = () => {
-    setLocalTiers([...localTiers, { min: 0, max: 0, rate: 200 }]);
+    setLocalTiers([...localTiers, { min: 0, max: 0, rate: DEFAULT_USD_RATES[selectedCurrency] || 100, currency: 'USD' }]);
   };
 
   const removeTier = (index: number) => {
@@ -857,6 +876,7 @@ function RateSettingsModal({ isOpen, onClose, rates, onUpdate }: {
   const updateTier = (index: number, field: string, value: number) => {
     const newTiers = [...localTiers];
     newTiers[index][field] = value;
+    newTiers[index].currency = 'USD';
     setLocalTiers(newTiers);
   };
 
@@ -866,10 +886,10 @@ function RateSettingsModal({ isOpen, onClose, rates, onUpdate }: {
         <DialogHeader>
           <DialogTitle className="text-2xl font-display font-bold flex items-center gap-3">
             <Globe className="w-6 h-6 text-brand-blue" />
-            Rate Management
+            Rate Management (TC / Tuktak Coin Base)
           </DialogTitle>
           <DialogDescription className="text-slate-400">
-            Setup VND exchange rates per country based on the sending amount.
+            Setup TC-normalized payout rates per country & account method based on sending Tuktak Coin (TC) equivalent.
           </DialogDescription>
         </DialogHeader>
 
@@ -929,25 +949,27 @@ function RateSettingsModal({ isOpen, onClose, rates, onUpdate }: {
               {localTiers.map((tier, idx) => (
                 <div key={idx} className="grid grid-cols-12 gap-3 items-end p-4 bg-white/5 rounded-2xl border border-white/5 group">
                   <div className="col-span-4 space-y-1.5">
-                    <Label className="text-[10px] text-slate-500 uppercase">Min VND</Label>
+                    <Label className="text-[10px] text-slate-500 uppercase">Min TC</Label>
                     <Input 
                       type="number"
+                      step="any"
                       value={tier.min}
                       onChange={(e) => updateTier(idx, 'min', Number(e.target.value))}
                       className="bg-slate-800 border-none h-11 rounded-xl font-bold"
                     />
                   </div>
                   <div className="col-span-4 space-y-1.5">
-                    <Label className="text-[10px] text-slate-500 uppercase">Max VND</Label>
+                    <Label className="text-[10px] text-slate-500 uppercase">Max TC (0=∞)</Label>
                     <Input 
                       type="number"
+                      step="any"
                       value={tier.max}
                       onChange={(e) => updateTier(idx, 'max', Number(e.target.value))}
                       className="bg-slate-800 border-none h-11 rounded-xl font-bold"
                     />
                   </div>
                   <div className="col-span-3 space-y-1.5">
-                    <Label className="text-[10px] text-slate-500 uppercase">Rate (1 {selectedCurrency} = ? VND)</Label>
+                    <Label className="text-[10px] text-slate-500 uppercase">Rate (1 TC = ? {selectedCurrency})</Label>
                     <Input 
                       type="number"
                       step="any"
@@ -976,9 +998,8 @@ function RateSettingsModal({ isOpen, onClose, rates, onUpdate }: {
           <Button variant="ghost" onClick={onClose} className="rounded-xl h-12 px-6">Cancel</Button>
           <Button 
             onClick={() => {
-              onUpdate(selectedCurrency, selectedAccountType, localTiers);
-              // Don't close immediately so admin can set other account types
-              toast.success(`${selectedAccountType} rates updated`);
+              const normalizedTiers = localTiers.map(t => ({ ...t, currency: 'USD' }));
+              onUpdate(selectedCurrency, selectedAccountType, normalizedTiers);
             }}
             className="rounded-xl h-12 px-8 bg-brand-blue hover:bg-blue-500 font-bold"
           >

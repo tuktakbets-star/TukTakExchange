@@ -68,13 +68,31 @@ export default function AdminSettings() {
     indiaBanks: any[];
     pakistanBanks: any[];
     nepalBanks: any[];
+    saudiBanks: any[];
+    uaeBanks: any[];
     vietnamBanks: any[];
+    kuwaitBanks: any[];
+    jordanBanks: any[];
+    bruneiBanks: any[];
+    azerbaijanBanks: any[];
+    moldovaBanks: any[];
+    bosniaBanks: any[];
+    omanBanks: any[];
   }>({
     bangladeshBanks: [],
     indiaBanks: [],
     pakistanBanks: [],
     nepalBanks: [],
-    vietnamBanks: []
+    saudiBanks: [],
+    uaeBanks: [],
+    vietnamBanks: [],
+    kuwaitBanks: [],
+    jordanBanks: [],
+    bruneiBanks: [],
+    azerbaijanBanks: [],
+    moldovaBanks: [],
+    bosniaBanks: [],
+    omanBanks: []
   });
   const [serviceFees, setServiceFees] = useState<{
     exchange: any[];
@@ -99,7 +117,16 @@ export default function AdminSettings() {
           indiaBanks: globalSettings.value?.indiaBanks || [],
           pakistanBanks: globalSettings.value?.pakistanBanks || [],
           nepalBanks: globalSettings.value?.nepalBanks || [],
-          vietnamBanks: globalSettings.value?.vietnamBanks || []
+          saudiBanks: globalSettings.value?.saudiBanks || [],
+          uaeBanks: globalSettings.value?.uaeBanks || [],
+          vietnamBanks: globalSettings.value?.vietnamBanks || [],
+          kuwaitBanks: globalSettings.value?.kuwaitBanks || [],
+          jordanBanks: globalSettings.value?.jordanBanks || [],
+          bruneiBanks: globalSettings.value?.bruneiBanks || [],
+          azerbaijanBanks: globalSettings.value?.azerbaijanBanks || [],
+          moldovaBanks: globalSettings.value?.moldovaBanks || [],
+          bosniaBanks: globalSettings.value?.bosniaBanks || [],
+          omanBanks: globalSettings.value?.omanBanks || []
         });
         if (globalSettings.value?.telegramMode) {
           setTelegramMode(globalSettings.value.telegramMode);
@@ -139,7 +166,7 @@ export default function AdminSettings() {
   const addFeeTier = (type: 'exchange' | 'withdraw' | 'recharge') => {
     setServiceFees(prev => ({
       ...prev,
-      [type]: [...prev[type], { min: 0, max: 0, fee: 0, type: 'fixed' }]
+      [type]: [...prev[type], { min: 0, max: 0, fee: 0, type: 'fixed', currency: 'USD' }]
     }));
   };
 
@@ -163,6 +190,7 @@ export default function AdminSettings() {
     const formData = new FormData(e.currentTarget);
     
     const value = {
+      ...(settings?.value || {}),
       systemName: formData.get('systemName'),
       supportEmail: formData.get('supportEmail'),
       withdrawalFee: formData.get('withdrawalFee'),
@@ -279,11 +307,16 @@ export default function AdminSettings() {
                     />
                   </div>
                 </div>
-                {type === 'vietnamBanks' && (
+                {![
+                  'bangladeshBanks',
+                  'indiaBanks',
+                  'pakistanBanks',
+                  'nepalBanks'
+                ].includes(String(type)) && (
                   <div className="space-y-1">
-                    <Label className="text-[10px] uppercase">QR Code URL</Label>
+                    <Label className="text-[10px] uppercase">QR Code URL (Optional)</Label>
                     <Input 
-                      value={bank.qrUrl}
+                      value={bank.qrUrl || ''}
                       onChange={(e) => updateBank(type, index, 'qrUrl', e.target.value)}
                       placeholder="https://..."
                       className="bg-white/5 border-white/10 h-10"
@@ -325,27 +358,30 @@ export default function AdminSettings() {
           serviceFees[type].map((tier, index) => (
             <div key={index} className="grid grid-cols-5 gap-3 p-4 rounded-2xl bg-white/5 border border-white/10 relative group">
               <div className="space-y-1">
-                <Label className="text-[10px] uppercase text-slate-500">Min Amount</Label>
+                <Label className="text-[10px] uppercase text-slate-500">Min (TC)</Label>
                 <Input 
                   type="number" 
+                  step="any"
                   value={tier.min} 
                   onChange={(e) => updateFeeTier(type, index, 'min', Number(e.target.value))}
                   className="bg-transparent border-white/10 h-10 px-3 rounded-lg text-sm"
                 />
               </div>
               <div className="space-y-1">
-                <Label className="text-[10px] uppercase text-slate-500">Max Amount</Label>
+                <Label className="text-[10px] uppercase text-slate-500">Max (TC)</Label>
                 <Input 
                   type="number" 
+                  step="any"
                   value={tier.max} 
                   onChange={(e) => updateFeeTier(type, index, 'max', Number(e.target.value))}
                   className="bg-transparent border-white/10 h-10 px-3 rounded-lg text-sm"
                 />
               </div>
               <div className="space-y-1">
-                <Label className="text-[10px] uppercase text-slate-500">Fee</Label>
+                <Label className="text-[10px] uppercase text-slate-500">Fee (TC / %)</Label>
                 <Input 
                   type="number" 
+                  step="any"
                   value={tier.fee} 
                   onChange={(e) => updateFeeTier(type, index, 'fee', Number(e.target.value))}
                   className="bg-transparent border-white/10 h-10 px-3 rounded-lg text-sm"
@@ -672,11 +708,20 @@ export default function AdminSettings() {
         </div>
 
         {/* Country Bank Settings */}
-        {renderBankList('bangladeshBanks', 'Bangladesh Bank Details (Cash In)', 'green')}
-        {renderBankList('indiaBanks', 'India Bank Details (INR Cash In)', 'orange')}
-        {renderBankList('pakistanBanks', 'Pakistan Bank Details (PKR Cash In)', 'green')}
-        {renderBankList('nepalBanks', 'Nepal Bank Details (NPR Cash In)', 'blue')}
-        {renderBankList('vietnamBanks', 'Vietnam Bank Details (VND Load)', 'brand-blue')}
+        {renderBankList('saudiBanks', '🇸🇦 Saudi Arabia Banks / STC Pay / UrPay (SAR Deposit)', 'green')}
+        {renderBankList('uaeBanks', '🇦🇪 Dubai (UAE) Banks / Mobile Wallets (AED Deposit)', 'blue')}
+        {renderBankList('vietnamBanks', '🇻🇳 Vietnam Banks / MoMo / ZaloPay (VND Deposit)', 'brand-blue')}
+        {renderBankList('kuwaitBanks', '🇰🇼 Kuwait Banks / KNET / Wallets (KWD Deposit)', 'green')}
+        {renderBankList('jordanBanks', '🇯🇴 Jordan Banks / CliQ / Zain Cash (JOD Deposit)', 'orange')}
+        {renderBankList('bruneiBanks', '🇧🇳 Brunei Banks / BIBD / Baiduri (BND Deposit)', 'blue')}
+        {renderBankList('azerbaijanBanks', '🇦🇿 Azerbaijan Banks / Kapital / m10 (AZN Deposit)', 'blue')}
+        {renderBankList('moldovaBanks', '🇲🇩 Moldova Banks / MAIB / MICB (MDL Deposit)', 'orange')}
+        {renderBankList('bosniaBanks', '🇧🇦 Bosnia & Herzegovina Banks (BAM Deposit)', 'blue')}
+        {renderBankList('omanBanks', '🇴🇲 Oman Banks / Bank Muscat / Thawani (OMR Deposit)', 'green')}
+        {renderBankList('bangladeshBanks', '🇧🇩 Bangladesh Bank Details (BDT Cash In)', 'green')}
+        {renderBankList('indiaBanks', '🇮🇳 India Bank Details (INR Cash In)', 'orange')}
+        {renderBankList('pakistanBanks', '🇵🇰 Pakistan Bank Details (PKR Cash In)', 'green')}
+        {renderBankList('nepalBanks', '🇳🇵 Nepal Bank Details (NPR Cash In)', 'blue')}
       </form>
     </div>
   );

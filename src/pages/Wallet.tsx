@@ -1,6 +1,11 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { useUsdRates } from '../hooks/useUsdRates';
+import {
+  formatCurrencyAmount,
+  getCurrencyDecimals,
+} from '../lib/currencyConfig';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { supabaseService, where, orderBy } from '../lib/supabaseService';
@@ -56,7 +61,8 @@ import { TransactionDetailsModal } from '../components/TransactionDetailsModal';
 
 export default function Wallet() {
   const { t } = useTranslation();
-  const { profile } = useAuth();
+  const { profile, userCountry, userCurrency } = useAuth();
+  const { usdRates, localToUsd, usdToLocal } = useUsdRates();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [wallets, setWallets] = useState<any[]>([]);
@@ -70,16 +76,17 @@ export default function Wallet() {
   
   // Form states
   const [amount, setAmount] = useState('');
-  const [currency, setCurrency] = useState('VND');
+  const [currency, setCurrency] = useState(userCurrency);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [proofFile, setProofFile] = useState<File | null>(null);
   const [selectedTx, setSelectedTx] = useState<any>(null);
   const [pendingIncoming, setPendingIncoming] = useState<any[]>([]);
   const [adminSettings, setAdminSettings] = useState<any>(null);
+  const [addMoneySettings, setAddMoneySettings] = useState<any>(null);
 
   // Withdrawal Detailed States
   const [withdrawBankName, setWithdrawBankName] = useState('');
-  const [withdrawCountry, setWithdrawCountry] = useState('Bangladesh');
+  const [withdrawCountry, setWithdrawCountry] = useState(userCountry.name);
   const [withdrawAccountName, setWithdrawAccountName] = useState('');
   const [withdrawAccountNumber, setWithdrawAccountNumber] = useState('');
   const [isQRScannerOpen, setIsQRScannerOpen] = useState(false);
@@ -97,11 +104,16 @@ export default function Wallet() {
   const [withdrawFee, setWithdrawFee] = useState(0);
 
   useEffect(() => {
+    setCurrency(userCurrency);
+    setWithdrawCountry(userCountry.name);
+  }, [userCurrency, userCountry.name]);
+
+  useEffect(() => {
     const amountNum = Number(amount) || 0;
     const tiers = adminSettings?.serviceFees?.withdraw || [];
-    const calculatedFee = calculateServiceFee(amountNum, tiers);
+    const calculatedFee = calculateServiceFee(amountNum, tiers, userCurrency, usdRates);
     setWithdrawFee(calculatedFee);
-  }, [amount, adminSettings]);
+  }, [amount, adminSettings, userCurrency, usdRates]);
 
   useEffect(() => {
     if (!profile?.uid) return;
@@ -141,9 +153,11 @@ export default function Wallet() {
       (data) => setPendingIncoming(data)
     );
 
-    const unsubSettings = supabaseService.subscribeToCollection('adminSettings', [], (data) => {
-      const globalSettings = data.find(s => s.key === 'global_settings');
+    const unsubSettings = supabaseService.subscribeToCollection('admin_settings', [], (data) => {
+      const globalSettings = data.find((s: any) => s.key === 'global_settings');
+      const amSettings = data.find((s: any) => s.key === 'add_money_settings');
       if (globalSettings) setAdminSettings(globalSettings.value);
+      if (amSettings) setAddMoneySettings(amSettings.value);
     });
 
     setLoading(false);
@@ -169,7 +183,7 @@ export default function Wallet() {
   }, [searchParams, setSearchParams]);
 
   const handleDeposit = async () => {
-    if (!amount || isNaN(Number(amount))) {
+    if (!amount || isNaN(Number(amount)) || Number(amount) <= 0) {
       toast.error('Please enter a valid amount');
       return;
     }
@@ -182,16 +196,22 @@ export default function Wallet() {
     setIsSubmitting(true);
     try {
       const realProofUrl = await supabaseService.uploadFile(proofFile);
+      const localAmount = Number(amount);
+      const tcAmount = localToUsd(localAmount, userCurrency);
       const tx = {
         uid: profile?.uid,
         user_name: profile?.full_name || profile?.displayName || "Customer",
         full_name: profile?.full_name || profile?.displayName || "Customer",
         type: 'deposit',
         status: 'pending',
-        amount: Number(amount),
-        currency: currency,
+        amount: localAmount,
+        currency: userCurrency,
+        usdAmount: tcAmount,
+        exchangeRate: usdRates[userCurrency] || 1,
+        country: userCountry.name,
+        method: 'LOCAL_BANK',
         createdAt: new Date().toISOString(),
-        description: `Deposit ${currency} to wallet`,
+        description: `Deposit ${formatCurrencyAmount(localAmount, userCurrency)} via ${userCountry.name} Bank / Mobile Wallet`,
         proofUrl: realProofUrl
       };
       const docId = await supabaseService.addDocument('transactions', tx);
@@ -206,13 +226,42 @@ export default function Wallet() {
     }
   };
 
+  const minWithdrawLocal = usdToLocal(8, userCurrency); // 8 TC minimum
+
+  const getLocalDepositBanks = () => {
+    const countryBankMap: Record<string, string> = {
+      SAR: 'saudiBanks',
+      AED: 'uaeBanks',
+      VND: 'vietnamBanks',
+      KWD: 'kuwaitBanks',
+      JOD: 'jordanBanks',
+      BND: 'bruneiBanks',
+      AZN: 'azerbaijanBanks',
+      MDL: 'moldovaBanks',
+      BAM: 'bosniaBanks',
+      OMR: 'omanBanks',
+    };
+    const gsKey = countryBankMap[userCurrency];
+    const fromAddMoneyCountry = (addMoneySettings?.countries?.[userCurrency]?.banks || []).filter((b: any) => b.active);
+    if (fromAddMoneyCountry.length > 0) return fromAddMoneyCountry;
+
+    const fromGlobalCountry = gsKey ? (adminSettings?.[gsKey] || []).filter((b: any) => b.active) : [];
+    if (fromGlobalCountry.length > 0) return fromGlobalCountry;
+
+    if (userCurrency === 'VND') {
+      const legacyAddMoney = (addMoneySettings?.banks || []).filter((b: any) => b.active);
+      if (legacyAddMoney.length > 0) return legacyAddMoney;
+    }
+    return [];
+  };
+
   const handleWithdraw = async () => {
-    if (!amount || isNaN(Number(amount)) || Number(amount) < 200000) {
-      toast.error('Minimum Withdrawal amount is 200,000 VND');
+    if (!amount || isNaN(Number(amount)) || Number(amount) < minWithdrawLocal) {
+      toast.error(`Minimum Withdrawal amount is ${formatCurrencyAmount(minWithdrawLocal, userCurrency)} (8 TC)`);
       return;
     }
 
-    const wallet = wallets.find(w => w.currency === currency);
+    const wallet = wallets.find(w => w.currency === userCurrency);
     if (!wallet || wallet.balance < Number(amount) + Number(withdrawFee)) {
       toast.error('Insufficient balance to cover withdrawal amount and fee');
       return;
@@ -253,12 +302,13 @@ export default function Wallet() {
         type: 'withdraw',
         status: 'pending',
         amount: Number(amount),
-        currency: currency,
+        currency: userCurrency,
+        usdAmount: localToUsd(Number(amount), userCurrency),
         country: withdrawCountry,
         fee: Number(withdrawFee),
         total_to_deduct: Number(amount) + Number(withdrawFee),
         createdAt: new Date().toISOString(),
-        description: `Withdraw ${currency} to ${withdrawBankName}`,
+        description: `Withdraw ${formatCurrencyAmount(Number(amount), userCurrency)} to ${withdrawBankName}`,
         bank_info: {
           bankName: withdrawBankName,
           accountNumber: withdrawAccountNumber,
@@ -271,7 +321,7 @@ export default function Wallet() {
       const docId = await supabaseService.addDocument('transactions', tx);
 
       // 2. Lock Balance (Hidden Deduction)
-      await supabaseService.updateWalletBalance(profile?.uid!, currency, 0, Number(amount) + Number(withdrawFee));
+      await supabaseService.updateWalletBalance(profile?.uid!, userCurrency, 0, Number(amount) + Number(withdrawFee));
 
       toast.success('Withdrawal request submitted!');
       navigate(`/waiting/${docId}`);
@@ -392,34 +442,34 @@ export default function Wallet() {
               
               {depositStep === 1 && (
                 <div className="space-y-6 py-4">
-                  <div className="space-y-2">
-                    <Label className="text-slate-400">{t('type')}</Label>
-                    <Select value={currency} onValueChange={setCurrency}>
-                      <SelectTrigger className="bg-white/5 border-white/10 h-12 rounded-xl">
-                        <SelectValue placeholder={t('search')} />
-                      </SelectTrigger>
-                      <SelectContent className="bg-slate-900 border-slate-800 text-white">
-                        <SelectItem value="VND">VND - Vietnamese Dong</SelectItem>
-                        <SelectItem value="USD">USD - US Dollar</SelectItem>
-                        <SelectItem value="INR">INR - Indian Rupee</SelectItem>
-                      </SelectContent>
-                    </Select>
+                  <div className="p-3.5 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-between text-xs">
+                    <span className="text-slate-300 flex items-center gap-2">
+                      <span>{userCountry.flag}</span>
+                      <span className="font-bold">{userCountry.name} Wallet</span>
+                    </span>
+                    <span className="font-mono font-bold text-blue-400">{userCurrency}</span>
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-slate-400">{t('amount')}</Label>
+                    <Label className="text-slate-400">{t('amount')} ({userCurrency})</Label>
                     <div className="relative">
                       <Input 
                         type="number" 
+                        step="any"
                         placeholder="0.00" 
                         value={amount}
                         onChange={(e) => setAmount(e.target.value)}
-                        className="bg-white/5 border-white/10 h-14 rounded-xl text-xl font-display font-bold"
+                        className="bg-white/5 border-white/10 h-14 rounded-xl text-xl font-mono font-bold pr-16"
                       />
-                      <span className="absolute right-4 top-1/2 -translate-y-1/2 font-bold text-slate-500">{currency}</span>
+                      <span className="absolute right-4 top-1/2 -translate-y-1/2 font-bold text-slate-500">{userCurrency}</span>
                     </div>
+                    {Number(amount) > 0 && (
+                      <p className="text-xs text-blue-400 font-mono">
+                        ≈ {localToUsd(Number(amount), userCurrency).toFixed(2)} TC (Tuktak Coin)
+                      </p>
+                    )}
                   </div>
                   <Button 
-                    onClick={() => amount && setDepositStep(2)} 
+                    onClick={() => amount && Number(amount) > 0 && setDepositStep(2)} 
                     className="w-full h-12 bg-brand-blue hover:bg-blue-500 rounded-xl font-bold"
                   >
                     {t('confirmTransfer')}
@@ -430,36 +480,67 @@ export default function Wallet() {
 
               {depositStep === 2 && (
                 <div className="space-y-6 py-4">
-                  <div className="p-6 bg-white/5 border border-white/10 rounded-2xl space-y-4">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 bg-brand-blue/10 rounded-xl flex items-center justify-center">
-                        <Building2 className="w-5 h-5 text-brand-blue" />
-                      </div>
-                      <div>
-                        <p className="text-xs text-slate-500 font-bold uppercase tracking-widest">Bank Details</p>
-                        <p className="font-bold">{adminSettings?.bankName || 'Vietcombank'} - {adminSettings?.accountHolder || 'Tuktak Admin'}</p>
-                      </div>
-                    </div>
-                    <div className="space-y-2">
-                      <div className="flex justify-between text-sm">
-                        <span className="text-slate-500">Account Number</span>
-                        <span className="font-mono font-bold">{adminSettings?.accountNumber || '1234 5678 9012'}</span>
-                      </div>
-                      <div className="flex justify-between text-sm">
-                        <span className="text-slate-500">Account Name</span>
-                        <span className="font-bold uppercase">{adminSettings?.accountHolder || 'TUKTAK EXCHANGE ADMIN'}</span>
-                      </div>
-                    </div>
-                  </div>
+                  {(() => {
+                    const localBanks = getLocalDepositBanks();
+                    const primaryBank = localBanks[0] || (userCurrency === 'VND' && (adminSettings?.bankName || adminSettings?.accountNumber)
+                      ? {
+                          bankName: adminSettings.bankName,
+                          accountNumber: adminSettings.accountNumber,
+                          accountHolder: adminSettings.accountHolder,
+                          qrUrl: adminSettings.qrCode,
+                        }
+                      : null);
 
-                  <div className="flex flex-col items-center gap-4 p-6 bg-white/5 border border-white/10 rounded-2xl">
-                    {adminSettings?.qrCode ? (
-                      <img src={adminSettings.qrCode} alt="QR Code" className="w-48 h-48 object-contain" referrerPolicy="no-referrer" />
-                    ) : (
-                      <QrCode className="w-32 h-32 text-white" />
-                    )}
-                    <p className="text-xs text-slate-500 font-medium">Scan QR to pay instantly</p>
-                  </div>
+                    if (!primaryBank) {
+                      return (
+                        <div className="p-6 text-center bg-red-500/5 border border-red-500/20 rounded-2xl">
+                          <p className="text-sm text-slate-300 font-bold">{t('no_bank_configured')}</p>
+                          <p className="text-xs text-red-400 mt-1">{t('contact_admin_chat')}</p>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <>
+                        <div className="p-5 bg-white/5 border border-white/10 rounded-2xl space-y-3">
+                          <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 bg-brand-blue/10 rounded-xl flex items-center justify-center">
+                              <Building2 className="w-5 h-5 text-brand-blue" />
+                            </div>
+                            <div>
+                              <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">
+                                {userCountry.flag} {userCountry.name} Bank / Mobile Wallet
+                              </p>
+                              <p className="font-bold text-sm">{primaryBank.bankName}</p>
+                            </div>
+                          </div>
+                          <div className="space-y-2 text-xs">
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">Transfer Amount</span>
+                              <span className="font-mono font-bold text-green-400">
+                                {formatCurrencyAmount(Number(amount), userCurrency)} {userCurrency}
+                              </span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">{t('account_number')}</span>
+                              <span className="font-mono font-bold break-all text-right max-w-[60%]">{primaryBank.accountNumber}</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">{t('account_holder')}</span>
+                              <span className="font-bold uppercase">{primaryBank.accountHolder}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {primaryBank.qrUrl && (
+                          <div className="flex flex-col items-center gap-4 p-6 bg-white/5 border border-white/10 rounded-2xl">
+                            <img src={primaryBank.qrUrl} alt="QR Code" className="w-48 h-48 object-contain" referrerPolicy="no-referrer" />
+                            <p className="text-xs text-slate-500 font-medium">{t('scan_to_pay')}</p>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
 
                   <div className="space-y-2">
                     <Label className="text-slate-400">Upload Payment Proof</Label>
@@ -502,8 +583,13 @@ export default function Wallet() {
               {depositStep === 3 && (
                 <div className="space-y-6 py-4">
                   <div className="text-center space-y-2">
-                    <p className="text-slate-400">You are depositing</p>
-                    <h2 className="text-4xl font-display font-bold text-white">{Number(amount).toLocaleString()} {currency}</h2>
+                    <p className="text-slate-400">You are crediting</p>
+                    <h2 className="text-4xl font-mono font-bold text-white tabular-nums">
+                      {formatCurrencyAmount(Number(amount), userCurrency)}
+                    </h2>
+                    <p className="text-xs font-mono text-blue-400">
+                      (≈ {localToUsd(Number(amount), userCurrency).toFixed(2)} TC)
+                    </p>
                   </div>
                   
                   <div className="p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-xl flex gap-3">
@@ -546,35 +632,39 @@ export default function Wallet() {
               {withdrawStep === 1 && (
                 <div className="space-y-6 py-4">
                   <div className="space-y-2">
-                    <Label className="text-slate-400">Select Wallet</Label>
-                    <Select value={currency} onValueChange={setCurrency}>
-                      <SelectTrigger className="bg-white/5 border-white/10 h-12 rounded-xl">
-                        <SelectValue placeholder="Select currency" />
-                      </SelectTrigger>
-                      <SelectContent className="bg-slate-900 border-slate-800 text-white">
-                        {wallets.filter(w => w.currency === 'VND').map(w => (
-                          <SelectItem key={w.currency} value={w.currency}>
-                            {w.currency} (Balance: {w.balance.toLocaleString()})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <Label className="text-slate-400">Active Wallet</Label>
+                    <div className="h-12 px-4 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between text-sm">
+                      <span className="font-bold flex items-center gap-2">
+                        <span>{userCountry.flag}</span>
+                        <span>{userCurrency} Wallet</span>
+                      </span>
+                      <span className="font-mono text-slate-300">
+                        {formatCurrencyAmount(
+                          Math.max(0, (wallets.find(w => w.currency === userCurrency)?.balance || 0) - (wallets.find(w => w.currency === userCurrency)?.pendingLocked || 0)),
+                          userCurrency
+                        )}
+                      </span>
+                    </div>
                   </div>
                   <div className="space-y-2">
-                    <Label className="text-slate-400">Enter Amount</Label>
+                    <Label className="text-slate-400">Enter Amount ({userCurrency})</Label>
                     <div className="relative">
                       <Input 
                         type="number" 
+                        step="any"
                         placeholder="0.00" 
                         value={amount}
                         onChange={(e) => setAmount(e.target.value)}
-                        className="bg-white/5 border-white/10 h-14 rounded-xl text-xl font-display font-bold"
+                        className="bg-white/5 border-white/10 h-14 rounded-xl text-xl font-mono font-bold pr-16"
                       />
-                      <span className="absolute right-4 top-1/2 -translate-y-1/2 font-bold text-slate-500">{currency}</span>
+                      <span className="absolute right-4 top-1/2 -translate-y-1/2 font-bold text-slate-500">{userCurrency}</span>
                     </div>
+                    <p className="text-[11px] text-slate-400 font-mono">
+                      Minimum: {formatCurrencyAmount(minWithdrawLocal, userCurrency)} (8.00 TC)
+                    </p>
                   </div>
                   <Button 
-                    onClick={() => amount && setWithdrawStep(2)} 
+                    onClick={() => Number(amount) >= minWithdrawLocal ? setWithdrawStep(2) : toast.error(`Minimum withdrawal is ${formatCurrencyAmount(minWithdrawLocal, userCurrency)}`)} 
                     className="w-full h-12 bg-brand-blue hover:bg-blue-500 rounded-xl font-bold"
                   >
                     NEXT
@@ -600,22 +690,19 @@ export default function Wallet() {
                   <div className="space-y-4">
                     <div className="space-y-2">
                        <Label className="text-xs text-slate-500 uppercase tracking-widest font-bold">Country</Label>
-                       <Select value={withdrawCountry} onValueChange={setWithdrawCountry}>
-                         <SelectTrigger className="bg-white/5 border-white/10 h-12 rounded-xl">
-                           <SelectValue />
-                         </SelectTrigger>
-                         <SelectContent className="bg-slate-900 border-slate-800 text-white">
-                           <SelectItem value="Vietnam">Vietnam Only</SelectItem>
-                         </SelectContent>
-                       </Select>
+                       <Input
+                         value={withdrawCountry}
+                         disabled
+                         className="bg-white/5 border-white/10 h-12 rounded-xl text-white font-bold"
+                       />
                     </div>
 
                     <div className="space-y-2">
-                       <Label className="text-xs text-slate-500 uppercase tracking-widest font-bold">Bank Name (Vietnam Banks)</Label>
+                       <Label className="text-xs text-slate-500 uppercase tracking-widest font-bold">Bank Name ({userCountry.name})</Label>
                        <div className="relative">
                          <Building2 className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
                          <Input 
-                            placeholder="e.g. Vietcombank" 
+                            placeholder="Enter Bank Name" 
                             value={withdrawBankName}
                             onChange={(e) => setWithdrawBankName(e.target.value)}
                             className="bg-white/5 border-white/10 h-12 pl-12 rounded-xl"
@@ -667,7 +754,7 @@ export default function Wallet() {
                   <div className="p-6 bg-white/5 border border-white/10 rounded-2xl space-y-4">
                     <div className="flex justify-between text-sm">
                       <span className="text-slate-500">Withdraw Amount</span>
-                      <span className="font-bold">{Number(amount).toLocaleString()} {currency}</span>
+                      <span className="font-mono font-bold">{formatCurrencyAmount(Number(amount), userCurrency)}</span>
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="text-slate-500">Country</span>
@@ -687,14 +774,14 @@ export default function Wallet() {
                     </div>
                     <div className="pt-2 border-t border-white/5 flex justify-between text-sm">
                       <span className="text-slate-500">Service Fee</span>
-                      <span className="font-bold flex items-center gap-1">
+                      <span className="font-mono font-bold flex items-center gap-1">
                         <Calculator className="w-3 h-3 text-red-500" />
-                        {withdrawFee.toLocaleString()} {currency}
+                        {formatCurrencyAmount(withdrawFee, userCurrency)}
                       </span>
                     </div>
                     <div className="flex justify-between text-sm pt-2">
                        <span className="text-slate-500 font-bold uppercase tracking-widest text-[10px]">Total to Deduct</span>
-                       <span className="text-brand-blue font-bold">{(Number(amount) + Number(withdrawFee)).toLocaleString()} {currency}</span>
+                       <span className="text-brand-blue font-mono font-bold">{formatCurrencyAmount(Number(amount) + Number(withdrawFee), userCurrency)}</span>
                     </div>
                   </div>
 
@@ -797,46 +884,64 @@ export default function Wallet() {
         </div>
       )}
 
-      {/* Wallets Grid */}
+      {/* Single Locked Country Wallet Grid */}
       <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {wallets.length > 0 ? wallets.map((wallet, idx) => (
-          <Card key={idx} className="glass-dark border-white/5 rounded-3xl overflow-hidden group hover:border-brand-blue/30 transition-all">
-            <CardContent className="p-6">
-              <div className="flex justify-between items-start mb-6">
-                <div className="w-12 h-12 rounded-2xl bg-brand-blue/10 flex items-center justify-center text-brand-blue">
-                  <WalletIcon className="w-6 h-6" />
-                </div>
-                <Badge variant="outline" className="border-white/10 text-slate-400">{t('active')}</Badge>
-              </div>
-              <p className="text-slate-400 text-sm font-medium mb-1">{wallet.currency} {t('wallet')}</p>
-              <h3 className="text-3xl font-display font-bold mb-1">
-                {wallet.currency === 'VND' ? '₫' : wallet.currency === 'USD' ? '$' : ''}
-                {(wallet.balance - (wallet.pendingLocked || 0)).toLocaleString()}
-              </h3>
-              <p className="text-[10px] text-slate-500 font-bold uppercase tracking-[0.2em] mb-4">Available Balance</p>
-              
-              {wallet.pendingLocked > 0 && (
-                <div className="flex items-center justify-between p-3 bg-orange-500/10 border border-orange-500/20 rounded-xl mb-4">
-                  <div className="flex items-center gap-2">
-                    <Lock className="w-3 h-3 text-orange-400" />
-                    <span className="text-[10px] text-orange-400 font-bold uppercase tracking-wider">Locked</span>
+        {(() => {
+          const activeWallet = wallets.find((w) => w.currency === userCurrency) || {
+            currency: userCurrency,
+            balance: 0,
+            pendingLocked: 0,
+          };
+          const available = Math.max(0, Number(activeWallet.balance || 0) - Number(activeWallet.pendingLocked || 0));
+          const usdEquiv = localToUsd(available, userCurrency);
+
+          return (
+            <Card className="glass-dark border-white/5 rounded-3xl overflow-hidden group hover:border-brand-blue/30 transition-all md:col-span-2 lg:col-span-1">
+              <CardContent className="p-6">
+                <div className="flex justify-between items-start mb-6">
+                  <div className="w-12 h-12 rounded-2xl bg-brand-blue/10 flex items-center justify-center text-2xl">
+                    {userCountry.flag}
                   </div>
-                  <span className="text-xs font-bold text-orange-400">{wallet.pendingLocked.toLocaleString()} {wallet.currency}</span>
+                  <Badge variant="outline" className="border-amber-500/20 text-amber-400 bg-amber-500/5 gap-1">
+                    <Lock className="w-3 h-3" />
+                    {userCountry.name}
+                  </Badge>
                 </div>
-              )}
-              {!wallet.pendingLocked && <div className="mb-4 h-[46px]" />}
-              <div className="flex gap-2">
-                <Button variant="ghost" className="flex-1 bg-white/5 hover:bg-white/10 text-xs h-9">{t('notificationHistory')}</Button>
-                <Button variant="ghost" className="flex-1 bg-white/5 hover:bg-white/10 text-xs h-9">{t('viewAll')}</Button>
-              </div>
-            </CardContent>
-          </Card>
-        )) : (
-          <div className="col-span-full py-12 text-center glass rounded-3xl border-dashed border-white/10">
-            <WalletIcon className="w-12 h-12 text-slate-800 mx-auto mb-4" />
-            <p className="text-slate-500">{t('noTransactions')}</p>
-          </div>
-        )}
+                <p className="text-slate-400 text-sm font-medium mb-1">{userCurrency} {t('wallet')}</p>
+                <h3 className="text-3xl font-mono font-bold mb-1 tabular-nums">
+                  {formatCurrencyAmount(available, userCurrency)}
+                </h3>
+                <p className="text-xs font-mono text-blue-400 mb-3">
+                  ≈ {usdEquiv.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC
+                </p>
+                <p className="text-[10px] text-slate-500 font-bold uppercase tracking-[0.2em] mb-4">Available Balance</p>
+
+                {Number(activeWallet.pendingLocked || 0) > 0 ? (
+                  <div className="flex items-center justify-between p-3 bg-orange-500/10 border border-orange-500/20 rounded-xl mb-4">
+                    <div className="flex items-center gap-2">
+                      <Lock className="w-3 h-3 text-orange-400" />
+                      <span className="text-[10px] text-orange-400 font-bold uppercase tracking-wider">Locked</span>
+                    </div>
+                    <span className="text-xs font-mono font-bold text-orange-400">
+                      {formatCurrencyAmount(activeWallet.pendingLocked, userCurrency)}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="mb-4 h-[10px]" />
+                )}
+
+                <div className="flex gap-2">
+                  <Button onClick={() => navigate('/add-money')} className="flex-1 bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white text-xs h-9 rounded-xl font-bold">
+                    {t('addMoney')}
+                  </Button>
+                  <Button onClick={() => navigate('/exchange')} className="flex-1 bg-white/5 hover:bg-white/10 text-xs h-9 rounded-xl font-bold">
+                    {t('exchangeMoney')}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          );
+        })()}
       </div>
 
       {/* Full Transaction History */}
@@ -890,10 +995,10 @@ export default function Wallet() {
                     </td>
                     <td className="px-6 py-4">
                       <span className={cn(
-                        "font-bold text-sm",
-                        tx.type === 'deposit' || tx.type === 'receive' ? "text-green-400" : "text-white"
+                        "font-mono font-bold text-sm tabular-nums",
+                        tx.type === 'deposit' || tx.type === 'receive' || tx.type === 'add_money' || tx.type === 'cash_in' ? "text-green-400" : "text-white"
                       )}>
-                        {tx.type === 'deposit' || tx.type === 'receive' ? '+' : '-'} {tx.amount.toLocaleString()} {tx.currency}
+                        {tx.type === 'deposit' || tx.type === 'receive' || tx.type === 'add_money' || tx.type === 'cash_in' ? '+' : '-'} {formatCurrencyAmount(tx.amount, tx.currency || userCurrency)}
                       </span>
                     </td>
                     <td className="px-6 py-4">

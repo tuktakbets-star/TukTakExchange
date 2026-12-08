@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { supabaseService, select } from '../../lib/supabaseService';
 import { useTranslation } from 'react-i18next';
 import { 
@@ -22,20 +22,24 @@ import { Button } from '@/components/ui/button';
 import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
+import { useUsdRates } from '@/hooks/useUsdRates';
+import { formatCurrencyAmount } from '@/lib/currencyConfig';
 
 export default function AdminDashboard() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const { convert } = useUsdRates();
+  const [walletsList, setWalletsList] = useState<any[]>([]);
+  const [subAdminsList, setSubAdminsList] = useState<any[]>([]);
+  const [txList, setTxList] = useState<any[]>([]);
   const [stats, setStats] = useState({
     users: 0,
-    totalBalance: 0,
     pendingDeposits: 0,
     pendingSends: 0,
     pendingWithdraws: 0,
     pendingRecharges: 0,
     pendingExchanges: 0,
     pendingKYC: 0,
-    donations: 0,
     disputes: 0,
     messages: 0,
     notifications: 0,
@@ -51,22 +55,14 @@ export default function AdminDashboard() {
     });
 
     const unsubWallets = supabaseService.subscribeToCollection('wallets', [select('id, currency, balance')], (walletsData) => {
-      supabaseService.getCollection('sub_admins', [select('id, wallet_balance')]).then(subAdminsData => {
-        const userTotal = walletsData.reduce((acc, curr) => {
-          const amount = curr.currency === 'VND' ? (Number(curr.balance) || 0) : (Number(curr.balance) || 0) * 25000;
-          return acc + amount;
-        }, 0);
-        
-        const subAdminTotal = (subAdminsData || []).reduce((acc: number, curr: any) => {
-          const balance = curr.walletBalance ?? curr.wallet_balance ?? curr.vndBalance ?? curr.vnd_balance ?? 0;
-          return acc + Number(balance);
-        }, 0);
-
-        setStats(prev => ({ ...prev, totalBalance: userTotal + subAdminTotal }));
+      setWalletsList(walletsData || []);
+      supabaseService.getCollection('sub_admins', [select('id, wallet_balance, balance_type')]).then(subAdminsData => {
+        setSubAdminsList(subAdminsData || []);
       });
     });
 
-    const unsubTX = supabaseService.subscribeToCollection('transactions', [select('id, type, status, amount, created_at')], (data) => {
+    const unsubTX = supabaseService.subscribeToCollection('transactions', [select('id, type, status, amount, currency, created_at')], (data) => {
+      setTxList(data || []);
       const activeStatuses = ['pending', 'accepted', 'processing', 'waiting_confirmation', 'mark_as_paid'];
       const pendingD = data.filter((tx: any) => (tx.type === 'deposit' || tx.type === 'cash_in' || tx.type === 'add_money') && activeStatuses.includes(tx.status)).length;
       const pendingS = data.filter((tx: any) => tx.type === 'send' && activeStatuses.includes(tx.status)).length;
@@ -74,13 +70,6 @@ export default function AdminDashboard() {
       const pendingR = data.filter((tx: any) => tx.type === 'recharge' && activeStatuses.includes(tx.status)).length;
       const pendingE = data.filter((tx: any) => tx.type === 'exchange' && activeStatuses.includes(tx.status)).length;
       const disputes = data.filter((tx: any) => tx.status === 'disputed').length;
-      const donations = data.filter((tx: any) => tx.type === 'donation').reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
-      
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const volume = data
-        .filter((tx: any) => (tx.status === 'completed' || tx.status === 'approved') && new Date(tx.created_at || tx.createdAt) >= today)
-        .reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
 
       setStats(prev => ({ 
         ...prev, 
@@ -89,9 +78,7 @@ export default function AdminDashboard() {
         pendingWithdraws: pendingW,
         pendingRecharges: pendingR,
         pendingExchanges: pendingE,
-        disputes,
-        donations,
-        todayVolume: volume
+        disputes
       }));
       setRecentActivity(
         data.sort((a, b) => new Date(b.created_at || b.createdAt || 0).getTime() - new Date(a.created_at || a.createdAt || 0).getTime())
@@ -132,17 +119,41 @@ export default function AdminDashboard() {
     };
   }, []);
 
+  const totalBalanceUsd = useMemo(() => {
+    const userTotal = walletsList.reduce((acc, curr) => {
+      return acc + convert(Number(curr.balance) || 0, curr.currency || 'USD', 'USD');
+    }, 0);
+    const subAdminTotal = subAdminsList.reduce((acc, curr) => {
+      const balance = curr.walletBalance ?? curr.wallet_balance ?? curr.vndBalance ?? curr.vnd_balance ?? 0;
+      const saCurr = curr.balanceType || curr.balance_type || 'VND';
+      return acc + convert(Number(balance) || 0, saCurr, 'USD');
+    }, 0);
+    return userTotal + subAdminTotal;
+  }, [walletsList, subAdminsList, convert]);
+
+  const { todayVolumeUsd, donationsUsd } = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const vol = txList
+      .filter((tx: any) => (tx.status === 'completed' || tx.status === 'approved') && new Date(tx.created_at || tx.createdAt) >= today)
+      .reduce((acc, curr) => acc + convert(Number(curr.amount) || 0, curr.currency || 'USD', 'USD'), 0);
+    const don = txList
+      .filter((tx: any) => tx.type === 'donation')
+      .reduce((acc, curr) => acc + convert(Number(curr.amount) || 0, curr.currency || 'USD', 'USD'), 0);
+    return { todayVolumeUsd: vol, donationsUsd: don };
+  }, [txList, convert]);
+
   const statCards = [
     { label: t('totalUsers'), value: stats.users, icon: Users, color: 'text-blue-500', bg: 'bg-blue-500/10', path: '/admin-dashboard/users' },
-    { label: t('totalBalance'), value: `₫${stats.totalBalance.toLocaleString()}`, icon: Wallet, color: 'text-emerald-500', bg: 'bg-emerald-500/10', path: '/admin-dashboard/users' },
-    { label: t('today_volume', "Today's Volume"), value: `₫${(stats.todayVolume || 0).toLocaleString()}`, icon: TrendingUp, color: 'text-blue-400', bg: 'bg-blue-400/10', path: '/admin-dashboard' },
+    { label: t('totalBalance'), value: `${totalBalanceUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC`, icon: Wallet, color: 'text-emerald-500', bg: 'bg-emerald-500/10', path: '/admin-dashboard/users' },
+    { label: t('today_volume', "Today's Volume"), value: `${todayVolumeUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC`, icon: TrendingUp, color: 'text-blue-400', bg: 'bg-blue-400/10', path: '/admin-dashboard' },
     { label: t('pendingDeposits'), value: stats.pendingDeposits, icon: ArrowDownLeft, color: 'text-yellow-500', bg: 'bg-yellow-500/10', path: '/admin-dashboard/deposits' },
     { label: t('pendingSends'), value: stats.pendingSends, icon: Send, color: 'text-purple-500', bg: 'bg-purple-500/10', path: '/admin-dashboard/send-money' },
     { label: t('pendingWithdraws'), value: stats.pendingWithdraws, icon: ArrowUpRight, color: 'text-orange-500', bg: 'bg-orange-500/10', path: '/admin-dashboard/withdraw' },
     { label: t('pendingRecharges'), value: stats.pendingRecharges, icon: Zap, color: 'text-cyan-500', bg: 'bg-cyan-500/10', path: '/admin-dashboard/recharge' },
     { label: 'Pending Exchanges', value: stats.pendingExchanges, icon: RefreshCw, color: 'text-orange-400', bg: 'bg-orange-400/10', path: '/admin-dashboard/exchange' },
     { label: 'Pending KYC', value: stats.pendingKYC, icon: ShieldCheck, color: 'text-rose-500', bg: 'bg-rose-500/10', path: '/admin-dashboard/users' },
-    { label: t('totalDonations'), value: `₫${stats.donations.toLocaleString()}`, icon: Heart, color: 'text-pink-500', bg: 'bg-pink-500/10', path: '/admin-dashboard' },
+    { label: t('totalDonations'), value: `${donationsUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC`, icon: Heart, color: 'text-pink-500', bg: 'bg-pink-500/10', path: '/admin-dashboard' },
     { label: t('reports_disputes'), value: stats.disputes, icon: AlertTriangle, color: 'text-red-500', bg: 'bg-red-500/10', path: '/admin-dashboard/disputes' },
     { label: t('messages'), value: stats.messages, icon: MessageSquare, color: 'text-indigo-500', bg: 'bg-indigo-500/10', path: '/admin-dashboard/messages' },
     { label: t('notifications'), value: stats.notifications, icon: Bell, color: 'text-amber-500', bg: 'bg-amber-500/10', path: '/admin-dashboard/notifications' },
@@ -216,7 +227,7 @@ export default function AdminDashboard() {
                     </div>
                   </div>
                   <div className="text-right">
-                    <p className="font-bold text-sm">₫{Number(tx.amount).toLocaleString()}</p>
+                    <p className="font-bold text-sm">{formatCurrencyAmount(tx.amount, tx.currency || 'USD')} {tx.currency || ''}</p>
                     <p className="text-[10px] text-slate-500">{new Date(tx.createdAt || tx.created_at).toLocaleTimeString()}</p>
                   </div>
                 </div>
@@ -270,7 +281,7 @@ export default function AdminDashboard() {
             {stats.rates.map((rate, idx) => (
               <div key={idx} className="flex items-center justify-between p-5 bg-white/5 rounded-2xl border border-white/5">
                 <div className="flex items-center gap-4">
-                  <div className="w-10 h-10 bg-red-600/10 rounded-xl flex items-center justify-center font-bold text-red-500 text-xs">VND</div>
+                  <div className="w-10 h-10 bg-red-600/10 rounded-xl flex items-center justify-center font-bold text-red-500 text-xs">{rate.base === 'USD' || !rate.base ? 'TC' : rate.base}</div>
                   <ArrowRight className="w-4 h-4 text-slate-600" />
                   <div className="w-10 h-10 bg-purple-500/10 rounded-xl flex items-center justify-center font-bold text-purple-500 text-xs">{rate.target}</div>
                 </div>
@@ -283,7 +294,7 @@ export default function AdminDashboard() {
             <Button 
               variant="next"
               className="w-full h-14 rounded-2xl font-bold"
-              onClick={() => navigate('/admin/rates')}
+              onClick={() => navigate('/admin-dashboard/rates')}
             >
               {t('manageRates')}
             </Button>

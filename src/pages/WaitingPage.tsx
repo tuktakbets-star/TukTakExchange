@@ -4,6 +4,8 @@ import { useAuth } from '../hooks/useAuth';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { supabaseService } from '../lib/supabaseService';
+import { useUsdRates } from '../hooks/useUsdRates';
+import { roundByCurrency } from '../lib/currencyConfig';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Clock, 
@@ -73,6 +75,7 @@ export default function WaitingPage() {
   const { t } = useTranslation();
   const { txId } = useParams();
   const navigate = useNavigate();
+  const { usdRates, convert } = useUsdRates();
   const [tx, setTx] = useState<any>(null);
   const [timeLeft, setTimeLeft] = useState(1800); // 30 minutes in seconds
   const [loading, setLoading] = useState(true);
@@ -241,44 +244,40 @@ export default function WaitingPage() {
         const { data: subAdmin } = await supabaseService.getDocument('sub_admins', saId);
         if (subAdmin) {
           const currentBal = Number(subAdmin.walletBalance || 0);
-          
+          const saCurrency = String(subAdmin.balanceType || subAdmin.balance_type || tx.currency || 'USD').toUpperCase();
+
           // Logic: Add Money/Cash In = Debit (Decrease), Exchange/Withdraw/Recharge = Credit (Increase)
-          const isAddMoney = tx.type === 'add_money' || tx.type === 'cash_in';
-          const isDebit = isAddMoney; 
-          
-          // Detect VND amount specifically
-          const bdtAmount = tx.amount || 0;
-          const targetAmount = tx.target_amount || tx.targetAmount || 0;
-          
-          // If transaction is VND based on either side, use that. 
-          // If it's a VND withdrawal/exchange, the VND amount is usually what the agent "hands over" (or settles).
-          let impactAmount = 0;
-          if (tx.currency === 'VND') impactAmount = bdtAmount;
-          else if (tx.target_currency === 'VND') impactAmount = targetAmount;
-          else impactAmount = bdtAmount; // Fallback
+          const isAddMoneyOrder = tx.type === 'add_money' || tx.type === 'cash_in';
+          const isDebit = isAddMoneyOrder;
+
+          const baseAmount = Number(tx.amount || 0);
+          const sourceCurr = String(tx.currency || 'USD').toUpperCase();
+          const impactAmount = sourceCurr === saCurrency
+            ? baseAmount
+            : roundByCurrency(convert(baseAmount, sourceCurr, saCurrency), saCurrency);
 
           const delta = isDebit ? -impactAmount : impactAmount;
-          const newSaBalance = currentBal + delta;
-          
+          const newSaBalance = roundByCurrency(currentBal + delta, saCurrency);
+
           await supabaseService.updateDocument('sub_admins', saId, {
             wallet_balance: newSaBalance,
             last_order_id: txId,
             updated_at: new Date().toISOString()
           });
-          
+
           // Log Order Deduction/Addition
           await supabaseService.addDocument('sub_admin_wallet_transactions', {
             sub_admin_id: saId,
             type: isDebit ? 'debit' : 'credit',
             amount: Math.abs(delta),
-            reason: `Order #${txId} completed (Balance Update)`,
+            reason: `Order #${txId} completed (${baseAmount} ${sourceCurr} -> ${Math.abs(impactAmount)} ${saCurrency})`,
             order_id: txId,
             balance_after: newSaBalance,
             created_at: new Date().toISOString()
           });
 
           // Process Service-Specific Commission
-          await supabaseService.processSubAdminCommission(tx, newSaBalance);
+          await supabaseService.processSubAdminCommission(tx, newSaBalance, usdRates);
         }
       }
 

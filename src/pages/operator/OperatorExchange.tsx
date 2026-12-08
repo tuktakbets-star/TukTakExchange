@@ -38,6 +38,7 @@ import {
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { supabaseService, where, orderBy } from '@/lib/supabaseService';
+import { formatCurrencyAmount } from '@/lib/currencyConfig';
 
 export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchange' | 'withdraw' | 'recharge' }) {
   const { t } = useTranslation();
@@ -371,11 +372,11 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                   <td className="px-6 py-5">
                     <div className="flex flex-col">
                       <span className="font-black text-white text-lg">
-                        {(order.currency === 'VND' || order.type === 'cash_in' || order.type === 'add_money') ? '₫' : order.currency === 'USDT' ? '$' : '৳'}{order.amount}
+                        {formatCurrencyAmount(order.amount, order.currency || 'USD')} {order.currency || ''}
                       </span>
                       {mode === 'exchange' && (
                         <span className="text-xs font-bold text-blue-400">
-                           → {order.targetAmount || order.target_amount} {order.targetCurrency || order.target_currency}
+                           → {formatCurrencyAmount(order.targetAmount || order.target_amount, order.targetCurrency || order.target_currency || 'USD')} {order.targetCurrency || order.target_currency}
                         </span>
                       )}
                     </div>
@@ -383,7 +384,9 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                   <td className="px-6 py-5">
                     <div className="flex flex-col">
                       {order.commission_amount || order.commissionAmount ? (
-                        <span className="text-green-500 font-bold text-xs">₫{(order.commission_amount || order.commissionAmount).toLocaleString()}</span>
+                        <span className="text-green-500 font-bold text-xs">
+                          {formatCurrencyAmount(order.commission_amount || order.commissionAmount, order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'VND')}
+                        </span>
                       ) : (
                         <span className="text-slate-500 text-[10px]">-</span>
                       )}
@@ -504,15 +507,15 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                   <div className="space-y-3">
                     <div>
                       <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Amount</p>
-                      <p className="font-black text-white text-base">{(order.currency === 'VND' || order.type === 'cash_in' || order.type === 'add_money') ? '₫' : order.currency === 'USDT' ? '$' : '৳'}{order.amount?.toLocaleString()}</p>
+                      <p className="font-black text-white text-base">{formatCurrencyAmount(order.amount, order.currency || 'USD')} {order.currency || ''}</p>
                       {(order.commission_amount || order.commissionAmount) && (
                         <p className="text-[10px] text-green-500 font-bold mt-1">
-                          Comm: ₫{(order.commission_amount || order.commissionAmount).toLocaleString()}
+                          Comm: {formatCurrencyAmount(order.commission_amount || order.commissionAmount, order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'VND')}
                         </p>
                       )}
                       {mode === 'exchange' && (
                         <p className="text-[10px] text-blue-400 font-bold mt-1">
-                          → {order.targetAmount || order.target_amount || (order.amount * 1000)} {order.targetCurrency || order.target_currency}
+                          → {formatCurrencyAmount(order.targetAmount || order.target_amount || 0, order.targetCurrency || order.target_currency || 'USD')} {order.targetCurrency || order.target_currency}
                         </p>
                       )}
                     </div>
@@ -669,7 +672,7 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                 <div className="p-4 bg-white/5 rounded-2xl border border-white/5 space-y-3">
                   <div className="flex justify-between items-center group">
                     <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Amount to Pay</span>
-                    <span className="text-lg font-black text-white">{selectedOrder?.currency === 'VND' ? '₫' : '৳'}{selectedOrder?.amount}</span>
+                    <span className="text-lg font-black text-white">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
                   </div>
                   {selectedOrder && (() => {
                     const info = (selectedOrder?.bankInfo && (selectedOrder.bankInfo.bankName || selectedOrder.bankInfo.accountNumber || selectedOrder.bankInfo.accountName)) ? selectedOrder.bankInfo : 
@@ -763,7 +766,7 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                  <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-3">
                     <div className="flex justify-between items-center text-sm">
                       <span className="text-slate-500 font-bold uppercase tracking-widest text-[10px]">Paying User:</span>
-                      <span className="text-white font-black">{(selectedOrder?.currency === 'VND' || selectedOrder?.type === 'cash_in' || selectedOrder?.type === 'add_money') ? '₫' : selectedOrder?.currency === 'USDT' ? '$' : '৳'}{selectedOrder?.amount}</span>
+                      <span className="text-white font-black">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
                     </div>
                  </div>
               </div>

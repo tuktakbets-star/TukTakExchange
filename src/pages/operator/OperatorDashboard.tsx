@@ -19,6 +19,7 @@ import { supabaseService, where, orderBy, limit } from '@/lib/supabaseService';
 import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { formatCurrencyAmount } from '@/lib/currencyConfig';
 
 export default function OperatorDashboard() {
   const { t } = useTranslation();
@@ -80,7 +81,7 @@ export default function OperatorDashboard() {
         
         // Show notification toast
         toast.success(`New ${latestOrder.type?.replace(/_/g, ' ')} order available!`, {
-          description: `Order #${latestOrder.id?.slice(0, 8)} for ${(latestOrder.currency?.toUpperCase() === 'VND' || latestOrder.type === 'cash_in' || latestOrder.type === 'add_money') ? '₫' : latestOrder.currency?.toUpperCase() === 'USDT' ? '$' : '৳'}${(latestOrder.amount || 0).toLocaleString()}`,
+          description: `Order #${latestOrder.id?.slice(0, 8)} for ${formatCurrencyAmount(latestOrder.amount || 0, latestOrder.currency || 'USD')} ${latestOrder.currency || ''}`,
           duration: 10000,
           action: {
             label: "View All",
@@ -201,7 +202,7 @@ export default function OperatorDashboard() {
     </div>;
   }
 
-  const currencySymbol = operator?.balanceType === 'BDT' ? '৳' : operator?.balanceType === 'USDT' ? '$' : '₫';
+  const opCurrency = operator?.balanceType || operator?.balance_type || 'VND';
   
   return (
     <div className="space-y-8">
@@ -285,7 +286,7 @@ export default function OperatorDashboard() {
         <div className="space-y-4 sm:space-y-6 relative">
           <div className="flex items-baseline gap-1">
                <span className="text-lg sm:text-2xl font-black">
-                 {currencySymbol}{(operator?.walletBalance ?? operator?.wallet_balance ?? 0).toLocaleString()}
+                 {formatCurrencyAmount(operator?.walletBalance ?? operator?.wallet_balance ?? 0, opCurrency)} {opCurrency}
                </span>
             </div>
             <div className="h-px bg-white/10 w-full my-2" />
@@ -294,7 +295,7 @@ export default function OperatorDashboard() {
             <div className="flex items-center justify-between group">
             <span className="text-xs sm:text-sm font-bold opacity-80 tracking-tight">{t('total_credit')}</span>
             <div className="flex items-baseline gap-1">
-               <span className="text-lg sm:text-xl font-black">+{currencySymbol}{walletFlow.credit.toLocaleString()}</span>
+               <span className="text-lg sm:text-xl font-black">+{formatCurrencyAmount(walletFlow.credit, opCurrency)} {opCurrency}</span>
             </div>
           </div>
           
@@ -303,7 +304,7 @@ export default function OperatorDashboard() {
           <div className="flex items-center justify-between group">
             <span className="text-xs sm:text-sm font-bold opacity-80 tracking-tight">{t('total_debit')}</span>
             <div className="flex items-baseline gap-1">
-               <span className="text-lg sm:text-xl font-black">-{currencySymbol}{walletFlow.debit.toLocaleString()}</span>
+               <span className="text-lg sm:text-xl font-black">-{formatCurrencyAmount(walletFlow.debit, opCurrency)} {opCurrency}</span>
             </div>
           </div>
         </div>
@@ -399,7 +400,7 @@ export default function OperatorDashboard() {
                   </div>
                   <div className="flex items-center gap-2">
                     <Badge variant="outline" className="text-[9px] font-bold border-0 bg-blue-500/10 text-blue-400">
-                      {(item.currency?.toUpperCase() === 'VND' || item.type === 'cash_in' || item.type === 'add_money') ? '₫' : item.currency?.toUpperCase() === 'USDT' ? '$' : '৳'}{(item.amount || item.totalAmount || 0).toLocaleString()}
+                      {formatCurrencyAmount(item.amount || item.totalAmount || 0, item.currency || 'USD')} {item.currency || ''}
                     </Badge>
                     <span className={cn(
                       "text-[9px] font-black uppercase px-2 py-0.5 rounded border",
@@ -463,7 +464,7 @@ export default function OperatorDashboard() {
                            )}
                         </div>
                       </td>
-                      <td className="px-6 py-4 text-white font-black whitespace-nowrap">{(row.currency?.toUpperCase() === 'VND' || row.type === 'cash_in' || row.type === 'add_money') ? '₫' : row.currency?.toUpperCase() === 'USDT' ? '$' : '৳'}{(row.totalAmount || row.amount || 0).toLocaleString()}</td>
+                      <td className="px-6 py-4 text-white font-black whitespace-nowrap">{formatCurrencyAmount(row.totalAmount || row.amount || 0, row.currency || 'USD')} {row.currency || ''}</td>
                       <td className="px-6 py-4">
                         <span className={cn(
                           "px-3 py-1 rounded-full text-[9px] sm:text-[10px] font-bold uppercase tracking-wider inline-block whitespace-nowrap",
@@ -490,7 +491,7 @@ export default function OperatorDashboard() {
                     </tr>
                   )) : (
                     <tr>
-                      <td colSpan={5} className="px-6 py-12 text-center text-slate-500 italic">{t('no_assigned_orders')}</td>
+                      <td colSpan={6} className="px-6 py-12 text-center text-slate-500 italic">{t('no_assigned_orders')}</td>
                     </tr>
                   )}
                 </tbody>

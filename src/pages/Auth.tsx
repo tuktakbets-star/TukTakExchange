@@ -19,7 +19,8 @@ import {
   Gift,
   KeyRound,
   RefreshCw,
-  ScanFace
+  ScanFace,
+  Globe2
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -27,6 +28,7 @@ import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import BackButton from '../components/BackButton';
+import { SENDER_COUNTRIES, PAYOUT_CURRENCIES, getCountryByCodeOrName } from '../lib/currencyConfig';
 
 import { useAuth } from '../hooks/useAuth';
 
@@ -61,11 +63,16 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [selectedCountryCode, setSelectedCountryCode] = useState('SA');
+  const [nationalityCurrency, setNationalityCurrency] = useState('BDT');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [passportNumber, setPassportNumber] = useState('');
   const [referralCode, setReferralCode] = useState('');
   const [passportPhoto, setPassportPhoto] = useState<File | null>(null);
   const [selfie, setSelfie] = useState<File | null>(null);
+
+  const selectedCountry =
+    getCountryByCodeOrName(selectedCountryCode) || SENDER_COUNTRIES[0];
 
   // Forgot Password + Face Verification State
   const [forgotIdentifier, setForgotIdentifier] = useState('');
@@ -191,6 +198,9 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
         const { data, error } = await supabaseService.signUp(email, password, {
           data: {
             full_name: fullName,
+            country_code: selectedCountry.code,
+            country: selectedCountry.name,
+            currency: selectedCountry.currency,
           }
         });
 
@@ -205,7 +215,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
           toBase64(selfie)
         ]);
         
-        // Save user data to Supabase table
+        // Save user data to Supabase table (dual top-level + kycData fallback for schema safety)
         const userProfile = {
           uid: sbUser.id,
           email: cleanEmail,
@@ -214,17 +224,28 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
           accountNumber: cleanPhone,
           passportNumber: cleanPassport,
           referralCode: referralCode.trim(),
+          countryCode: selectedCountry.code,
+          country: selectedCountry.name,
+          currency: selectedCountry.currency,
           role: 'client',
           status: 'active',
           kycStatus: 'submitted',
           kycData: {
             passportUrl: passportBase64,
             selfieUrl: selfieBase64,
-            submittedAt: new Date().toISOString()
+            submittedAt: new Date().toISOString(),
+            countryCode: selectedCountry.code,
+            country: selectedCountry.name,
+            currency: selectedCountry.currency,
+            nationalityCurrency,
           },
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         };
+
+        try {
+          localStorage.setItem('tuktak_nationality_currency', nationalityCurrency);
+        } catch {}
 
         await supabaseService.setDocument('users', sbUser.id, userProfile);
 
@@ -240,16 +261,13 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
           submittedAt: new Date().toISOString()
         });
 
-        // Initialize wallets
-        const currencies = ['VND', 'BDT', 'USD'];
-        await Promise.all(currencies.map(currency => 
-          supabaseService.setDocument('wallets', `${sbUser.id}_${currency}`, {
-            uid: sbUser.id,
-            currency,
-            balance: 0,
-            updatedAt: new Date().toISOString()
-          })
-        ));
+        // Initialize ONLY the user's selected country wallet
+        await supabaseService.setDocument('wallets', `${sbUser.id}_${selectedCountry.currency}`, {
+          uid: sbUser.id,
+          currency: selectedCountry.currency,
+          balance: 0,
+          updatedAt: new Date().toISOString()
+        });
 
         // Create initial notification
         await supabaseService.addDocument('notifications', {
@@ -297,8 +315,8 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
 
         if (!sbUser) throw new Error("Login failed");
 
-        // Fetch profile to check session
-        const { data: userData } = await supabaseService.getDocument('users', sbUser.id);
+        // Fetch lightweight profile summary (avoids downloading MBs of KYC images during login)
+        const { data: userData } = await supabaseService.getUserProfileSummary(sbUser.id);
         
         // --- Multi-device Session Management ---
         const localSessionId = sessionStorage.getItem('sessionId');
@@ -321,12 +339,11 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
           });
 
           if (!requestId) {
-            // If login_requests is unavailable on this DB, proceed cleanly without blocking
-            await supabaseService.updateDocument('users', sbUser.id, {
+            supabaseService.updateDocument('users', sbUser.id, {
               currentSessionId: localSessionId,
               sessionStatus: 'active',
               lastActiveAt: new Date().toISOString()
-            });
+            }).catch(() => {});
             toast.success(t('login_success'));
             finalizeLogin(sbUser, userData);
             return;
@@ -367,12 +384,12 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
           return;
         }
 
-        // No active session or same session, just update and proceed
-        await supabaseService.updateDocument('users', sbUser.id, {
+        // Update session metadata in background and navigate immediately
+        supabaseService.updateDocument('users', sbUser.id, {
           currentSessionId: localSessionId,
           sessionStatus: 'active',
           lastActiveAt: new Date().toISOString()
-        });
+        }).catch(() => {});
         
         toast.success(t('login_success'));
         finalizeLogin(sbUser, userData);
@@ -919,13 +936,60 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
                 {isRegister && (
                   <>
                     <div className="space-y-2">
+                      <Label htmlFor="countrySelect" className="text-slate-300 ml-1">
+                        {t('residence_country') || 'Country of Residence'} ({selectedCountry.currency})
+                      </Label>
+                      <div className="relative">
+                        <Globe2 className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 pointer-events-none" />
+                        <select
+                          id="countrySelect"
+                          value={selectedCountryCode}
+                          onChange={(e) => setSelectedCountryCode(e.target.value)}
+                          required
+                          className="w-full h-12 pl-12 pr-4 bg-slate-900/90 border border-white/10 rounded-xl text-white text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-blue"
+                        >
+                          {SENDER_COUNTRIES.map((country) => (
+                            <option key={country.code} value={country.code} className="bg-slate-900 text-white">
+                              {country.flag} {country.name} — {country.currency} ({country.symbol})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <p className="text-[11px] text-amber-400/90 ml-1 flex items-center gap-1.5">
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>
+                          {t('country_locked_registration_hint') ||
+                            `Wallet will be permanently locked to ${selectedCountry.currency} (${selectedCountry.name}).`}
+                        </span>
+                      </p>
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label htmlFor="nationalityCurrencySelect" className="text-slate-300 ml-1">
+                        {t('nationality_currency', 'Nationality Currency')} ({nationalityCurrency})
+                      </Label>
+                      <select
+                        id="nationalityCurrencySelect"
+                        value={nationalityCurrency}
+                        onChange={(e) => setNationalityCurrency(e.target.value)}
+                        className="w-full h-12 px-4 bg-slate-900/90 border border-white/10 rounded-xl text-white text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-blue"
+                      >
+                        {PAYOUT_CURRENCIES.map((curr) => (
+                          <option key={curr.code} value={curr.code} className="bg-slate-900 text-white">
+                            {curr.flag} {curr.name} — {curr.code} ({curr.symbol})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-2">
                       <Label htmlFor="phone" className="text-slate-300 ml-1">{t('phoneNumber')}</Label>
                       <div className="relative">
                         <Phone className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
                         <Input 
                           id="phone" 
                           type="tel" 
-                          placeholder="+84 123 456 789" 
+                          placeholder={selectedCountry.phonePlaceholder} 
                           required
                           value={phoneNumber}
                           onChange={(e) => setPhoneNumber(e.target.value)}

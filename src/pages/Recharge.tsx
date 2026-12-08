@@ -1,17 +1,18 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { supabaseService, where } from '../lib/supabaseService';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { calculateServiceFee } from '../lib/feeUtils';
+import { useUsdRates } from '../hooks/useUsdRates';
+import {
+  formatCurrencyAmount,
+  getCurrencyDecimals,
+  roundByCurrency,
+} from '../lib/currencyConfig';
 import { 
-  Zap, 
   Phone, 
-  Globe, 
-  ArrowRight, 
-  CheckCircle2,
-  AlertCircle,
   Smartphone,
   CreditCard,
   Calculator
@@ -30,22 +31,46 @@ import {
 import { toast } from 'sonner';
 import { motion, AnimatePresence } from 'framer-motion';
 
+const COUNTRY_OPERATORS: Record<string, string[]> = {
+  SA: ['STC', 'Mobily', 'Zain KSA', 'Virgin Mobile KSA', 'Lebara KSA'],
+  AE: ['Etisalat (e&)', 'du', 'Virgin Mobile UAE'],
+  VN: ['Viettel', 'Vinaphone', 'Mobifone', 'Vietnamobile'],
+  KW: ['Zain Kuwait', 'Ooredoo Kuwait', 'STC Kuwait'],
+  JO: ['Zain Jordan', 'Orange Jordan', 'Umniah'],
+  BN: ['DST', 'Progresif', 'imagine'],
+  AZ: ['Azercell', 'Bakcell', 'Nar'],
+  MD: ['Orange Moldova', 'Moldcell'],
+  BA: ['BH Telecom', 'm:tel', 'HT Eronet'],
+  OM: ['Omantel', 'Ooredoo Oman', 'Vodafone Oman', 'Friendi'],
+};
+
 export default function Recharge() {
   const { t } = useTranslation();
-  const { profile } = useAuth();
+  const { profile, userCountry, userCurrency } = useAuth();
+  const { usdRates, usdToLocal, localToUsd } = useUsdRates();
   const navigate = useNavigate();
   const [wallets, setWallets] = useState<any[]>([]);
   const [step, setStep] = useState(1);
   const [password, setPassword] = useState('');
   
   // Form states
-  const [country] = useState('Vietnam');
   const [operator, setOperator] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [amount, setAmount] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [adminSettings, setAdminSettings] = useState<any>(null);
   const [rechargeFee, setRechargeFee] = useState(0);
+
+  const countryOperators = useMemo(
+    () => COUNTRY_OPERATORS[userCountry.code] || ['Local Carrier'],
+    [userCountry.code]
+  );
+
+  useEffect(() => {
+    if (!operator || !countryOperators.includes(operator)) {
+      setOperator(countryOperators[0] || '');
+    }
+  }, [countryOperators]);
 
   useEffect(() => {
     if (!profile?.uid) return;
@@ -70,14 +95,17 @@ export default function Recharge() {
   useEffect(() => {
     const amountNum = Number(amount) || 0;
     const tiers = adminSettings?.serviceFees?.recharge || [];
-    const calculatedFee = calculateServiceFee(amountNum, tiers);
+    const calculatedFee = calculateServiceFee(amountNum, tiers, userCurrency, usdRates);
     setRechargeFee(calculatedFee);
-  }, [amount, adminSettings]);
+  }, [amount, adminSettings, userCurrency, usdRates]);
 
-  const operators: Record<string, string[]> = {
-    Bangladesh: ['Grameenphone', 'Banglalink', 'Robi', 'Airtel', 'Teletalk'],
-    Vietnam: ['Viettel', 'Vinaphone', 'Mobifone', 'Vietnamobile']
-  };
+  // Preset amounts derived cleanly from USD tiers ($1, $2, $5, $10, $20, $50)
+  const presetAmounts = useMemo(
+    () => [1, 2, 5, 10, 20, 50].map((usd) => String(usdToLocal(usd, userCurrency))),
+    [usdToLocal, userCurrency]
+  );
+
+  const minRecharge = usdToLocal(0.8, userCurrency);
 
   const handleNext = () => {
     if (step === 1) {
@@ -87,8 +115,8 @@ export default function Recharge() {
       }
       setStep(2);
     } else if (step === 2) {
-      if (!amount || Number(amount) < 20000) {
-        toast.error('Minimum Recharge amount is 20,000 VND');
+      if (!amount || Number(amount) < minRecharge) {
+        toast.error(`Minimum Recharge amount is ${formatCurrencyAmount(minRecharge, userCurrency)} ${userCurrency}`);
         return;
       }
       setStep(3);
@@ -106,15 +134,15 @@ export default function Recharge() {
       return;
     }
 
-    const wallet = wallets.find(w => w.currency === 'VND');
-    if (!wallet || wallet.balance < Number(amount) + Number(rechargeFee)) {
+    const wallet = wallets.find(w => w.currency === userCurrency);
+    const totalDeduct = roundByCurrency(Number(amount) + Number(rechargeFee), userCurrency);
+    if (!wallet || wallet.balance < totalDeduct) {
       toast.error('Insufficient balance to cover recharge amount and service fee');
       return;
     }
 
     setIsSubmitting(true);
     try {
-      // 1. Verify Password first
       const { error: authError } = await supabaseService.signIn(profile.email, password);
       if (authError) {
         toast.error('Incorrect password. Please try again.');
@@ -122,23 +150,28 @@ export default function Recharge() {
         return;
       }
 
+      const usdAmount = Number(localToUsd(Number(amount), userCurrency).toFixed(4));
+
       const tx: any = {
         uid: profile?.uid,
         user_name: profile?.full_name || profile?.displayName || "Customer",
         type: 'recharge',
         status: 'pending',
         amount: Number(amount),
-        currency: 'VND',
+        currency: userCurrency,
+        country: userCountry.name,
+        country_code: userCountry.code,
+        usd_amount: usdAmount,
         fee: Number(rechargeFee),
-        total_to_deduct: Number(amount) + Number(rechargeFee),
+        total_to_deduct: totalDeduct,
         createdAt: new Date().toISOString(),
         description: `${t('recharge')}: ${operator} (${phoneNumber})`,
         rechargeDetails: {
-          country,
+          country: userCountry.name,
+          countryCode: userCountry.code,
           operator,
           phoneNumber
         },
-        // Account info for telegram
         bank_info: {
           bankName: operator,
           accountNumber: phoneNumber,
@@ -149,9 +182,7 @@ export default function Recharge() {
       const docId = await supabaseService.addDocument('transactions', tx);
       
       if (docId) {
-        // Lock balance instead of direct deduction
-        await supabaseService.updateWalletBalance(profile?.uid!, 'VND', 0, Number(amount) + Number(rechargeFee));
-
+        await supabaseService.updateWalletBalance(profile?.uid!, userCurrency, 0, totalDeduct);
         toast.success(t('recharge_submitted'));
         navigate(`/waiting/${docId}`);
       } else {
@@ -164,6 +195,9 @@ export default function Recharge() {
       setIsSubmitting(false);
     }
   };
+
+  const activeWallet = wallets.find(w => w.currency === userCurrency);
+  const decimals = getCurrencyDecimals(userCurrency);
 
   return (
     <div className="max-w-4xl mx-auto space-y-8">
@@ -187,14 +221,10 @@ export default function Recharge() {
                   <div className="grid sm:grid-cols-2 gap-6">
                     <div className="space-y-2">
                       <Label className="text-slate-400">{t('country')}</Label>
-                      <Select value={country} disabled>
-                        <SelectTrigger className="bg-white/5 border-white/10 h-12 rounded-xl opacity-100">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent className="bg-slate-900 border-slate-800 text-white">
-                          <SelectItem value="Vietnam">Vietnam</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <div className="h-12 px-4 rounded-xl bg-white/5 border border-white/10 flex items-center gap-2 font-bold text-white">
+                        <span>{userCountry.flag}</span>
+                        <span>{userCountry.name}</span>
+                      </div>
                     </div>
                     <div className="space-y-2">
                       <Label className="text-slate-400">{t('operator')}</Label>
@@ -203,7 +233,7 @@ export default function Recharge() {
                           <SelectValue placeholder={t('select_operator')} />
                         </SelectTrigger>
                         <SelectContent className="bg-slate-900 border-slate-800 text-white">
-                          {operators[country].map(op => (
+                          {countryOperators.map(op => (
                             <SelectItem key={op} value={op}>{op}</SelectItem>
                           ))}
                         </SelectContent>
@@ -216,7 +246,7 @@ export default function Recharge() {
                     <div className="relative">
                       <Phone className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
                       <Input 
-                        placeholder="0XXXXXXXXX" 
+                        placeholder={userCountry.phonePlaceholder}
                         value={phoneNumber}
                         onChange={(e) => setPhoneNumber(e.target.value)}
                         className="bg-white/5 border-white/10 h-12 pl-12 rounded-xl"
@@ -252,32 +282,33 @@ export default function Recharge() {
                   </div>
 
                   <div className="space-y-4">
-                    <Label className="text-slate-400">{t('select_amount_vnd')}</Label>
+                    <Label className="text-slate-400">Select Amount ({userCurrency})</Label>
                     <div className="grid grid-cols-3 gap-3">
-                      {['10000', '20000', '50000', '100000', '200000', '500000'].map(val => (
+                      {presetAmounts.map(val => (
                         <button
                           key={val}
                           onClick={() => setAmount(val)}
                           className={cn(
-                            "h-14 rounded-xl font-bold transition-all border",
+                            "h-14 rounded-xl font-bold transition-all border text-sm",
                             amount === val 
                               ? "bg-brand-blue border-brand-blue text-white shadow-lg shadow-blue-600/20" 
                               : "bg-white/5 border-white/10 text-slate-400 hover:bg-white/10"
                           )}
                         >
-                          ₫{parseInt(val).toLocaleString()}
+                          {formatCurrencyAmount(val, userCurrency)}
                         </button>
                       ))}
                     </div>
                     <div className="relative">
                       <Input 
                         type="number" 
+                        step={decimals === 0 ? '1' : decimals === 3 ? '0.001' : '0.01'}
                         placeholder={t('custom_amount')} 
                         value={amount}
                         onChange={(e) => setAmount(e.target.value)}
                         className="bg-white/5 border-white/10 h-14 rounded-xl text-xl font-display font-bold"
                       />
-                      <span className="absolute right-4 top-1/2 -translate-y-1/2 font-bold text-slate-500">VND</span>
+                      <span className="absolute right-4 top-1/2 -translate-y-1/2 font-bold text-slate-500">{userCurrency}</span>
                     </div>
                   </div>
 
@@ -315,13 +346,15 @@ export default function Recharge() {
                         <span className="text-slate-500">Service Fee</span>
                         <span className="font-bold flex items-center gap-1">
                           <Calculator className="w-3 h-3 text-brand-blue" />
-                          ₫{rechargeFee.toLocaleString()}
+                          {formatCurrencyAmount(rechargeFee, userCurrency)} {userCurrency}
                         </span>
                       </div>
                       <div className="h-px bg-white/5" />
                       <div className="flex justify-between items-center">
                         <span className="text-slate-500 text-sm">Total to Deduct</span>
-                        <span className="text-2xl font-display font-bold text-brand-blue">₫{(Number(amount) + rechargeFee).toLocaleString()}</span>
+                        <span className="text-2xl font-display font-bold text-brand-blue">
+                          {formatCurrencyAmount(roundByCurrency(Number(amount) + rechargeFee, userCurrency), userCurrency)} {userCurrency}
+                        </span>
                       </div>
                    </div>
 
@@ -362,9 +395,11 @@ export default function Recharge() {
             </CardHeader>
             <CardContent className="p-0 space-y-4">
               <div className="p-4 rounded-2xl bg-white/5 border border-white/5">
-                <p className="text-xs text-slate-500 uppercase font-bold tracking-widest mb-1">{t('vnd_wallet_balance')}</p>
+                <p className="text-xs text-slate-500 uppercase font-bold tracking-widest mb-1">
+                  {userCountry.flag} {userCurrency} Wallet Balance
+                </p>
                 <p className="text-2xl font-display font-bold">
-                  ₫{wallets.find(w => w.currency === 'VND')?.balance.toLocaleString() || 0}
+                  {formatCurrencyAmount(activeWallet?.balance || 0, userCurrency)} {userCurrency}
                 </p>
               </div>
               <p className="text-xs text-slate-500 leading-relaxed">

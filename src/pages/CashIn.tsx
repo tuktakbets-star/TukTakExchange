@@ -1,5 +1,10 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../hooks/useAuth';
+import { useUsdRates } from '../hooks/useUsdRates';
+import {
+  formatCurrencyAmount,
+  roundByCurrency,
+} from '../lib/currencyConfig';
 import { supabaseService, where } from '../lib/supabaseService';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
@@ -33,7 +38,8 @@ import { toast } from 'sonner';
 
 export default function CashIn() {
   const { t } = useTranslation();
-  const { profile } = useAuth();
+  const { profile, userCountry, userCurrency } = useAuth();
+  const { usdRates, convert, crossRate, localToUsd } = useUsdRates();
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
   const [rates, setRates] = useState<any[]>([]);
@@ -78,21 +84,13 @@ export default function CashIn() {
 
   const currentCountry = countries.find(c => c.name === selectedCountry) || countries[0];
   
-  // Find rate from either general rate or specific account type tiers
-  const exchangeRateObj = rates.find(r => r.target?.toUpperCase() === currentCountry.currency);
-  const ratesCollRate = exchangeRateObj?.rate || 0;
-  
-  // Try to use tiered rate for 'Cash In' if defined in Admin Exchange Page
-  let finalRate = ratesCollRate;
-  if (exchangeRateObj?.account_types?.['Cash In']?.tieredRates) {
-    const tiers = exchangeRateObj.account_types['Cash In'].tieredRates;
-    if (tiers.length > 0) finalRate = tiers[0].rate;
-  }
-  
-  const adminSetRate = adminSettings?.rates?.[currentCountry.currency];
-  const countryRate = (adminSetRate !== undefined && adminSetRate !== null) ? adminSetRate : (finalRate || 0);
-  
-  const receiveVND = (amountSource && countryRate > 0) ? (Number(amountSource) * countryRate).toFixed(0) : '0';
+  // Universal USD = Tuktak Coin cross rate from home currency -> user's locked wallet currency
+  const countryRate = crossRate(currentCountry.currency, userCurrency);
+  const receiveLocalNum = roundByCurrency(
+    convert(Number(amountSource) || 0, currentCountry.currency, userCurrency),
+    userCurrency
+  );
+  const receiveVND = String(receiveLocalNum);
 
   const getBanksForCountry = () => {
     if (!adminSettings) return [];
@@ -176,16 +174,19 @@ export default function CashIn() {
         full_name: profile.full_name || profile.displayName || "Customer",
         type: 'cash_in',
         status: 'pending',
-        amount: Number(receiveVND),
-        currency: 'VND',
+        amount: Number(receiveLocalNum),
+        currency: userCurrency,
+        usdAmount: localToUsd(Number(receiveLocalNum), userCurrency),
+        exchangeRate: countryRate,
         method: 'CASH_IN',
         sourceAmount: Number(amountSource),
         sourceCurrency: currentCountry.currency,
         country: selectedCountry,
+        targetCountry: userCountry.name,
         proofUrl: realProofUrl,
         transactionCode: transactionCode || null,
         createdAt: new Date().toISOString(),
-        description: `Cash In ${amountSource} ${currentCountry.currency} from ${selectedCountry}`
+        description: `Cash In ${amountSource} ${currentCountry.currency} -> ${formatCurrencyAmount(receiveLocalNum, userCurrency)}`
       };
 
       const docId = await supabaseService.addDocument('transactions', tx);
@@ -277,9 +278,14 @@ export default function CashIn() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label className="text-slate-400 text-xs uppercase tracking-widest">{t('receive_vnd')}</Label>
-                    <div className="h-14 bg-white/5 border border-white/10 rounded-2xl px-4 flex items-center text-2xl font-display font-bold text-green-400">
-                      ₫ {Number(receiveVND).toLocaleString()}
+                    <Label className="text-slate-400 text-xs uppercase tracking-widest">
+                      {t('receive_in_wallet') || `Receive in ${userCountry.name} Wallet (${userCurrency})`}
+                    </Label>
+                    <div className="h-14 bg-white/5 border border-white/10 rounded-2xl px-4 flex items-center justify-between text-2xl font-mono font-bold text-green-400 tabular-nums">
+                      <span>{formatCurrencyAmount(receiveLocalNum, userCurrency)} {userCurrency}</span>
+                      <span className="text-xs text-slate-400 font-normal">
+                        ≈ {localToUsd(receiveLocalNum, userCurrency).toFixed(2)} TC
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -287,9 +293,13 @@ export default function CashIn() {
                 <div className="p-4 bg-blue-500/5 border border-blue-500/20 rounded-2xl flex gap-3 items-start">
                   <Info className="w-5 h-5 text-blue-400 mt-0.5" />
                   <div className="text-xs text-slate-400 leading-relaxed">
-                    <p className="font-bold text-blue-300 mb-1">{t('current_rate')}</p>
-                    <p>1 {currentCountry.currency} = {countryRate > 0 ? countryRate : '...'} VND</p>
-                    <p className="mt-1 opacity-70">Rate valid for the next 15 minutes.</p>
+                    <p className="font-bold text-blue-300 mb-1">{t('current_rate')} (Tuktak Coin / TC Base)</p>
+                    <p className="font-mono">
+                      1 {currentCountry.currency} = {countryRate.toLocaleString(undefined, { maximumFractionDigits: 6 })} {userCurrency}
+                    </p>
+                    <p className="mt-1 opacity-70 font-mono">
+                      1 TC = {(usdRates[currentCountry.currency] || 0).toLocaleString()} {currentCountry.currency} • 1 TC = {(usdRates[userCurrency] || 0).toLocaleString()} {userCurrency}
+                    </p>
                   </div>
                 </div>
 

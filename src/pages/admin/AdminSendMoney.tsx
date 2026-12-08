@@ -21,6 +21,7 @@ import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
+import { formatCurrencyAmount } from '@/lib/currencyConfig';
 
 export default function AdminSendMoney() {
   const { t } = useTranslation();
@@ -217,8 +218,8 @@ export default function AdminSendMoney() {
                         </div>
                       </td>
                       <td className="px-8 py-6">
-                        <p className="font-display font-bold text-lg">₫{tx.amount.toLocaleString()}</p>
-                        <p className="text-[10px] text-slate-500 uppercase tracking-widest">≈ {tx.targetAmount?.toLocaleString()} {tx.targetCurrency}</p>
+                        <p className="font-display font-bold text-lg">{formatCurrencyAmount(tx.amount, tx.currency || 'USD')} {tx.currency}</p>
+                        <p className="text-[10px] text-slate-500 uppercase tracking-widest">≈ {(tx.targetAmount || tx.target_amount)?.toLocaleString()} {tx.targetCurrency || tx.target_currency}</p>
                       </td>
                       <td className="px-8 py-6">
                         <Badge className={cn(

@@ -109,7 +109,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       await answerCb(TELEGRAM_BOT_TOKEN, cb.id, "প্রসেসিং হচ্ছে...", false);
 
       if (cbData.startsWith('claim_')) {
-        const txId = cbData.split('_')[1];
+        const txId = cbData.replace('claim_', '');
         
         // Find sub_admin by telegram_id
         const { data: subAdmin } = await supabase
@@ -153,8 +153,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         console.log(`✍️ Updating DB for Claim: ${txId} by ${subAdmin.full_name}`);
         let targetClaimStatus = 'accepted';
         if (txType === 'add_money' || txType === 'deposit') {
-          if (Number(tx.amount || 0) >= 1000000) {
+          if (tx.method === 'ADD_MONEY_S2') {
             targetClaimStatus = 'waiting_payment_info';
+          } else {
+            const [{ data: addMoneyCfg }, { data: globalCfg }] = await Promise.all([
+              supabase.from('admin_settings').select('value').eq('key', 'add_money_settings').maybeSingle(),
+              supabase.from('admin_settings').select('value').eq('key', 'global_settings').maybeSingle()
+            ]);
+            if (addMoneyCfg?.value?.systemType === 'system2') {
+              targetClaimStatus = 'waiting_payment_info';
+            } else {
+              const fallbackUsdRates: Record<string, number> = {
+                USD: 1, USDT: 1,
+                SAR: 3.75, AED: 3.6725, VND: 25400, KWD: 0.307, JOD: 0.709,
+                BND: 1.34, AZN: 1.7, MDL: 17.85, BAM: 1.8, OMR: 0.385,
+                BDT: 120, INR: 84, PKR: 278, NPR: 134,
+                ...(globalCfg?.value?.usdRates || {})
+              };
+              const curr = String(tx.currency || 'USD').toUpperCase();
+              const rate = Number(fallbackUsdRates[curr] || 1);
+              const usdVal = Number(tx.usd_amount || tx.usdAmount || (rate > 0 ? Number(tx.amount || 0) / rate : 0));
+              if (usdVal >= 40) {
+                targetClaimStatus = 'waiting_payment_info';
+              }
+            }
           }
         }
 

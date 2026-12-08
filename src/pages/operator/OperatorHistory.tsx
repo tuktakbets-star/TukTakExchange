@@ -27,13 +27,15 @@ import { supabaseService, where, orderBy, limit } from '@/lib/supabaseService';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { ImageViewer } from '@/components/ImageViewer';
+import { formatCurrencyAmount } from '@/lib/currencyConfig';
 
 export default function OperatorHistory() {
   const [searchTerm, setSearchTerm] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [history, setHistory] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [stats, setStats] = useState({ totalHandled: 0, totalAmount: 0 });
+  const [opCurrency, setOpCurrency] = useState('VND');
+  const [stats, setStats] = useState({ totalHandled: 0, totalAmount: 0, totalCommission: 0 });
   const [selectedOrder, setSelectedOrder] = useState<any>(null);
   const [isViewerOpen, setIsViewerOpen] = useState(false);
   const [viewerSrc, setViewerSrc] = useState<string | null>(null);
@@ -53,7 +55,13 @@ export default function OperatorHistory() {
       limit(50)
     ];
 
-    const data = await supabaseService.getCollection('transactions', constraints);
+    const [{ data: opDoc }, data] = await Promise.all([
+      supabaseService.getDocument('sub_admins', session.id),
+      supabaseService.getCollection('transactions', constraints)
+    ]);
+    if (opDoc) {
+      setOpCurrency(opDoc.balanceType || opDoc.balance_type || 'VND');
+    }
     setHistory(data || []);
     
     // Calculate simple stats
@@ -126,7 +134,7 @@ export default function OperatorHistory() {
           <div className="relative flex items-center justify-between">
             <div className="space-y-1 sm:space-y-2">
               <p className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] leading-none mb-1">Total Commission</p>
-              <h3 className="text-2xl sm:text-3xl font-black text-green-500">₫{(stats.totalCommission || 0).toLocaleString()}</h3>
+              <h3 className="text-2xl sm:text-3xl font-black text-green-500">{formatCurrencyAmount(stats.totalCommission || 0, opCurrency)} {opCurrency}</h3>
               <p className="text-[10px] sm:text-xs font-bold text-slate-600 italic">Earnings summary</p>
             </div>
             <div className="w-12 h-12 sm:w-16 sm:h-16 bg-green-600/10 rounded-2xl sm:rounded-3xl flex items-center justify-center border border-green-500/20">
@@ -215,15 +223,12 @@ export default function OperatorHistory() {
                     </td>
                     <td className="px-6 py-4">
                        <span className="text-base sm:text-lg font-black text-white">
-                         {row.currency === 'VND' || row.type === 'cash_in' || row.type === 'add_money' ? '₫' : 
-                          row.currency === 'USDT' ? '$' : 
-                          row.currency === 'BDT' ? '৳' : '₫'}
-                         {row.amount.toLocaleString()}
+                         {formatCurrencyAmount(row.amount || 0, row.currency || 'USD')} {row.currency || ''}
                        </span>
                     </td>
                     <td className="px-6 py-4">
                        <span className="text-xs font-bold text-green-500">
-                         +{(row.commission_amount || row.commissionAmount) ? (row.commission_amount || row.commissionAmount).toLocaleString() : '0'}
+                         +{(row.commission_amount || row.commissionAmount) ? formatCurrencyAmount(row.commission_amount || row.commissionAmount, row.commission_currency || row.commissionCurrency || opCurrency) : '0'} {row.commission_currency || row.commissionCurrency || opCurrency}
                        </span>
                     </td>
                     <td className="px-6 py-4">
@@ -268,7 +273,7 @@ export default function OperatorHistory() {
                ))}
                {filteredHistory.length === 0 && (
                  <tr>
-                    <td colSpan={7} className="px-6 py-12 text-center text-slate-500 italic">No history records found.</td>
+                    <td colSpan={8} className="px-6 py-12 text-center text-slate-500 italic">No history records found.</td>
                  </tr>
                )}
             </tbody>
@@ -282,8 +287,8 @@ export default function OperatorHistory() {
               <div className="flex justify-between items-start">
                 <div className="space-y-1">
                   <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">#{row.id.substring(0, 8).toUpperCase()}</p>
-                  <p className="text-lg font-black text-white">{row.currency === 'VND' ? '₫' : row.currency === 'USDT' ? '$' : '৳'}{row.amount.toLocaleString()}</p>
-                  <p className="text-[10px] font-bold text-green-500">Commission: +{(row.commission_amount || row.commissionAmount) ? (row.commission_amount || row.commissionAmount).toLocaleString() : '0'}</p>
+                  <p className="text-lg font-black text-white">{formatCurrencyAmount(row.amount || 0, row.currency || 'USD')} {row.currency || ''}</p>
+                  <p className="text-[10px] font-bold text-green-500">Commission: +{(row.commission_amount || row.commissionAmount) ? formatCurrencyAmount(row.commission_amount || row.commissionAmount, row.commission_currency || row.commissionCurrency || opCurrency) : '0'} {row.commission_currency || row.commissionCurrency || opCurrency}</p>
                 </div>
                 <div className={cn(
                   "px-3 py-1 rounded-full text-[9px] font-bold uppercase tracking-wider border",
@@ -373,17 +378,14 @@ export default function OperatorHistory() {
                   <div className="p-5 bg-white/5 border border-white/5 rounded-3xl space-y-1">
                     <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest leading-none mb-1">Amount</p>
                     <h4 className="text-2xl font-black text-white">
-                      {(selectedOrder.currency?.toUpperCase() === 'VND' || selectedOrder.type === 'cash_in' || selectedOrder.type === 'add_money') ? '₫' : 
-                       selectedOrder.currency?.toUpperCase() === 'USDT' ? '$' : 
-                       selectedOrder.currency?.toUpperCase() === 'BDT' ? '৳' : '₫'}
-                      {selectedOrder.amount.toLocaleString()}
+                      {formatCurrencyAmount(selectedOrder.amount || 0, selectedOrder.currency || 'USD')} {selectedOrder.currency || ''}
                     </h4>
                   </div>
                   {(selectedOrder.commission_amount > 0 || selectedOrder.commissionAmount > 0) && (
                     <div className="p-5 bg-green-500/10 border border-green-500/20 rounded-3xl space-y-1 col-span-2">
                       <p className="text-[10px] font-black text-green-500 uppercase tracking-widest leading-none mb-1">Commission Earned</p>
                       <h4 className="text-xl font-black text-green-500">
-                        +₫{(selectedOrder.commission_amount || selectedOrder.commissionAmount).toLocaleString()}
+                        +{formatCurrencyAmount(selectedOrder.commission_amount || selectedOrder.commissionAmount, selectedOrder.commission_currency || selectedOrder.commissionCurrency || opCurrency)} {selectedOrder.commission_currency || selectedOrder.commissionCurrency || opCurrency}
                       </h4>
                     </div>
                   )}

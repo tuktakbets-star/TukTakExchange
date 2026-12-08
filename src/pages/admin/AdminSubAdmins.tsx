@@ -31,8 +31,16 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { supabaseService, orderBy } from '@/lib/supabaseService';
 import bcrypt from 'bcryptjs';
+import { useUsdRates } from '@/hooks/useUsdRates';
+import {
+  SENDER_COUNTRIES,
+  PAYOUT_CURRENCIES,
+  formatCurrencyAmount,
+  roundByCurrency,
+} from '@/lib/currencyConfig';
 
 export default function AdminSubAdmins() {
+  const { convert } = useUsdRates();
   const [searchTerm, setSearchTerm] = useState('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isWalletModalOpen, setIsWalletModalOpen] = useState(false);
@@ -303,26 +311,30 @@ export default function AdminSubAdmins() {
     setLoading(true);
     try {
       const amount = Number(depositAmount);
-      const currentBalance = (selectedSubAdmin.walletBalance ?? selectedSubAdmin.wallet_balance ?? 0);
-      const newBalance = currentBalance + amount;
+      const saCurr = String(selectedSubAdmin.balanceType || selectedSubAdmin.balance_type || 'VND').toUpperCase();
+      const currentBalance = Number(selectedSubAdmin.walletBalance ?? selectedSubAdmin.wallet_balance ?? 0);
+      const newBalance = roundByCurrency(currentBalance + amount, saCurr);
 
       // 1. Update sub admin balance
       await supabaseService.updateDocument('sub_admins', selectedSubAdmin.id, {
         walletBalance: newBalance,
-        wallet_balance: newBalance
+        wallet_balance: newBalance,
+        ...(saCurr === 'VND' ? { vndBalance: newBalance, vnd_balance: newBalance } : {}),
+        updated_at: new Date().toISOString()
       });
 
       // 2. Record transaction
       await supabaseService.addDocument('sub_admin_wallet_transactions', {
         sub_admin_id: selectedSubAdmin.id,
         type: 'deposit',
-        amount: amount,
+        amount: roundByCurrency(amount, saCurr),
+        currency: saCurr,
         reason: 'Admin top-up',
         balance_after: newBalance,
         created_at: new Date().toISOString()
       });
 
-      toast.success(`৳${amount} added to ${selectedSubAdmin.username}'s wallet`);
+      toast.success(`${formatCurrencyAmount(amount, saCurr)} ${saCurr} added to ${selectedSubAdmin.username}'s wallet`);
       setIsWalletModalOpen(false);
       setDepositAmount('');
       fetchSubAdmins();
@@ -353,27 +365,29 @@ export default function AdminSubAdmins() {
         return;
       }
 
-      const amount = Number(request.amount);
+      const rawAmount = Number(request.amount || 0);
+      const saCurr = String(subAdmin?.balanceType || subAdmin?.balance_type || 'VND').toUpperCase();
+      const reqCurr = String(request.balanceType || request.balance_type || saCurr).toUpperCase();
+      const convertedAmount = roundByCurrency(convert(rawAmount, reqCurr, saCurr), saCurr);
       let newBalance = Number(subAdmin?.walletBalance ?? subAdmin?.wallet_balance ?? 0);
       
       if (action === 'approved') {
         if (request.type === 'refill') {
-          newBalance += amount;
+          newBalance = roundByCurrency(newBalance + convertedAmount, saCurr);
         } else if (request.type === 'withdraw') {
-          if (newBalance < amount) {
+          if (newBalance < convertedAmount) {
             toast.error('Operator has insufficient balance to withdraw');
             setLoading(false);
             return;
           }
-          newBalance -= amount;
+          newBalance = roundByCurrency(newBalance - convertedAmount, saCurr);
         }
 
         // 1. Update sub admin balance
         await supabaseService.updateDocument('sub_admins', subAdminId, {
           walletBalance: newBalance,
           wallet_balance: newBalance,
-          vndBalance: newBalance,
-          vnd_balance: newBalance,
+          ...(saCurr === 'VND' ? { vndBalance: newBalance, vnd_balance: newBalance } : {}),
           updatedAt: new Date().toISOString(),
           updated_at: new Date().toISOString()
         });
@@ -382,8 +396,9 @@ export default function AdminSubAdmins() {
         await supabaseService.addDocument('sub_admin_wallet_transactions', {
           sub_admin_id: subAdminId,
           type: request.type === 'refill' ? 'credit' : 'debit',
-          amount: amount,
-          reason: `${request.type === 'refill' ? 'Refill' : 'Withdrawal'} approved: ${request.accountType || ''} ${request.withdrawalAccountNumber || ''}`,
+          amount: convertedAmount,
+          currency: saCurr,
+          reason: `${request.type === 'refill' ? 'Refill' : 'Withdrawal'} approved (${formatCurrencyAmount(rawAmount, reqCurr)} ${reqCurr}): ${request.accountType || ''} ${request.withdrawalAccountNumber || ''}`,
           balance_after: newBalance,
           proof_url: request.proofUrl || request.proof_url || '',
           metadata: {
@@ -392,7 +407,7 @@ export default function AdminSubAdmins() {
             account_number: request.withdrawalAccountNumber || request.withdrawal_account_number,
             tx_id: request.txId || request.tx_id,
             country: request.country,
-            balance_type: request.balanceType || request.balance_type
+            balance_type: reqCurr
           },
           created_at: new Date().toISOString()
         });
@@ -439,14 +454,13 @@ export default function AdminSubAdmins() {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         {[
           { label: 'Total Operators', value: subAdmins.length, icon: User, color: 'blue' },
-          { label: 'Total team Balance', value: `${subAdmins[0]?.balanceType === 'BDT' ? '৳' : subAdmins[0]?.balanceType === 'USDT' ? '$' : '₫'}${subAdmins.reduce((acc, curr) => {
+          { label: 'Total Team Balance (TC)', value: `${subAdmins.reduce((acc, curr) => {
             const docBalance = curr.walletBalance ?? curr.wallet_balance ?? curr.vndBalance ?? curr.vnd_balance ?? 0;
             const ledgerBalance = ledgerBalances[curr.id];
-            // Only use ledgerBalance if it's NOT 0 OR if we explicitly want to trust it.
-            // Since the user reported Admin seeing 0, we should prefer the document balance if ledger is 0 but doc is not.
             const balance = (ledgerBalance && ledgerBalance !== 0) ? ledgerBalance : docBalance;
-            return acc + Number(balance);
-          }, 0).toLocaleString()}`, icon: Wallet, color: 'green' },
+            const saCurr = curr.balanceType || curr.balance_type || 'VND';
+            return acc + convert(Number(balance), saCurr, 'USD');
+          }, 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC`, icon: Wallet, color: 'green' },
           { label: 'Currently Active', value: subAdmins.filter(s => s.status === 'active').length, icon: ShieldCheck, color: 'cyan' },
         ].map((stat, i) => (
           <div key={i} className="p-8 bg-[#161b22] border border-white/5 rounded-[2.5rem] relative overflow-hidden group">
@@ -551,7 +565,16 @@ export default function AdminSubAdmins() {
                               </div>
                            </td>
                            <td className="px-8 py-6">
-                              <span className="text-lg font-black text-white">{sub.balanceType === 'BDT' ? '৳' : sub.balanceType === 'USDT' ? '$' : '₫'}{(sub.walletBalance ?? sub.wallet_balance ?? sub.vndBalance ?? sub.vnd_balance ?? 0).toLocaleString()}</span>
+                              {(() => {
+                                const saCurr = sub.balanceType || sub.balance_type || 'VND';
+                                const bal = sub.walletBalance ?? sub.wallet_balance ?? sub.vndBalance ?? sub.vnd_balance ?? 0;
+                                return (
+                                  <div>
+                                    <span className="text-lg font-black text-white">{formatCurrencyAmount(bal, saCurr)} {saCurr === 'USD' ? 'TC' : saCurr}</span>
+                                    <p className="text-[10px] text-slate-500 font-mono">≈ {convert(Number(bal), saCurr, 'USD').toFixed(2)} TC</p>
+                                  </div>
+                                );
+                              })()}
                            </td>
                            <td className="px-8 py-6 text-center">
                               <span className={cn(
@@ -689,7 +712,7 @@ export default function AdminSubAdmins() {
                         </span>
                       </td>
                       <td className="px-8 py-6">
-                        <span className="text-lg font-black text-white">{Number(req.amount).toLocaleString()} {req.balanceType}</span>
+                        <span className="text-lg font-black text-white">{formatCurrencyAmount(req.amount, req.balanceType || req.balance_type || 'USD')} {req.balanceType || req.balance_type || ''}</span>
                       </td>
                       <td className="px-8 py-6 text-center">
                         <div className="flex items-center justify-center gap-2">
@@ -848,11 +871,19 @@ export default function AdminSubAdmins() {
                  <select 
                    value={newSubAdmin.balanceType}
                    onChange={(e) => setNewSubAdmin({...newSubAdmin, balanceType: e.target.value})}
-                   className="w-full bg-white/5 border border-white/10 h-12 rounded-2xl px-5 text-sm font-medium focus:ring-red-500 transition-all appearance-none"
+                   className="w-full bg-slate-900 border border-white/10 h-12 rounded-2xl px-5 text-sm font-medium focus:ring-red-500 transition-all"
                  >
-                   <option value="VND">Digital VND (Main)</option>
-                   <option value="BDT">BDT Balance</option>
-                   <option value="USDT">USDT Asset</option>
+                   {SENDER_COUNTRIES.map((c) => (
+                     <option key={c.code} value={c.currency} className="bg-slate-900 text-white">
+                       {c.flag} {c.currency} — {c.name}
+                     </option>
+                   ))}
+                   <option value="USD" className="bg-slate-900 text-white">🪙 TC (Tuktak Coin)</option>
+                   {PAYOUT_CURRENCIES.map((p) => (
+                     <option key={p.code} value={p.code} className="bg-slate-900 text-white">
+                       {p.flag} {p.code} — {p.name}
+                     </option>
+                   ))}
                  </select>
                </div>
 
@@ -910,8 +941,11 @@ export default function AdminSubAdmins() {
                 <div>
                   <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Current Balance</p>
                   <p className="text-xl font-black text-white mt-1">
-                    {selectedSubAdmin?.balanceType === 'BDT' ? '৳' : selectedSubAdmin?.balanceType === 'USDT' ? '$' : '₫'}
-                    {Number(selectedSubAdmin?.walletBalance ?? selectedSubAdmin?.wallet_balance ?? selectedSubAdmin?.vndBalance ?? selectedSubAdmin?.vnd_balance ?? 0).toLocaleString()}
+                    {formatCurrencyAmount(
+                      selectedSubAdmin?.walletBalance ?? selectedSubAdmin?.wallet_balance ?? selectedSubAdmin?.vndBalance ?? selectedSubAdmin?.vnd_balance ?? 0,
+                      selectedSubAdmin?.balanceType || selectedSubAdmin?.balance_type || 'VND'
+                    )}{' '}
+                    {selectedSubAdmin?.balanceType || selectedSubAdmin?.balance_type || 'VND'}
                   </p>
                 </div>
                 <div className="w-12 h-12 bg-green-600/20 rounded-xl flex items-center justify-center">
@@ -920,7 +954,9 @@ export default function AdminSubAdmins() {
               </div>
 
                <div className="space-y-2">
-                 <Label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Deposit Amount (BDT)</Label>
+                 <Label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">
+                   Deposit Amount ({selectedSubAdmin?.balanceType || selectedSubAdmin?.balance_type || 'VND'})
+                 </Label>
                  <Input 
                    type="number"
                    placeholder="Enter amount eg. 5000"
@@ -1374,7 +1410,7 @@ export default function AdminSubAdmins() {
                             placeholder="0"
                          />
                          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-[10px] font-black text-slate-600">
-                            {editingCommissions[service.id]?.type === 'percent' ? '%' : (selectedSubAdmin?.balanceType || 'VND')}
+                            {editingCommissions[service.id]?.type === 'percent' ? '%' : (selectedSubAdmin?.balanceType || selectedSubAdmin?.balance_type || 'VND')}
                          </span>
                       </div>
                    </div>

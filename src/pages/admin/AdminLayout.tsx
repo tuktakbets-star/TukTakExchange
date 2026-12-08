@@ -25,19 +25,21 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { supabaseService, select } from '../../lib/supabaseService';
+import { supabaseService, select, where } from '../../lib/supabaseService';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '@/lib/utils';
+import { useUsdRates } from '@/hooks/useUsdRates';
 
 export default function AdminLayout() {
   const { t } = useTranslation();
   const { profile, isAdmin, logout } = useAuth();
+  const { convert } = useUsdRates();
   const location = useLocation();
   const navigate = useNavigate();
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [pendingKYCCount, setPendingKYCCount] = useState(0);
   const [pendingExchangeCount, setPendingExchangeCount] = useState(0);
-  const [adminBalance, setAdminBalance] = useState<number>(0);
+  const [adminWallets, setAdminWallets] = useState<any[]>([]);
 
   React.useEffect(() => {
     const unsubKYC = supabaseService.subscribeToCollection('kyc_submissions', [select('id, status')], (data) => {
@@ -51,10 +53,8 @@ export default function AdminLayout() {
 
     let unsubWallets: any = null;
     if (profile?.uid) {
-      unsubWallets = supabaseService.subscribeToDocument('wallets', `${profile.uid}_VND`, (data) => {
-        if (data) {
-          setAdminBalance(Number(data.balance) || 0);
-        }
+      unsubWallets = supabaseService.subscribeToCollection('wallets', [where('uid', '==', profile.uid)], (data) => {
+        setAdminWallets(data || []);
       });
     }
 
@@ -64,6 +64,10 @@ export default function AdminLayout() {
       if (unsubWallets) unsubWallets();
     };
   }, [profile?.uid]);
+
+  const adminBalanceUsd = React.useMemo(() => {
+    return adminWallets.reduce((acc, w) => acc + convert(Number(w.balance) || 0, w.currency || 'USD', 'USD'), 0);
+  }, [adminWallets, convert]);
 
   const menuItems = [
     { id: 'dashboard', label: t('dashboard'), icon: LayoutDashboard, path: '/admin-dashboard' },
@@ -104,7 +108,7 @@ export default function AdminLayout() {
         <div className="flex items-center gap-3">
           <div className="flex flex-col items-end mr-2">
             <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest leading-none mb-1">Wallet Balance</span>
-            <span className="text-sm font-black text-red-500">₫{adminBalance.toLocaleString()}</span>
+            <span className="text-sm font-black text-red-500">{adminBalanceUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC</span>
           </div>
           <Button variant="ghost" size="icon" className="relative text-slate-400" onClick={() => navigate('/admin-dashboard/notifications')}>
             <Bell className="w-5 h-5" />
@@ -227,7 +231,7 @@ export default function AdminLayout() {
             <div className="flex items-center gap-4">
               <div className="text-right">
                 <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest leading-none mb-1">Wallet Balance</p>
-                <p className="text-lg font-black text-red-500 leading-none">₫{adminBalance.toLocaleString()}</p>
+                <p className="text-lg font-black text-red-500 leading-none">{adminBalanceUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC</p>
               </div>
               <div className="h-8 w-[1px] bg-white/10 mx-2" />
               <Button 

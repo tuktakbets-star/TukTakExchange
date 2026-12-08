@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { toast } from 'sonner';
+import { convertViaUsd, DEFAULT_USD_RATES, roundByCurrency } from './currencyConfig';
 
 export { supabase };
 
@@ -302,6 +303,110 @@ export const supabaseService = {
     } catch (error: any) {
       if (!isNetworkFetchError(error)) {
         console.warn(`Supabase Warning [GET] ${path}/${id}:`, error?.message || error);
+      }
+      return { data: null, error };
+    }
+  },
+
+  async getUserProfileSummary(uid: string) {
+    try {
+      if (missingTables.has('users')) {
+        return { data: null, error: null };
+      }
+
+      const cacheKey = '__users_summary_cols__';
+      const cachedCols: string[] | null = (this as any)[cacheKey] || null;
+      let cols = cachedCols
+        ? [...cachedCols]
+        : [
+            'uid',
+            'email',
+            'display_name',
+            'full_name',
+            'photo_url',
+            'phone_number',
+            'account_number',
+            'role',
+            'status',
+            'kyc_status',
+            'created_at',
+            'current_session_id',
+            'session_status',
+            'last_active_at',
+            'payment_methods',
+            'kyc_country_code:kyc_data->>countryCode',
+            'kyc_country_code_alt:kyc_data->>country_code',
+            'kyc_country:kyc_data->>country',
+            'kyc_currency:kyc_data->>currency',
+            'kyc_nationality_currency:kyc_data->>nationalityCurrency',
+            'kyc_nationality_currency_alt:kyc_data->>nationality_currency',
+          ];
+
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const { data, error } = await runWithNetworkRetry(() =>
+          (supabase as any)
+            .from('users')
+            .select(cols.join(','))
+            .eq('uid', uid)
+            .maybeSingle()
+        );
+
+        if (!error) {
+          (this as any)[cacheKey] = cols;
+          if (!data) return { data: null, error: null };
+
+          const countryCode = data.country_code || data.kyc_country_code || data.kyc_country_code_alt || undefined;
+          const country = data.country || data.kyc_country || undefined;
+          const currency = data.currency || data.kyc_currency || undefined;
+          const nationalityCurrency = data.kyc_nationality_currency || data.kyc_nationality_currency_alt || undefined;
+
+          const base = wrapData(snakeToCamel(data));
+          const merged = {
+            ...base,
+            ...(countryCode ? { countryCode, country_code: countryCode } : {}),
+            ...(country ? { country } : {}),
+            ...(currency ? { currency } : {}),
+            ...(nationalityCurrency ? { nationalityCurrency } : {}),
+            ...(countryCode || country || currency || nationalityCurrency
+              ? {
+                  kycData: {
+                    ...(countryCode ? { countryCode } : {}),
+                    ...(country ? { country } : {}),
+                    ...(currency ? { currency } : {}),
+                    ...(nationalityCurrency ? { nationalityCurrency } : {}),
+                  },
+                }
+              : {}),
+          };
+          return { data: merged, error: null };
+        }
+
+        if (isTableMissingError(error)) {
+          missingTables.add('users');
+          return { data: null, error: null };
+        }
+
+        const msg = String(error.message || '');
+        const colMatch =
+          msg.match(/column\s+(?:users\.)?"?([a-zA-Z0-9_]+)"?\s+does not exist/i) ||
+          msg.match(/Could not find the '([^']+)' column/i);
+        if (colMatch?.[1]) {
+          const badCol = colMatch[1];
+          if (badCol === 'kyc_data') {
+            cols = cols.filter((c) => !c.includes('kyc_data'));
+          } else {
+            cols = cols.filter((c) => c !== badCol && !c.startsWith(`${badCol}:`));
+          }
+          continue;
+        }
+
+        throw error;
+      }
+
+      return { data: null, error: new Error('Unable to resolve user summary columns') };
+    } catch (error: any) {
+      if (!isNetworkFetchError(error)) {
+        console.warn(`Supabase Warning [GET_SUMMARY] users/${uid}:`, error?.message || error);
       }
       return { data: null, error };
     }
@@ -852,7 +957,7 @@ export const supabaseService = {
     });
   },
 
-  async processSubAdminCommission(tx: any, latestBalance?: number) {
+  async processSubAdminCommission(tx: any, latestBalance?: number, usdRates: Record<string, number> = DEFAULT_USD_RATES) {
     if (!tx || (!tx.assignedSubAdminId && !tx.assigned_sub_admin_id)) return;
     
     const saId = tx.assignedSubAdminId || tx.assigned_sub_admin_id;
@@ -863,12 +968,13 @@ export const supabaseService = {
     
     const commissions = subAdmin.service_commissions || subAdmin.serviceCommissions || {};
     const serviceType = tx.type?.toLowerCase() || 'exchange';
+    const saCurrency = String(subAdmin.balanceType || subAdmin.balance_type || 'VND').toUpperCase();
     
     // Check both snake_case and camelCase for the service type config
     const camelServiceType = serviceType.replace(/(_\w)/g, (m: string) => m[1].toUpperCase());
     const config = commissions[serviceType] || commissions[camelServiceType];
     
-    console.log(`[Commission] Service: ${serviceType}, Config Found:`, config);
+    console.log(`[Commission] Service: ${serviceType}, SA Currency: ${saCurrency}, Config Found:`, config);
     
     // Support both 'value' and 'rate' keys for flexibility
     const configValue = Number(config?.value ?? config?.rate ?? 0);
@@ -879,27 +985,33 @@ export const supabaseService = {
     
     let commissionAmount = 0;
     let calculationAmount = Number(tx.amount || tx.source_amount || tx.sourceAmount || 0);
+    let baseCurrency = String(tx.currency || 'USD').toUpperCase();
     
-    // If it's an exchange, we might want to calculate commission based on the VND amount specifically if defined
-    // Or if the sub-admin works in BDT, maybe they want commission on BDT?
-    // Let's check if there's a specific amount field that's more appropriate
     if (serviceType === 'exchange' || serviceType === 'exchange_money') {
-       calculationAmount = Number(tx.amount || 0); // Always VND base for exchange calculation
-    } else if (serviceType === 'cash_in' || serviceType === 'cashin') {
-       calculationAmount = Number(tx.sourceAmount || tx.source_amount || tx.bdtAmount || tx.amount || 0);
-    } else if (serviceType === 'recharge') {
-       calculationAmount = Number(tx.sourceAmount || tx.source_amount || tx.bdtAmount || tx.amount || 0);
-    } else if (serviceType === 'add_money') {
        calculationAmount = Number(tx.amount || 0);
+       baseCurrency = String(tx.currency || 'USD').toUpperCase();
+    } else if (serviceType === 'cash_in' || serviceType === 'cashin' || serviceType === 'recharge') {
+       const hasSource = Number(tx.sourceAmount || tx.source_amount || 0) > 0 && (tx.sourceCurrency || tx.source_currency);
+       if (hasSource) {
+         calculationAmount = Number(tx.sourceAmount || tx.source_amount || 0);
+         baseCurrency = String(tx.sourceCurrency || tx.source_currency).toUpperCase();
+       } else {
+         calculationAmount = Number(tx.amount || 0);
+         baseCurrency = String(tx.currency || 'USD').toUpperCase();
+       }
+    } else if (serviceType === 'add_money' || serviceType === 'withdraw') {
+       calculationAmount = Number(tx.amount || 0);
+       baseCurrency = String(tx.currency || 'USD').toUpperCase();
     }
 
     if (config.type === 'percent' || config.type === 'percentage') {
-      commissionAmount = (calculationAmount * configValue) / 100;
+      const rawComm = (calculationAmount * configValue) / 100;
+      commissionAmount = roundByCurrency(convertViaUsd(rawComm, baseCurrency, saCurrency, usdRates), saCurrency);
     } else {
-      commissionAmount = configValue;
+      commissionAmount = roundByCurrency(configValue, saCurrency);
     }
     
-    console.log(`[Commission] Calculation Base: ${calculationAmount}, Value: ${configValue}, Result: ${commissionAmount}`);
+    console.log(`[Commission] Base: ${calculationAmount} ${baseCurrency}, Value: ${configValue}, Result: ${commissionAmount} ${saCurrency}`);
     
     if (commissionAmount <= 0) {
       console.warn(`[Commission] Calculated amount is 0 or less.`);
@@ -907,12 +1019,13 @@ export const supabaseService = {
     }
     
     // Update sub admin balance
-    const currentBalance = latestBalance !== undefined ? latestBalance : (subAdmin.walletBalance || subAdmin.wallet_balance || 0);
-    const newBalance = currentBalance + commissionAmount;
+    const currentBalance = latestBalance !== undefined ? latestBalance : Number(subAdmin.walletBalance || subAdmin.wallet_balance || 0);
+    const newBalance = roundByCurrency(currentBalance + commissionAmount, saCurrency);
     
     await this.updateDocument('sub_admins', saId, {
       walletBalance: newBalance,
       wallet_balance: newBalance,
+      ...(saCurrency === 'VND' ? { vndBalance: newBalance, vnd_balance: newBalance } : {}),
       updatedAt: new Date().toISOString()
     });
     
@@ -922,20 +1035,23 @@ export const supabaseService = {
       sub_admin_id: saId,
       type: 'commission',
       amount: commissionAmount,
+      currency: saCurrency,
       reason: `Commission for ${serviceType} #${tx.id}`,
       orderId: tx.id,
       balanceAfter: newBalance,
+      balance_after: newBalance,
       createdAt: new Date().toISOString()
     });
 
     // ALSO update the transaction record itself with the commission amount for history tracking
     await this.updateDocument('transactions', tx.id, {
       commission_amount: commissionAmount,
+      commission_currency: saCurrency,
       commission_processed: true,
       updated_at: new Date().toISOString()
     });
 
-    console.log(`[Commission] Order #${tx.id} updated with commission_amount: ${commissionAmount}`);
+    console.log(`[Commission] Order #${tx.id} updated with commission_amount: ${commissionAmount} ${saCurrency}`);
     return commissionAmount;
   },
 
@@ -973,7 +1089,7 @@ export const supabaseService = {
       // First, find the order to check current status, assignee, and type
       const { data: tx, error: fetchError } = await (supabase as any)
         .from('transactions')
-        .select('status, assigned_sub_admin_id, type')
+        .select('status, assigned_sub_admin_id, type, method')
         .eq('id', orderId)
         .maybeSingle();
 

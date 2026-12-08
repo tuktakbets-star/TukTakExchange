@@ -1,0 +1,434 @@
+export interface SupportedCountry {
+  code: string; // ISO-2
+  name: string;
+  currency: string;
+  symbol: string;
+  decimals: number;
+  dialCode: string;
+  phonePlaceholder: string;
+  flag: string;
+  defaultUsdRate: number; // Units of local currency per 1 USD (1 Tuktak Coin)
+}
+
+export interface CurrencyMeta {
+  code: string;
+  name: string;
+  symbol: string;
+  decimals: number;
+  defaultUsdRate: number;
+  flag?: string;
+}
+
+export const SENDER_COUNTRIES: SupportedCountry[] = [
+  {
+    code: 'SA',
+    name: 'Saudi Arabia',
+    currency: 'SAR',
+    symbol: 'ر.س',
+    decimals: 2,
+    dialCode: '+966',
+    phonePlaceholder: '+966 5X XXX XXXX',
+    flag: '🇸🇦',
+    defaultUsdRate: 3.75,
+  },
+  {
+    code: 'AE',
+    name: 'Dubai (UAE)',
+    currency: 'AED',
+    symbol: 'د.إ',
+    decimals: 2,
+    dialCode: '+971',
+    phonePlaceholder: '+971 5X XXX XXXX',
+    flag: '🇦🇪',
+    defaultUsdRate: 3.6725,
+  },
+  {
+    code: 'VN',
+    name: 'Vietnam',
+    currency: 'VND',
+    symbol: '₫',
+    decimals: 0,
+    dialCode: '+84',
+    phonePlaceholder: '+84 9X XXX XXXX',
+    flag: '🇻🇳',
+    defaultUsdRate: 25400,
+  },
+  {
+    code: 'KW',
+    name: 'Kuwait',
+    currency: 'KWD',
+    symbol: 'د.ك',
+    decimals: 3,
+    dialCode: '+965',
+    phonePlaceholder: '+965 XXXX XXXX',
+    flag: '🇰🇼',
+    defaultUsdRate: 0.307,
+  },
+  {
+    code: 'JO',
+    name: 'Jordan',
+    currency: 'JOD',
+    symbol: 'د.أ',
+    decimals: 3,
+    dialCode: '+962',
+    phonePlaceholder: '+962 7X XXX XXXX',
+    flag: '🇯🇴',
+    defaultUsdRate: 0.709,
+  },
+  {
+    code: 'BN',
+    name: 'Brunei',
+    currency: 'BND',
+    symbol: 'B$',
+    decimals: 2,
+    dialCode: '+673',
+    phonePlaceholder: '+673 XXX XXXX',
+    flag: '🇧🇳',
+    defaultUsdRate: 1.34,
+  },
+  {
+    code: 'AZ',
+    name: 'Azerbaijan',
+    currency: 'AZN',
+    symbol: '₼',
+    decimals: 2,
+    dialCode: '+994',
+    phonePlaceholder: '+994 XX XXX XX XX',
+    flag: '🇦🇿',
+    defaultUsdRate: 1.7,
+  },
+  {
+    code: 'MD',
+    name: 'Moldova',
+    currency: 'MDL',
+    symbol: 'L',
+    decimals: 2,
+    dialCode: '+373',
+    phonePlaceholder: '+373 XX XXX XXX',
+    flag: '🇲🇩',
+    defaultUsdRate: 17.85,
+  },
+  {
+    code: 'BA',
+    name: 'Bosnia & Herzegovina',
+    currency: 'BAM',
+    symbol: 'KM',
+    decimals: 2,
+    dialCode: '+387',
+    phonePlaceholder: '+387 6X XXX XXX',
+    flag: '🇧🇦',
+    defaultUsdRate: 1.8,
+  },
+  {
+    code: 'OM',
+    name: 'Oman',
+    currency: 'OMR',
+    symbol: 'ر.ع.',
+    decimals: 3,
+    dialCode: '+968',
+    phonePlaceholder: '+968 9XXX XXXX',
+    flag: '🇴🇲',
+    defaultUsdRate: 0.385,
+  },
+];
+
+export const PAYOUT_CURRENCIES: CurrencyMeta[] = [
+  { code: 'BDT', name: 'Bangladeshi Taka', symbol: '৳', decimals: 2, defaultUsdRate: 120, flag: '🇧🇩' },
+  { code: 'INR', name: 'Indian Rupee', symbol: '₹', decimals: 2, defaultUsdRate: 84, flag: '🇮🇳' },
+  { code: 'PKR', name: 'Pakistani Rupee', symbol: '₨', decimals: 2, defaultUsdRate: 278, flag: '🇵🇰' },
+  { code: 'NPR', name: 'Nepalese Rupee', symbol: 'रु', decimals: 2, defaultUsdRate: 134, flag: '🇳🇵' },
+];
+
+export const ALL_CURRENCIES: Record<string, CurrencyMeta> = {
+  USD: { code: 'USD', name: 'Tuktak Coin (TC)', symbol: 'TC', decimals: 2, defaultUsdRate: 1, flag: '🪙' },
+  ...Object.fromEntries(
+    SENDER_COUNTRIES.map((c) => [
+      c.currency,
+      {
+        code: c.currency,
+        name: `${c.name} (${c.currency})`,
+        symbol: c.symbol,
+        decimals: c.decimals,
+        defaultUsdRate: c.defaultUsdRate,
+        flag: c.flag,
+      },
+    ])
+  ),
+  ...Object.fromEntries(PAYOUT_CURRENCIES.map((p) => [p.code, p])),
+};
+
+export const DEFAULT_USD_RATES: Record<string, number> = Object.fromEntries(
+  Object.values(ALL_CURRENCIES).map((c) => [c.code, c.defaultUsdRate])
+);
+
+export const SENDER_COUNTRY_CODES = SENDER_COUNTRIES.map((c) => c.code);
+export const SENDER_CURRENCY_CODES = SENDER_COUNTRIES.map((c) => c.currency);
+
+export function getCountryByCodeOrName(input?: string | null): SupportedCountry | undefined {
+  if (!input) return undefined;
+  const norm = String(input).trim().toUpperCase();
+  return SENDER_COUNTRIES.find(
+    (c) =>
+      c.code.toUpperCase() === norm ||
+      c.name.toUpperCase() === norm ||
+      c.currency.toUpperCase() === norm ||
+      (norm === 'DUBAI' && c.code === 'AE') ||
+      (norm === 'UAE' && c.code === 'AE') ||
+      (norm === 'SAUDI' && c.code === 'SA') ||
+      (norm === 'BOSNIA' && c.code === 'BA') ||
+      (norm === 'BRUNAI' && c.code === 'BN')
+  );
+}
+
+export function getCountryByCurrency(currency?: string | null): SupportedCountry {
+  const code = String(currency || 'VND').trim().toUpperCase();
+  return (
+    SENDER_COUNTRIES.find((c) => c.currency === code) ||
+    SENDER_COUNTRIES.find((c) => c.code === 'VN')!
+  );
+}
+
+export function getCurrencyMeta(currency?: string | null): CurrencyMeta {
+  const code = String(currency || 'VND').trim().toUpperCase();
+  return (
+    ALL_CURRENCIES[code] || {
+      code,
+      name: code,
+      symbol: code,
+      decimals: 2,
+      defaultUsdRate: 1,
+    }
+  );
+}
+
+export function getCurrencySymbol(currency?: string | null): string {
+  const meta = getCurrencyMeta(currency);
+  return meta.symbol;
+}
+
+export function getCurrencyDecimals(currency?: string | null): number {
+  return getCurrencyMeta(currency).decimals;
+}
+
+export function roundByCurrency(amount: number, currency?: string | null): number {
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return 0;
+  const decimals = getCurrencyDecimals(currency);
+  const factor = Math.pow(10, decimals);
+  return Math.round(num * factor) / factor;
+}
+
+export function formatCurrencyAmount(
+  amount: number | string | null | undefined,
+  currency?: string | null,
+  options?: { withSymbol?: boolean; withCode?: boolean; maxDecimals?: number }
+): string {
+  const num = Number(amount || 0);
+  const code = String(currency || 'VND').trim().toUpperCase();
+  const meta = getCurrencyMeta(code);
+  const decimals = options?.maxDecimals !== undefined ? options.maxDecimals : meta.decimals;
+
+  const formatted = Number.isFinite(num)
+    ? num.toLocaleString(undefined, {
+        minimumFractionDigits: decimals === 0 ? 0 : Math.min(2, decimals),
+        maximumFractionDigits: decimals,
+      })
+    : '0';
+
+  if (code === 'USD' || code === 'TC') {
+    if (options?.withSymbol === false) {
+      return options?.withCode ? `${formatted} TC` : formatted;
+    }
+    return `${formatted} TC`;
+  }
+
+  if (options?.withSymbol === false) {
+    return options?.withCode ? `${formatted} ${code}` : formatted;
+  }
+
+  const symbol = meta.symbol;
+  // Prefix latin/symbol characters cleanly, append space for Arabic scripts
+  const needsSpace = /[\u0600-\u06FF]/.test(symbol) || symbol.length > 2;
+  const withSym = needsSpace ? `${formatted} ${symbol}` : `${symbol}${formatted}`;
+  return options?.withCode ? `${withSym} (${code})` : withSym;
+}
+
+/**
+ * Checks whether a user profile has explicitly registered/selected a residence country.
+ */
+export function hasExplicitCountry(profile: any): boolean {
+  if (!profile) return false;
+  return Boolean(
+    profile.countryCode ||
+      profile.country_code ||
+      profile.country ||
+      profile.currency ||
+      profile.kycData?.countryCode ||
+      profile.kycData?.country_code ||
+      profile.kycData?.country ||
+      profile.kycData?.currency ||
+      profile.kyc_data?.countryCode ||
+      profile.kyc_data?.country_code ||
+      profile.kyc_data?.country ||
+      profile.kyc_data?.currency
+  );
+}
+
+/**
+ * Resolves the user's locked residence country & currency safely across legacy and multi-country users.
+ */
+export function resolveUserCountry(profile: any, wallets?: any[]): SupportedCountry {
+  const explicitCandidate =
+    profile?.countryCode ||
+    profile?.country_code ||
+    profile?.country ||
+    profile?.currency ||
+    profile?.kycData?.countryCode ||
+    profile?.kycData?.country_code ||
+    profile?.kycData?.country ||
+    profile?.kycData?.currency ||
+    profile?.kyc_data?.countryCode ||
+    profile?.kyc_data?.country_code ||
+    profile?.kyc_data?.country ||
+    profile?.kyc_data?.currency;
+
+  const matched = getCountryByCodeOrName(explicitCandidate);
+  if (matched) return matched;
+
+  if (Array.isArray(wallets) && wallets.length > 0) {
+    const senderWallet = wallets.find((w) => SENDER_CURRENCY_CODES.includes(String(w.currency || '').toUpperCase()));
+    if (senderWallet) {
+      return getCountryByCurrency(senderWallet.currency);
+    }
+  }
+
+  // Legacy default for pre-existing Vietnam users
+  return SENDER_COUNTRIES.find((c) => c.code === 'VN')!;
+}
+
+/**
+ * Merges live USD base rates (`1 USD / 1 Tuktak Coin = X <Currency>`) from:
+ * 1) `admin_settings.global_settings.usdRates`
+ * 2) `rates` table documents (`base_currency === 'USD'` or `usdRates` doc)
+ * 3) Backward-compatible legacy VND-base rates (`base === 'VND'`)
+ */
+export function extractUsdRates(
+  rateDocs: any[] = [],
+  globalSettings: any = null
+): Record<string, number> {
+  const resolved: Record<string, number> = { ...DEFAULT_USD_RATES, USD: 1, USDT: 1 };
+
+  // 1. Apply global_settings.usdRates if present
+  const gsUsd = globalSettings?.usdRates || globalSettings?.usd_rates;
+  if (gsUsd && typeof gsUsd === 'object') {
+    Object.entries(gsUsd).forEach(([curr, val]) => {
+      const n = Number(val);
+      if (Number.isFinite(n) && n > 0) {
+        resolved[curr.toUpperCase()] = n;
+      }
+    });
+  }
+
+  // 2. Apply explicit USD-base docs from `rates` collection
+  for (const doc of rateDocs) {
+    const base = String(doc.baseCurrency || doc.base_currency || doc.base || '').toUpperCase();
+    const target = String(doc.targetCurrency || doc.target_currency || doc.target || '').toUpperCase();
+    const rateVal = Number(doc.rate || 0);
+
+    if (doc.usdRates && typeof doc.usdRates === 'object') {
+      Object.entries(doc.usdRates).forEach(([curr, val]) => {
+        const n = Number(val);
+        if (Number.isFinite(n) && n > 0) {
+          resolved[curr.toUpperCase()] = n;
+        }
+      });
+    }
+
+    if (base === 'USD' && target && rateVal > 0) {
+      resolved[target] = rateVal;
+    }
+  }
+
+  // 3. Fallback: if VND rate or payout rates came from legacy `rates` (`base: 'VND'`) and weren't overridden by usdRates
+  const gsRates = globalSettings?.rates;
+  if (gsRates && typeof gsRates === 'object') {
+    const legacyUsdToVnd = Number(gsRates.USD || 0);
+    if (legacyUsdToVnd > 0 && !gsUsd?.VND) {
+      resolved.VND = legacyUsdToVnd;
+    }
+    const vndPerUsd = resolved.VND || DEFAULT_USD_RATES.VND;
+    ['BDT', 'INR', 'PKR', 'NPR'].forEach((target) => {
+      if (!gsUsd?.[target] && Number(gsRates[target]) > 0) {
+        resolved[target] = vndPerUsd / Number(gsRates[target]);
+      }
+    });
+  }
+
+  for (const doc of rateDocs) {
+    const base = String(doc.baseCurrency || doc.base_currency || doc.base || '').toUpperCase();
+    const target = String(doc.targetCurrency || doc.target_currency || doc.target || '').toUpperCase();
+    const rateVal = Number(doc.rate || 0);
+    if (base === 'VND' && target && rateVal > 0) {
+      if (target === 'USD' && !gsUsd?.VND) {
+        resolved.VND = rateVal;
+      } else if (!gsUsd?.[target] && !rateDocs.some((d) => String(d.baseCurrency || d.base_currency || '').toUpperCase() === 'USD' && String(d.targetCurrency || d.target_currency || '').toUpperCase() === target)) {
+        resolved[target] = (resolved.VND || DEFAULT_USD_RATES.VND) / rateVal;
+      }
+    }
+  }
+
+  resolved.USD = 1;
+  resolved.USDT = 1;
+  return resolved;
+}
+
+/**
+ * Converts any currency amount through the `1 USD = 1 Tuktak Coin` universal base.
+ */
+export function convertViaUsd(
+  amount: number,
+  fromCurrency: string,
+  toCurrency: string,
+  usdRates: Record<string, number> = DEFAULT_USD_RATES
+): number {
+  const num = Number(amount) || 0;
+  if (num === 0) return 0;
+  const from = String(fromCurrency || 'USD').toUpperCase();
+  const to = String(toCurrency || 'USD').toUpperCase();
+  if (from === to) return num;
+
+  const fromRate = Number(usdRates[from] || DEFAULT_USD_RATES[from] || 1);
+  const toRate = Number(usdRates[to] || DEFAULT_USD_RATES[to] || 1);
+  if (fromRate <= 0) return 0;
+
+  const usdAmount = num / fromRate;
+  return usdAmount * toRate;
+}
+
+/**
+ * Returns `1 <fromCurrency> = X <toCurrency>` via `1 USD = 1 Tuktak Coin`.
+ */
+export function getCrossRate(
+  fromCurrency: string,
+  toCurrency: string,
+  usdRates: Record<string, number> = DEFAULT_USD_RATES
+): number {
+  const from = String(fromCurrency || 'USD').toUpperCase();
+  const to = String(toCurrency || 'USD').toUpperCase();
+  if (from === to) return 1;
+  const fromRate = Number(usdRates[from] || DEFAULT_USD_RATES[from] || 1);
+  const toRate = Number(usdRates[to] || DEFAULT_USD_RATES[to] || 1);
+  if (fromRate <= 0) return 0;
+  return toRate / fromRate;
+}
+
+/**
+ * Converts a USD (`Tuktak Coin`) minimum/limit into a user's local currency cleanly.
+ */
+export function usdLimitToLocal(
+  usdLimit: number,
+  localCurrency: string,
+  usdRates: Record<string, number> = DEFAULT_USD_RATES
+): number {
+  return roundByCurrency(convertViaUsd(usdLimit, 'USD', localCurrency, usdRates), localCurrency);
+}

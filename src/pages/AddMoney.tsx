@@ -1,5 +1,11 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../hooks/useAuth';
+import { useUsdRates } from '../hooks/useUsdRates';
+import {
+  convertViaUsd,
+  formatCurrencyAmount,
+  roundByCurrency,
+} from '../lib/currencyConfig';
 import { supabaseService, where } from '../lib/supabaseService';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
@@ -17,7 +23,8 @@ import {
   Info,
   Clock,
   MessageSquare,
-  AlertTriangle
+  AlertTriangle,
+  Copy
 } from 'lucide-react';
 import { 
   Card, 
@@ -36,10 +43,12 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 
 export default function AddMoney() {
   const { t, i18n } = useTranslation();
-  const { profile } = useAuth();
+  const { profile, userCountry, userCurrency } = useAuth();
+  const { usdRates, localToUsd, usdToLocal } = useUsdRates();
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
-  const [adminSettings, setAdminSettings] = useState<any>(null);
+  const [addMoneySettings, setAddMoneySettings] = useState<any>(null);
+  const [globalSettings, setGlobalSettings] = useState<any>(null);
   
   // Localized warnings and button texts
   const getWarningMessage = () => {
@@ -94,8 +103,7 @@ export default function AddMoney() {
   const [s2Password, setS2Password] = useState('');
   const [s2Submitting, setS2Submitting] = useState(false);
   
-  // Form states
-  const [selectedCountry, setSelectedCountry] = useState('Vietnam');
+  // Form states (Local Bank / Mobile Wallet -> User Locked Country Wallet)
   const [amountSource, setAmountSource] = useState('');
   const [proofFile, setProofFile] = useState<File | null>(null);
   const [transactionId, setTransactionId] = useState('');
@@ -103,17 +111,11 @@ export default function AddMoney() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
-    const unsubSettings = supabaseService.subscribeToCollection('adminSettings', [], (data) => {
-      // Look for specific add_money_settings first, then fallback to global_settings (Vietnam section)
-      const amSettings = data.find(s => s.key === 'add_money_settings');
-      const globalSettings = data.find(s => s.key === 'global_settings');
-      
-      if (amSettings?.value) {
-        setAdminSettings(amSettings.value);
-      } else if (globalSettings?.value) {
-        // Map global_settings fields to what AddMoney expects if needed
-        setAdminSettings(globalSettings.value);
-      }
+    const unsubSettings = supabaseService.subscribeToCollection('admin_settings', [], (data) => {
+      const amSettings = data.find((s: any) => s.key === 'add_money_settings');
+      const gsSettings = data.find((s: any) => s.key === 'global_settings');
+      setAddMoneySettings(amSettings?.value || null);
+      setGlobalSettings(gsSettings?.value || null);
     });
 
     return () => {
@@ -121,14 +123,48 @@ export default function AddMoney() {
     };
   }, []);
 
+  const parsedLocalAmount = roundByCurrency(Number(amountSource) || 0, userCurrency);
+  const parsedTcAmount = Number(localToUsd(parsedLocalAmount, userCurrency).toFixed(2));
+  const combinedAdminSettings = { ...(globalSettings || {}), ...(addMoneySettings || {}) };
+
+  const getLocalDepositBanks = () => {
+    const countryBankMap: Record<string, string> = {
+      SAR: 'saudiBanks',
+      AED: 'uaeBanks',
+      VND: 'vietnamBanks',
+      KWD: 'kuwaitBanks',
+      JOD: 'jordanBanks',
+      BND: 'bruneiBanks',
+      AZN: 'azerbaijanBanks',
+      MDL: 'moldovaBanks',
+      BAM: 'bosniaBanks',
+      OMR: 'omanBanks',
+    };
+    const gsKey = countryBankMap[userCurrency];
+    const fromAddMoneyCountry = (addMoneySettings?.countries?.[userCurrency]?.banks || []).filter((b: any) => b.active);
+    if (fromAddMoneyCountry.length > 0) return fromAddMoneyCountry;
+
+    const fromGlobalCountry = gsKey ? (globalSettings?.[gsKey] || []).filter((b: any) => b.active) : [];
+    if (fromGlobalCountry.length > 0) return fromGlobalCountry;
+
+    if (userCurrency === 'VND') {
+      const legacyAddMoney = (addMoneySettings?.banks || []).filter((b: any) => b.active);
+      if (legacyAddMoney.length > 0) return legacyAddMoney;
+    }
+
+    return [];
+  };
+
+  const activeDepositBanks = getLocalDepositBanks();
+
   const handleNext = () => {
     if (step === 1) {
-      if (!amountSource || Number(amountSource) <= 0) {
+      if (!parsedLocalAmount || parsedLocalAmount <= 0) {
         toast.error(t('amount_invalid'));
         return;
       }
-      const parsedAmount = Number(amountSource);
-      if (parsedAmount >= 1000000) {
+      // System 2 threshold normalized to TC (40 TC ~= 1,000,000 VND)
+      if (parsedTcAmount >= 40 && addMoneySettings?.systemType === 'system2') {
         setIsWarningOpen(true);
       } else {
         setStep(2);
@@ -148,7 +184,6 @@ export default function AddMoney() {
 
     setS2Submitting(true);
     try {
-      // 1. Verify password
       const { error: authError } = await supabaseService.signIn(profile.email, s2Password);
       if (authError) {
         toast.error(t('password_incorrect'));
@@ -156,18 +191,21 @@ export default function AddMoney() {
         return;
       }
 
-      // 2. Insert transaction with status waiting_payment_info
       const tx: any = {
         uid: profile.uid,
         user_name: profile.full_name || profile.displayName || "Customer",
         full_name: profile.full_name || profile.displayName || "Customer",
         type: 'add_money',
         status: 'waiting_payment_info',
-        amount: Number(amountSource),
-        currency: 'VND',
+        amount: parsedLocalAmount,
+        currency: userCurrency,
+        usdAmount: parsedTcAmount,
+        exchangeRate: usdRates[userCurrency] || 1,
+        country: userCountry.name,
+        countryCode: userCountry.code,
         method: 'ADD_MONEY_S2',
         createdAt: new Date().toISOString(),
-        description: `Add Money S2 ${amountSource} VND (Pending Bank Set)`
+        description: `Add Money S2 ${formatCurrencyAmount(parsedLocalAmount, userCurrency)} (${userCountry.name} Local Bank / Mobile Wallet)`
       };
 
       const docId = await supabaseService.addDocument('transactions', tx);
@@ -193,8 +231,8 @@ export default function AddMoney() {
     }
 
     if (!proofFile) {
-        toast.error(t('receipt_required'));
-        return;
+      toast.error(t('receipt_required'));
+      return;
     }
 
     if (!profile?.uid || !profile?.email) {
@@ -204,7 +242,6 @@ export default function AddMoney() {
 
     setIsSubmitting(true);
     try {
-      // 1. Verify Password first
       const { error: authError } = await supabaseService.signIn(profile.email, password);
       if (authError) {
         toast.error(t('password_incorrect'));
@@ -215,17 +252,21 @@ export default function AddMoney() {
       const realProofUrl = await supabaseService.uploadFile(proofFile);
       const tx: any = {
         uid: profile.uid,
-        user_name: profile.full_name || profile.displayName || "Customer", // Added for trigger compatibility
+        user_name: profile.full_name || profile.displayName || "Customer",
         full_name: profile.full_name || profile.displayName || "Customer",
         type: 'add_money',
         status: 'pending',
-        amount: Number(amountSource),
-        currency: 'VND',
+        amount: parsedLocalAmount,
+        currency: userCurrency,
+        usdAmount: parsedTcAmount,
+        exchangeRate: usdRates[userCurrency] || 1,
+        country: userCountry.name,
+        countryCode: userCountry.code,
         method: 'ADD_MONEY',
         proofUrl: realProofUrl,
         transactionCode: transactionId || null,
         createdAt: new Date().toISOString(),
-        description: `Add Money ${amountSource} VND from Vietnam`
+        description: `Add Money ${formatCurrencyAmount(parsedLocalAmount, userCurrency)} via ${userCountry.name} Bank / Mobile Wallet`
       };
 
       const docId = await supabaseService.addDocument('transactions', tx);
@@ -279,34 +320,51 @@ export default function AddMoney() {
                 exit={{ opacity: 0, x: -20 }}
                 className="space-y-6"
               >
-                <div className="flex items-center gap-2 text-blue-500 font-bold mb-4">
-                  <Calculator className="w-5 h-5" />
-                  <h3>{t('entry_amount')}</h3>
+                <div className="flex items-center justify-between gap-2 mb-4">
+                  <div className="flex items-center gap-2 text-blue-500 font-bold">
+                    <Calculator className="w-5 h-5" />
+                    <h3>{t('local_deposit_title') || `Deposit via ${userCountry.name} Bank / Mobile Wallet`}</h3>
+                  </div>
+                  <div className="px-3 py-1 rounded-full bg-white/5 border border-white/10 text-xs font-bold flex items-center gap-1.5">
+                    <span>{userCountry.flag}</span>
+                    <span>{userCurrency}</span>
+                  </div>
                 </div>
 
-                <div className="grid gap-6">
-                  <div className="space-y-2">
-                    <Label className="text-slate-400 text-xs uppercase tracking-widest">{t('amount')} (VND)</Label>
-                    <div className="relative">
-                      <Input 
-                        type="number"
-                        placeholder="0.00"
-                        value={amountSource}
-                        onChange={(e) => setAmountSource(e.target.value)}
-                        className="h-14 bg-white/5 border-white/10 text-2xl font-display font-bold rounded-2xl pl-12"
-                      />
-                      <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 font-bold">₫</span>
-                    </div>
+                <div className="space-y-2">
+                  <Label className="text-slate-400 text-xs uppercase tracking-widest">
+                    {t('deposit_amount_label') || `Deposit Amount (${userCurrency})`}
+                  </Label>
+                  <div className="relative">
+                    <Input 
+                      type="number"
+                      step="any"
+                      placeholder="0.00"
+                      value={amountSource}
+                      onChange={(e) => setAmountSource(e.target.value)}
+                      className="h-14 bg-white/5 border-white/10 text-2xl font-mono font-bold rounded-2xl pr-20 tabular-nums"
+                    />
+                    <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold text-blue-400">{userCurrency}</span>
                   </div>
+                  {parsedLocalAmount > 0 && (
+                    <p className="text-xs font-mono text-emerald-400">
+                      ≈ {parsedTcAmount.toFixed(2)} TC (Tuktak Coin)
+                    </p>
+                  )}
                 </div>
 
                 <div className="p-4 bg-blue-500/5 border border-blue-500/20 rounded-2xl flex gap-3 items-start">
                   <div className="w-5 h-5 text-blue-400 mt-0.5 shrink-0">
                     <Info className="w-full h-full" />
                   </div>
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    {t('add_money_instructions')}
-                  </p>
+                  <div className="text-xs text-slate-400 leading-relaxed space-y-1">
+                    <p className="font-bold text-blue-300 font-mono">
+                      1 TC = {(usdRates[userCurrency] || 0).toLocaleString()} {userCurrency}
+                    </p>
+                    <p>
+                      {t('add_money_bank_instructions') || `Transfer ${userCurrency} from your ${userCountry.name} bank account or mobile wallet and upload your payment screenshot.`}
+                    </p>
+                  </div>
                 </div>
 
                 <Button onClick={handleNext} className="w-full h-14 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl font-bold shadow-lg shadow-blue-600/20 transition-all">
@@ -326,125 +384,114 @@ export default function AddMoney() {
                 {/* Amount Summary */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
                   <div className="p-5 rounded-3xl bg-blue-500/10 border border-blue-500/20 flex flex-col justify-center">
-                    <p className="text-[10px] text-blue-400 font-black uppercase tracking-widest mb-1">{t('amount_to_pay')}</p>
-                    <h3 className="text-3xl font-black text-white flex items-baseline gap-1">
-                      <span className="text-sm font-bold text-blue-400">₫</span>
-                      {Number(amountSource).toLocaleString()}
+                    <p className="text-[10px] text-blue-400 font-black uppercase tracking-widest mb-1">
+                      {t('credit_wallet') || `${userCountry.name} Wallet Deposit`}
+                    </p>
+                    <h3 className="text-3xl font-mono font-black text-white tabular-nums">
+                      {formatCurrencyAmount(parsedLocalAmount, userCurrency)} {userCurrency}
                     </h3>
                   </div>
-                  <div className="p-5 rounded-3xl bg-white/5 border border-white/10 flex flex-col justify-center">
-                    <p className="text-[10px] text-slate-500 font-black uppercase tracking-widest mb-1">{t('pay_currency')}</p>
-                    <h3 className="text-xl font-black text-white">{t('vietnamese_dong')}</h3>
+                  <div className="p-5 rounded-3xl bg-emerald-500/10 border border-emerald-500/20 flex flex-col justify-center">
+                    <p className="text-[10px] text-emerald-400 font-black uppercase tracking-widest mb-1">
+                      Tuktak Coin Equivalent
+                    </p>
+                    <h3 className="text-2xl font-mono font-black text-white flex items-baseline gap-1.5 tabular-nums">
+                      {parsedTcAmount.toFixed(2)} <span className="text-sm text-emerald-400">TC</span>
+                    </h3>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2 text-blue-500 font-bold mb-4">
                   <Building2 className="w-5 h-5" />
-                  <h3>{t('admin_bank_details_vn')}</h3>
+                  <h3>{userCountry.flag} {userCountry.name} Bank / Mobile Wallet Details</h3>
                 </div>
 
                 <div className="space-y-4">
-                  {adminSettings ? (
+                  {activeDepositBanks.length > 0 ? (
                     <div className="space-y-4">
-                      {/* Check if we have vietnamBanks array from AdminSettings.tsx OR banks from AdminDeposits.tsx */}
-                      {(() => {
-                        const banksToRender = (adminSettings.banks || adminSettings.vietnamBanks || []).filter((b: any) => b.active);
-                        
-                        if (banksToRender.length > 0) {
-                          return banksToRender.map((bank: any, idx: number) => (
-                            <div key={idx} className="p-5 rounded-2xl bg-white/5 border border-white/10 space-y-3">
-                              <div className="flex justify-between items-start">
-                                <div>
-                                  <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">{t('receiving_bank')}</p>
-                                  <h4 className="text-lg font-bold text-white">{bank.bankName}</h4>
-                                </div>
-                                <div className="w-10 h-10 bg-brand-blue/10 rounded-xl flex items-center justify-center">
-                                  <CreditCard className="w-5 h-5 text-brand-blue" />
-                                </div>
-                              </div>
-                              <div className="grid grid-cols-2 gap-4">
-                                <div>
-                                  <p className="text-[10px] text-slate-500 uppercase tracking-widest">{t('account_number')}</p>
-                                  <p className="font-mono text-white text-base">{bank.accountNumber}</p>
-                                </div>
-                                <div>
-                                  <p className="text-[10px] text-slate-500 uppercase tracking-widest">{t('account_holder')}</p>
-                                  <p className="text-white text-base font-bold">{bank.accountHolder}</p>
-                                </div>
-                              </div>
-                              {bank.qrUrl && (
-                                <div className="pt-2">
-                                  <div className="aspect-square max-w-[200px] mx-auto bg-slate-950 rounded-2xl border border-white/10 flex items-center justify-center overflow-hidden mb-2">
-                                    <img src={bank.qrUrl} alt="QR" className="w-full h-full object-contain p-4" referrerPolicy="no-referrer" />
-                                  </div>
-                                  <p className="text-[10px] text-center text-slate-500 uppercase font-black">{t('scan_to_pay')}</p>
-                                </div>
-                              )}
+                      {activeDepositBanks.map((bank: any, idx: number) => (
+                        <div key={idx} className="p-5 rounded-2xl bg-white/5 border border-white/10 space-y-3">
+                          <div className="flex justify-between items-start gap-3">
+                            <div>
+                              <p className="text-[10px] text-emerald-400 font-bold uppercase tracking-widest">
+                                {userCountry.name} Bank / Mobile Wallet
+                              </p>
+                              <h4 className="text-lg font-bold text-white">{bank.bankName}</h4>
                             </div>
-                          ));
-                        }
-
-                        // Fallback/Legacy: if it's Bangladesh and we have the old fields
-                        if (adminSettings.bankName || adminSettings.accountNumber) {
-                          return (
-                            <div className="p-5 rounded-2xl bg-white/5 border border-white/10 space-y-3">
-                              <div className="flex justify-between items-start">
-                                <div>
-                                  <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">{t('receiving_bank')}</p>
-                                  <h4 className="text-lg font-bold text-white">{adminSettings.bankName || 'Vietnam Local Bank'}</h4>
-                                </div>
-                                <div className="w-10 h-10 bg-brand-blue/10 rounded-xl flex items-center justify-center">
-                                  <CreditCard className="w-5 h-5 text-brand-blue" />
-                                </div>
-                              </div>
-                              <div className="grid grid-cols-2 gap-4">
-                                <div>
-                                  <p className="text-[10px] text-slate-500 uppercase tracking-widest">{t('account_number')}</p>
-                                  <p className="font-mono text-white text-base">{adminSettings.accountNumber}</p>
-                                </div>
-                                <div>
-                                  <p className="text-[10px] text-slate-500 uppercase tracking-widest">{t('account_holder')}</p>
-                                  <p className="text-white text-base font-bold">{adminSettings.accountHolder}</p>
-                                </div>
-                              </div>
-                              {adminSettings.qrCode && (
-                                <div className="pt-2">
-                                  <div className="aspect-square max-w-[200px] mx-auto bg-slate-950 rounded-2xl border border-white/10 flex items-center justify-center overflow-hidden mb-2">
-                                    <img src={adminSettings.qrCode} alt="QR" className="w-full h-full object-contain p-4" referrerPolicy="no-referrer" />
-                                  </div>
-                                  <p className="text-[10px] text-center text-slate-500 uppercase font-black">{t('scan_to_pay')}</p>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        }
-
-                        return (
-                          <div className="p-8 text-center bg-red-500/5 border border-red-500/10 rounded-2xl">
-                             <p className="text-slate-400">{t('no_bank_configured')}</p>
-                             <p className="text-xs text-red-400 mt-2">{t('contact_admin_chat')}</p>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                navigator.clipboard.writeText(bank.accountNumber);
+                                toast.success(`${bank.bankName} account copied!`);
+                              }}
+                              className="text-blue-400 hover:text-white bg-blue-500/10 rounded-xl h-9 px-3 text-xs font-bold"
+                            >
+                              <Copy className="w-3.5 h-3.5 mr-1.5" />
+                              Copy
+                            </Button>
                           </div>
-                        );
-                      })()}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                              <p className="text-[10px] text-slate-500 uppercase tracking-widest">{t('account_number')}</p>
+                              <p className="font-mono text-white text-sm break-all">{bank.accountNumber}</p>
+                            </div>
+                            <div>
+                              <p className="text-[10px] text-slate-500 uppercase tracking-widest">{t('account_holder')}</p>
+                              <p className="text-white text-sm font-bold">{bank.accountHolder}</p>
+                            </div>
+                          </div>
+                          {bank.qrUrl && (
+                            <div className="pt-2">
+                              <div className="aspect-square max-w-[200px] mx-auto bg-slate-950 rounded-2xl border border-white/10 flex items-center justify-center overflow-hidden mb-2">
+                                <img src={bank.qrUrl} alt="QR" className="w-full h-full object-contain p-4" referrerPolicy="no-referrer" />
+                              </div>
+                              <p className="text-[10px] text-center text-slate-500 uppercase font-black">{t('scan_to_pay')}</p>
+                            </div>
+                          )}
+                        </div>
+                      ))}
 
-                      {/* Display instructions and terms if they exist at the root level */}
-                      {adminSettings.instructions && (
+                      {combinedAdminSettings.instructions && (
                         <div className="pt-4 mt-4 border-t border-white/5 bg-white/5 p-4 rounded-xl">
                           <Label className="text-[10px] text-slate-500 uppercase tracking-widest mb-1 block">{t('instructions')}</Label>
-                          <p className="text-xs text-slate-400 whitespace-pre-line">{adminSettings.instructions}</p>
+                          <p className="text-xs text-slate-400 whitespace-pre-line">{combinedAdminSettings.instructions}</p>
                         </div>
                       )}
-                      {adminSettings.terms && (
+                      {combinedAdminSettings.terms && (
                         <div className="pt-4 mt-4 border-t border-red-500/10 bg-red-500/5 p-4 rounded-xl">
                           <Label className="text-[10px] text-red-500 uppercase tracking-widest mb-1 block font-bold">{t('terms_conditions')}</Label>
-                          <p className="text-[10px] text-slate-500 italic whitespace-pre-line">{adminSettings.terms}</p>
+                          <p className="text-[10px] text-slate-500 italic whitespace-pre-line">{combinedAdminSettings.terms}</p>
                         </div>
                       )}
                     </div>
+                  ) : userCurrency === 'VND' && (combinedAdminSettings.bankName || combinedAdminSettings.accountNumber) ? (
+                    <div className="space-y-4">
+                      <div className="p-5 rounded-2xl bg-white/5 border border-white/10 space-y-3">
+                        <div className="flex justify-between items-start">
+                          <div>
+                            <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">Local Bank Deposit</p>
+                            <h4 className="text-lg font-bold text-white">{combinedAdminSettings.bankName}</h4>
+                          </div>
+                          <CreditCard className="w-5 h-5 text-brand-blue" />
+                        </div>
+                        <div className="grid grid-cols-2 gap-4">
+                          <div>
+                            <p className="text-[10px] text-slate-500 uppercase tracking-widest">{t('account_number')}</p>
+                            <p className="font-mono text-white text-sm break-all">{combinedAdminSettings.accountNumber}</p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-slate-500 uppercase tracking-widest">{t('account_holder')}</p>
+                            <p className="text-white text-sm font-bold">{combinedAdminSettings.accountHolder}</p>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
                   ) : (
-                    <div className="p-8 text-center bg-white/5 border border-white/10 rounded-2xl">
+                    <div className="p-8 text-center bg-red-500/5 border border-red-500/10 rounded-2xl">
                        <p className="text-slate-400">{t('no_bank_configured')}</p>
-                       <p className="text-xs text-slate-500 mt-2">{t('contact_admin_chat')}</p>
+                       <p className="text-xs text-red-400 mt-2">{t('contact_admin_chat')}</p>
                     </div>
                   )}
                 </div>

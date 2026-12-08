@@ -37,6 +37,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Plus, X, Trash2 } from 'lucide-react';
+import { SENDER_COUNTRIES } from '../lib/currencyConfig';
 
 export default function Settings() {
   const { t, i18n } = useTranslation();
@@ -429,11 +430,13 @@ export default function Settings() {
                   </SelectTrigger>
                   <SelectContent className="bg-slate-900 border-slate-800 text-white">
                     <SelectItem value="Bangladesh">Bangladesh</SelectItem>
-                    <SelectItem value="Vietnam">Vietnam</SelectItem>
                     <SelectItem value="India">India</SelectItem>
                     <SelectItem value="Pakistan">Pakistan</SelectItem>
                     <SelectItem value="Nepal">Nepal</SelectItem>
-                    <SelectItem value="USA">USA</SelectItem>
+                    {SENDER_COUNTRIES.map((c) => (
+                      <SelectItem key={c.code} value={c.name}>{c.name}</SelectItem>
+                    ))}
+                    <SelectItem value="Global">Global</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -443,7 +446,7 @@ export default function Settings() {
                 <Input 
                   value={newBankName} 
                   onChange={(e) => setNewBankName(e.target.value)}
-                  placeholder="e.g. Vietcombank"
+                  placeholder="e.g. Al Rajhi Bank / bKash / STC Pay"
                   className="bg-white/5 border-white/10"
                 />
               </div>

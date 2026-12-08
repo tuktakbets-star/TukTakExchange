@@ -29,10 +29,19 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
+import { useUsdRates } from '../hooks/useUsdRates';
+import {
+  formatCurrencyAmount,
+  getCurrencyDecimals,
+  getCurrencySymbol,
+  resolveUserCountry,
+  roundByCurrency,
+} from '../lib/currencyConfig';
 
 export default function SendMoney() {
   const { t } = useTranslation();
-  const { profile } = useAuth();
+  const { profile, userCountry, userCurrency } = useAuth();
+  const { convert, usdToLocal, localToUsd } = useUsdRates();
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
@@ -41,6 +50,7 @@ export default function SendMoney() {
   // Form states
   const [receiverId, setReceiverId] = useState('');
   const [receiverProfile, setReceiverProfile] = useState<any>(null);
+  const [receiverCurrency, setReceiverCurrency] = useState<string>('VND');
   const [amount, setAmount] = useState('');
   const [password, setPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -49,11 +59,11 @@ export default function SendMoney() {
     if (!profile?.uid) return;
     const unsub = supabaseService.subscribeToCollection(
       'wallets',
-      [where('uid', '==', profile.uid), where('currency', '==', 'VND')],
-      (data) => setWallet(data[0])
+      [where('uid', '==', profile.uid), where('currency', '==', userCurrency)],
+      (data) => setWallet(data[0] || null)
     );
     return () => unsub();
-  }, [profile?.uid]);
+  }, [profile?.uid, userCurrency]);
 
   const verifyReceiver = async () => {
     const id = receiverId.trim();
@@ -76,7 +86,12 @@ export default function SendMoney() {
           toast.error("You cannot send money to yourself");
           return;
         }
+        const recWallets = await supabaseService.getCollection('wallets', [
+          where('uid', '==', user.uid),
+        ]);
+        const resolvedRecCountry = resolveUserCountry(user, recWallets);
         setReceiverProfile(user);
+        setReceiverCurrency(resolvedRecCountry.currency);
         toast.success(t('receiver_verified'));
       } else {
         toast.error(t('invalid_user'));
@@ -89,6 +104,8 @@ export default function SendMoney() {
     }
   };
 
+  const minSendAmount = usdToLocal(0.5, userCurrency);
+
   const handleNext = () => {
     if (step === 1) {
       if (!receiverProfile) {
@@ -97,17 +114,22 @@ export default function SendMoney() {
       }
       setStep(2);
     } else if (step === 2) {
-      if (!amount || Number(amount) < 10000) {
-        toast.error('Minimum sending amount is 10,000 VND');
+      if (!amount || Number(amount) < minSendAmount) {
+        toast.error(`Minimum sending amount is ${formatCurrencyAmount(minSendAmount, userCurrency)} ${userCurrency}`);
         return;
       }
-      if (Number(amount) > (wallet?.balance || 0)) {
-        toast.error(t('insufficient_balance_vnd'));
+      const spendable = (wallet?.balance || 0) - (wallet?.pendingLocked || 0);
+      if (Number(amount) > spendable) {
+        toast.error(`Insufficient ${userCurrency} balance`);
         return;
       }
       setStep(3);
     }
   };
+
+  const convertedReceiveAmount = receiverCurrency === userCurrency
+    ? Number(amount || 0)
+    : roundByCurrency(convert(Number(amount || 0), userCurrency, receiverCurrency), receiverCurrency);
 
   const handleSend = async () => {
     if (!password) {
@@ -122,47 +144,53 @@ export default function SendMoney() {
 
     setIsSubmitting(true);
     try {
-      // 0. Verify Password first
       const { error: authError } = await supabaseService.signIn(profile.email, password);
       if (authError) {
         toast.error('Incorrect password. Please try again.');
         setIsSubmitting(false);
         return;
       }
-      
-      // Get receiver wallet
+
       const receiverWallets = await supabaseService.getCollection('wallets', [
         where('uid', '==', receiverProfile.uid),
-        where('currency', '==', 'VND')
+        where('currency', '==', receiverCurrency)
       ]);
 
-      if (receiverWallets.length === 0) {
-        toast.error("Receiver does not have a VND wallet. They must log in once to initialize it.");
-        setIsSubmitting(false);
-        return;
-      }
+      const amountNum = roundByCurrency(Number(amount), userCurrency);
+      const receiveNum = receiverCurrency === userCurrency
+        ? amountNum
+        : roundByCurrency(convert(amountNum, userCurrency, receiverCurrency), receiverCurrency);
+      const usdAmount = Number(localToUsd(amountNum, userCurrency).toFixed(4));
 
-      const amountNum = Number(amount);
       const senderWalletId = wallet.id;
-      const receiverWalletId = receiverWallets[0].id;
 
-      // Use sequential updates for Supabase (Atomicity can be handled via RPC if needed, but this is simpler for now)
       // 1. Deduct from sender
       const { success: senderSuccess } = await supabaseService.updateDocument('wallets', senderWalletId, {
-        balance: (wallet.balance || 0) - amountNum,
+        balance: roundByCurrency((wallet.balance || 0) - amountNum, userCurrency),
         updatedAt: new Date().toISOString()
       });
 
       if (!senderSuccess) throw new Error("Failed to update sender wallet");
 
-      // 2. Add to receiver
-      const { success: receiverSuccess } = await supabaseService.updateDocument('wallets', receiverWalletId, {
-        balance: (receiverWallets[0].balance || 0) + amountNum,
-        updatedAt: new Date().toISOString()
-      });
+      // 2. Credit receiver (auto-initialize wallet if needed)
+      let receiverSuccess = false;
+      if (receiverWallets.length > 0) {
+        const receiverWalletId = receiverWallets[0].id;
+        const res = await supabaseService.updateDocument('wallets', receiverWalletId, {
+          balance: roundByCurrency((receiverWallets[0].balance || 0) + receiveNum, receiverCurrency),
+          updatedAt: new Date().toISOString()
+        });
+        receiverSuccess = res.success;
+      } else {
+        receiverSuccess = await supabaseService.setDocument('wallets', `${receiverProfile.uid}_${receiverCurrency}`, {
+          uid: receiverProfile.uid,
+          currency: receiverCurrency,
+          balance: receiveNum,
+          updatedAt: new Date().toISOString(),
+        });
+      }
 
       if (!receiverSuccess) {
-        // Rollback sender if receiver fails
         await supabaseService.updateDocument('wallets', senderWalletId, {
           balance: wallet.balance || 0,
           updatedAt: new Date().toISOString()
@@ -177,23 +205,27 @@ export default function SendMoney() {
         type: 'send',
         status: 'completed',
         amount: amountNum,
-        currency: 'VND',
+        currency: userCurrency,
+        usd_amount: usdAmount,
+        target_amount: receiveNum,
+        target_currency: receiverCurrency,
         receiverId: receiverProfile.uid,
         receiverName: receiverProfile.displayName || 'Tuktak User',
         receiverPhone: receiverProfile.phoneNumber,
         createdAt: new Date().toISOString(),
         description: `Internal Transfer to ${receiverProfile.displayName || receiverProfile.phoneNumber}`
       };
-      
-      const docId = await supabaseService.addDocument('transactions', senderTx);
+
+      await supabaseService.addDocument('transactions', senderTx);
 
       await supabaseService.addDocument('transactions', {
         uid: receiverProfile.uid,
         user_name: receiverProfile.displayName || "Customer",
         type: 'receive',
         status: 'completed',
-        amount: amountNum,
-        currency: 'VND',
+        amount: receiveNum,
+        currency: receiverCurrency,
+        usd_amount: usdAmount,
         senderId: profile?.uid,
         senderName: profile?.displayName || 'Tuktak User',
         senderPhone: profile?.phoneNumber,
@@ -201,8 +233,6 @@ export default function SendMoney() {
         description: `Internal Transfer from ${profile?.displayName || profile?.phoneNumber}`
       });
 
-      // --- SEND TELEGRAM NOTIFICATION DISABLED (Handled by Webhook) ---
-      
       toast.success(t('p2p_transfer_success'));
       navigate('/wallet');
     } catch (error: any) {
@@ -220,7 +250,9 @@ export default function SendMoney() {
           <Send className="w-10 h-10 text-blue-500 -rotate-12" />
         </div>
         <h1 className="text-3xl font-display font-bold">Transfer Money</h1>
-        <p className="text-slate-400 max-w-md mx-auto">Transfer VND instantly to any Tuktak Exchange account using their phone number.</p>
+        <p className="text-slate-400 max-w-md mx-auto">
+          Transfer {userCurrency} instantly to any Tuktak Exchange account worldwide using their phone number.
+        </p>
       </div>
 
       {/* Stepper */}
@@ -259,7 +291,7 @@ export default function SendMoney() {
                     <Label className="text-slate-400 text-[10px] uppercase tracking-[0.2em] font-bold">Recipient Account Number (Phone)</Label>
                     <div className="relative">
                       <Input 
-                        placeholder="e.g. +84 123 456 789"
+                        placeholder={userCountry.phonePlaceholder}
                         value={receiverId}
                         onChange={(e) => {
                           setReceiverId(e.target.value);
@@ -291,7 +323,9 @@ export default function SendMoney() {
                       <div className="flex-1">
                         <p className="text-[10px] text-green-500 font-bold uppercase tracking-widest mb-1">Account Holder Name</p>
                         <h4 className="text-xl font-bold text-white">{receiverProfile.displayName || 'Tuktak User'}</h4>
-                        <p className="text-xs text-slate-500">{receiverProfile.phoneNumber}</p>
+                        <p className="text-xs text-slate-500">
+                          {receiverProfile.phoneNumber} • Wallet: {receiverCurrency}
+                        </p>
                       </div>
                       <div className="w-8 h-8 rounded-full bg-green-500 text-white flex items-center justify-center">
                         <CheckCircle2 className="w-5 h-5" />
@@ -322,32 +356,43 @@ export default function SendMoney() {
                 exit={{ opacity: 0, x: -20 }}
                 className="space-y-8"
               >
-                <div className="p-4 rounded-2xl bg-blue-500/5 border border-blue-500/10 flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-blue-500/10 flex items-center justify-center">
-                    <User className="w-5 h-5 text-blue-400" />
+                <div className="p-4 rounded-2xl bg-blue-500/5 border border-blue-500/10 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-full bg-blue-500/10 flex items-center justify-center">
+                      <User className="w-5 h-5 text-blue-400" />
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">Sending To</p>
+                      <p className="font-bold text-white">{receiverProfile.displayName}</p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">Sending To</p>
-                    <p className="font-bold text-white">{receiverProfile.displayName}</p>
-                  </div>
+                  <span className="text-xs font-bold px-3 py-1 rounded-xl bg-white/5 text-blue-400">
+                    {receiverCurrency} Wallet
+                  </span>
                 </div>
 
                 <div className="space-y-6">
                   <div className="space-y-4 text-center">
-                    <Label className="text-slate-400 text-xs uppercase tracking-widest">Enter Amount (VND)</Label>
+                    <Label className="text-slate-400 text-xs uppercase tracking-widest">Enter Amount ({userCurrency})</Label>
                     <div className="flex items-center justify-center gap-4">
-                      <span className="text-4xl font-display font-medium text-slate-500">₫</span>
+                      <span className="text-4xl font-display font-medium text-slate-500">{getCurrencySymbol(userCurrency)}</span>
                       <Input 
                         type="number"
+                        step={getCurrencyDecimals(userCurrency) === 0 ? '1' : getCurrencyDecimals(userCurrency) === 3 ? '0.001' : '0.01'}
                         placeholder="0.00"
                         value={amount}
                         onChange={(e) => setAmount(e.target.value)}
                         className="h-20 bg-transparent border-none text-6xl font-display font-bold text-white text-center w-full focus-visible:ring-0 p-0"
                       />
                     </div>
+                    {receiverCurrency !== userCurrency && Number(amount) > 0 && (
+                      <p className="text-sm text-emerald-400 font-semibold">
+                        Receiver gets {formatCurrencyAmount(convertedReceiveAmount, receiverCurrency)} {receiverCurrency} (via Tuktak Coin / TC)
+                      </p>
+                    )}
                     <div className="p-3 inline-flex bg-white/5 rounded-2xl border border-white/5">
                        <p className="text-xs text-slate-400">
-                         {t('totalBalance')}: <span className="text-white font-bold">₫{wallet?.balance?.toLocaleString() || 0}</span>
+                         {t('totalBalance')}: <span className="text-white font-bold">{formatCurrencyAmount(wallet?.balance || 0, userCurrency)} {userCurrency}</span>
                        </p>
                     </div>
                   </div>
@@ -383,7 +428,12 @@ export default function SendMoney() {
                 
                 <div className="space-y-2">
                   <h3 className="text-2xl font-display font-bold text-white">Security Confirmation</h3>
-                  <p className="text-slate-400">Please enter your account password to authorize the transfer of <span className="text-green-400 font-bold">₫{Number(amount).toLocaleString()}</span> to <span className="text-white font-bold">{receiverProfile.displayName}</span></p>
+                  <p className="text-slate-400">
+                    Please enter your account password to authorize the transfer of{' '}
+                    <span className="text-green-400 font-bold">{formatCurrencyAmount(Number(amount), userCurrency)} {userCurrency}</span>{' '}
+                    to <span className="text-white font-bold">{receiverProfile.displayName}</span>
+                    {receiverCurrency !== userCurrency ? ` (${formatCurrencyAmount(convertedReceiveAmount, receiverCurrency)} ${receiverCurrency})` : ''}
+                  </p>
                 </div>
 
                 <div className="max-w-xs mx-auto space-y-4 text-left">

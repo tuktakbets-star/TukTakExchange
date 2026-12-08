@@ -5,6 +5,13 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { supabaseService, where } from '../lib/supabaseService';
 import { calculateServiceFee } from '../lib/feeUtils';
+import { useUsdRates } from '../hooks/useUsdRates';
+import {
+  formatCurrencyAmount,
+  getCurrencyDecimals,
+  getCurrencySymbol,
+  roundByCurrency,
+} from '../lib/currencyConfig';
 import { 
   Send, 
   ArrowRight, 
@@ -39,7 +46,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 
 export default function ExchangeMoney() {
   const { t } = useTranslation();
-  const { profile } = useAuth();
+  const { profile, userCountry, userCurrency } = useAuth();
+  const { usdRates, convert, crossRate, usdToLocal, localToUsd } = useUsdRates();
   const navigate = useNavigate();
   const [wallets, setWallets] = useState<any[]>([]);
   const [rates, setRates] = useState<any[]>([]);
@@ -47,7 +55,7 @@ export default function ExchangeMoney() {
   const [step, setStep] = useState(1); // 1: Amount, 2: Bank Details, 3: Review
   
   // Form states
-  const [sourceCurrency, setSourceCurrency] = useState('VND');
+  const [sourceCurrency, setSourceCurrency] = useState(userCurrency || 'VND');
   const [targetCurrency, setTargetCurrency] = useState('BDT');
   const [accountType, setAccountType] = useState('bKash');
   const [amount, setAmount] = useState('');
@@ -140,36 +148,67 @@ export default function ExchangeMoney() {
     }
   }, [accountType]);
 
-  // Updated: Use tiered rates based on the sending amount AND account type
-  const rateDoc = rates?.find(r => r.target?.toUpperCase() === targetCurrency?.toUpperCase());
-  
-  // Try to find tiered rates for the specific account type first
+  useEffect(() => {
+    if (userCurrency) {
+      setSourceCurrency(userCurrency);
+    }
+  }, [userCurrency]);
+
+  // Helper to resolve effective rate (`1 targetCurrency = X sourceCurrency`) via USD = Tuktak Coin hub or tiered rules
+  const rateDoc = rates?.find(r => (r.target || r.targetCurrency || '').toUpperCase() === targetCurrency?.toUpperCase());
   const accountData = rateDoc?.account_types?.[accountType] || rateDoc?.accountTypes?.[accountType];
   const tieredRates = Array.isArray(accountData?.tieredRates) ? accountData.tieredRates : 
                       (Array.isArray(rateDoc?.tiered_rates) ? rateDoc.tiered_rates : 
                       (Array.isArray(rateDoc?.tieredRates) ? rateDoc.tieredRates : []));
-  
+
+  const computeEffectiveCrossRate = (localAmountNum: number): number => {
+    const baseHubRate = crossRate(targetCurrency, sourceCurrency); // 1 target = ? sourceCurrency
+    if (!tieredRates || tieredRates.length === 0) {
+      return baseHubRate;
+    }
+
+    const isUsdTier =
+      String(rateDoc?.baseCurrency || rateDoc?.base || '').toUpperCase() === 'USD' ||
+      tieredRates.some((tr: any) => tr.currency === 'USD');
+
+    const normalizedAmountForTier = isUsdTier
+      ? localToUsd(localAmountNum, sourceCurrency)
+      : sourceCurrency === 'VND'
+        ? localAmountNum
+        : convert(localAmountNum, sourceCurrency, 'VND');
+
+    const tier = tieredRates.find((tr: any) => {
+      const min = Number(tr.min) || 0;
+      const max = Number(tr.max) || 0;
+      return normalizedAmountForTier >= min && (max === 0 || normalizedAmountForTier <= max);
+    });
+
+    const tierRateVal = Number(tier?.rate || 0);
+    if (tierRateVal > 0) {
+      if (isUsdTier) {
+        // tierRateVal = units of targetCurrency per 1 USD (Tuktak Coin)
+        const sourcePerUsd = Number(usdRates[sourceCurrency] || 1);
+        return sourcePerUsd / tierRateVal;
+      }
+      // Legacy VND tierRateVal = VND per 1 targetCurrency
+      return sourceCurrency === 'VND' ? tierRateVal : convert(tierRateVal, 'VND', sourceCurrency);
+    }
+
+    return baseHubRate;
+  };
+
   const amountNum = Number(amount) || 0;
-
-  // Find the applicable tier based on VND amount
-  const applicableTier = tieredRates.find((t: any) => {
-    const min = Number(t.min) || 0;
-    const max = Number(t.max) || 0;
-    return amountNum >= min && (max === 0 || amountNum <= max);
-  });
-
-  // Calculate Rate
-  const currentRate = applicableTier && Number(applicableTier.rate) > 0 ? Number(applicableTier.rate) : (Number(rateDoc?.rate) || 0);
-
-  // Sync calculations reactively to handle rate updates (tiers)
-  // Manual amount handlers handle cross-calculations now
+  const currentRate = computeEffectiveCrossRate(amountNum);
 
   useEffect(() => {
-    const amountNum = Number(amount) || 0;
+    const amt = Number(amount) || 0;
     const tiers = adminSettings?.serviceFees?.exchange || [];
-    const calculatedFee = calculateServiceFee(amountNum, tiers);
+    const calculatedFee = calculateServiceFee(amt, tiers, sourceCurrency, usdRates);
     setFee(calculatedFee);
-  }, [amount, adminSettings]);
+  }, [amount, adminSettings, sourceCurrency, usdRates]);
+
+  const sourceDecimals = getCurrencyDecimals(sourceCurrency);
+  const targetDecimals = getCurrencyDecimals(targetCurrency);
 
   const handleAmountChange = (val: string) => {
     setActiveSide('source');
@@ -178,18 +217,12 @@ export default function ExchangeMoney() {
       setTargetAmount('');
       return;
     }
-    // Recalculate rate based on the new amount immediately for accurate calculation
-    const amountNum = Number(val) || 0;
-    const tier = tieredRates.find((t: any) => {
-      const min = Number(t.min) || 0;
-      const max = Number(t.max) || 0;
-      return amountNum >= min && (max === 0 || amountNum <= max);
-    });
-    const calculatedRate = tier && Number(tier.rate) > 0 ? Number(tier.rate) : (Number(rateDoc?.rate) || 0);
+    const amtNum = Number(val) || 0;
+    const calculatedRate = computeEffectiveCrossRate(amtNum);
 
     if (calculatedRate > 0) {
-      const calculated = (Number(val) / calculatedRate).toFixed(2);
-      setTargetAmount(calculated);
+      const calculated = roundByCurrency(amtNum / calculatedRate, targetCurrency);
+      setTargetAmount(calculated > 0 ? String(calculated) : '');
     }
   };
 
@@ -200,22 +233,24 @@ export default function ExchangeMoney() {
       setAmount('');
       return;
     }
-    
-    // For backwards calculation from target, we use the currentRate
-    // but try to find the VND amount that would result in this target
+
     if (currentRate > 0) {
-      const calculated = (Number(val) * currentRate).toFixed(0);
-      setAmount(calculated);
+      const rawSource = Number(val) * currentRate;
+      const roundedSource = roundByCurrency(rawSource, sourceCurrency);
+      setAmount(roundedSource > 0 ? String(roundedSource) : '');
     }
   };
 
   const handleNext = () => {
     if (step === 1) {
-      const minAmount = (accountType === 'Bank Transfer') ? 5000000 : 200000;
-      const amountNum = Number(amount);
-      
-      if (!amount || amountNum < minAmount) {
-        toast.error(`Minimum Exchange amount for ${accountType} is ${minAmount.toLocaleString()} VND`);
+      const minUsd = accountType === 'Bank Transfer' ? 200 : 8;
+      const minAmount = usdToLocal(minUsd, sourceCurrency);
+      const amtNum = Number(amount);
+
+      if (!amount || amtNum < minAmount) {
+        toast.error(
+          `Minimum Exchange amount for ${accountType} is ${formatCurrencyAmount(minAmount, sourceCurrency)} ${sourceCurrency} (~${minUsd} TC)`
+        );
         return;
       }
       if (!currentRate || currentRate <= 0) {
@@ -318,6 +353,7 @@ export default function ExchangeMoney() {
         qrUrl = await supabaseService.uploadFile(receiverQrFile);
       }
 
+      const usdAmount = Number(localToUsd(Number(amount), sourceCurrency).toFixed(4));
       const tx: any = {
         uid: profile?.uid,
         user_name: profile?.full_name || profile?.displayName || "Customer",
@@ -326,12 +362,16 @@ export default function ExchangeMoney() {
         status: 'pending',
         amount: Number(amount),
         currency: sourceCurrency,
+        country: userCountry.name,
+        country_code: userCountry.code,
+        usd_amount: usdAmount,
+        exchange_rate: Number(currentRate.toFixed(6)),
         target_amount: Number(targetAmount),
         target_currency: targetCurrency,
         target_country: receiverCountry,
         account_type: accountType,
         fee: Number(fee),
-        total_to_deduct: Number(amount) + Number(fee),
+        total_to_deduct: roundByCurrency(Number(amount) + Number(fee), sourceCurrency),
         bank_info: {
           accountName: receiverName,
           bankName: receiverBankName || accountType, // Fallback to account type if bank name empty
@@ -493,28 +533,40 @@ export default function ExchangeMoney() {
                     </div>
 
                     <div className="p-4 rounded-2xl bg-white/5 border border-white/5 space-y-2">
-                      <Label className="text-slate-400 text-xs uppercase tracking-wider">{t('amount')} (VND)</Label>
-                      <div className="flex gap-4">
+                      <Label className="text-slate-400 text-xs uppercase tracking-wider">
+                        {t('amount')} ({sourceCurrency})
+                      </Label>
+                      <div className="flex gap-4 items-center">
                         <Input 
                           type="number" 
+                          step={sourceDecimals === 0 ? '1' : sourceDecimals === 3 ? '0.001' : '0.01'}
                           placeholder="0.00" 
                           value={amount}
                           onChange={(e) => handleAmountChange(e.target.value)}
                           onFocus={() => setActiveSide('source')}
                           className="bg-transparent border-none text-3xl font-display font-bold p-0 h-auto focus-visible:ring-0"
                         />
-                        <Select value={sourceCurrency} onValueChange={setSourceCurrency}>
-                          <SelectTrigger className="w-32 bg-slate-800 border-none rounded-xl h-12 font-bold">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent className="bg-slate-900 border-slate-800 text-white">
-                            <SelectItem value="VND">VND</SelectItem>
-                          </SelectContent>
-                        </Select>
+                        <div className="px-4 h-12 rounded-xl bg-slate-800 border border-white/10 flex items-center gap-2 font-bold shrink-0">
+                          <span>{userCountry.flag}</span>
+                          <span>{sourceCurrency}</span>
+                        </div>
                       </div>
-                      <p className="text-xs text-slate-500">
-                        {t('totalBalance')}: {wallets.find(w => w.currency === sourceCurrency)?.balance.toLocaleString() || 0} {sourceCurrency}
-                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                        <span>
+                          {t('totalBalance')}:{' '}
+                          {formatCurrencyAmount(
+                            (wallets.find(w => w.currency === sourceCurrency)?.balance || 0) -
+                              (wallets.find(w => w.currency === sourceCurrency)?.pendingLocked || 0),
+                            sourceCurrency
+                          )}{' '}
+                          {sourceCurrency}
+                        </span>
+                        {Number(amount) > 0 && (
+                          <span className="text-amber-400 font-semibold">
+                            ≈ {localToUsd(Number(amount), sourceCurrency).toFixed(2)} TC
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex justify-center -my-2 relative z-10">
@@ -528,6 +580,7 @@ export default function ExchangeMoney() {
                       <div className="flex gap-4">
                         <Input 
                           type="number" 
+                          step={targetDecimals === 0 ? '1' : '0.01'}
                           placeholder="0.00" 
                           value={targetAmount}
                           onChange={(e) => handleTargetAmountChange(e.target.value)}
@@ -542,7 +595,8 @@ export default function ExchangeMoney() {
                             <SelectItem value="BDT">BDT</SelectItem>
                             <SelectItem value="INR">INR</SelectItem>
                             <SelectItem value="PKR">PKR</SelectItem>
-                            <SelectItem value="USD">USD</SelectItem>
+                            <SelectItem value="VND">VND</SelectItem>
+                            <SelectItem value="USD">TC</SelectItem>
                             <SelectItem value="NPR">NPR</SelectItem>
                           </SelectContent>
                         </Select>
@@ -553,20 +607,30 @@ export default function ExchangeMoney() {
                   <div className="space-y-3 bg-white/5 rounded-2xl p-4 border border-white/5">
                     <div className="flex justify-between text-sm">
                       <span className="text-slate-400">{t('current_rate')}</span>
-                      <span className="font-medium">
-                        {currentRate ? `1 ${targetCurrency} = ${currentRate} ${sourceCurrency}` : t('rate_not_set')}
+                      <span className="font-medium text-right">
+                        {currentRate
+                          ? `1 ${targetCurrency === 'USD' ? 'TC' : targetCurrency} = ${currentRate.toFixed(sourceDecimals === 0 ? 2 : 4)} ${sourceCurrency}`
+                          : t('rate_not_set')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-xs text-slate-500">
+                      <span>1 TC (Tuktak Coin) Hub</span>
+                      <span>
+                        1 TC = {Number(usdRates[sourceCurrency] || 1).toLocaleString()} {sourceCurrency} → {Number(usdRates[targetCurrency] || 1).toLocaleString()} {targetCurrency === 'USD' ? 'TC' : targetCurrency}
                       </span>
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="text-slate-400">Service Fee</span>
                       <span className="font-medium flex items-center gap-1">
                         <Calculator className="w-3 h-3 text-brand-blue" />
-                        {fee.toLocaleString()} {sourceCurrency}
+                        {formatCurrencyAmount(fee, sourceCurrency)} {sourceCurrency}
                       </span>
                     </div>
                     <div className="pt-3 border-t border-white/5 flex justify-between font-bold">
                       <span>{t('totalToPay')}</span>
-                      <span className="text-brand-blue">{(Number(amount) + Number(fee)).toLocaleString()} {sourceCurrency}</span>
+                      <span className="text-brand-blue">
+                        {formatCurrencyAmount(roundByCurrency(Number(amount) + Number(fee), sourceCurrency), sourceCurrency)} {sourceCurrency}
+                      </span>
                     </div>
                   </div>
 

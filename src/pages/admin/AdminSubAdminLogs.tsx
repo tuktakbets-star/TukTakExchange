@@ -37,6 +37,7 @@ import {
 import { cn } from '@/lib/utils';
 import { supabaseService, where, orderBy } from '@/lib/supabaseService';
 import { toast } from 'sonner';
+import { formatCurrencyAmount } from '@/lib/currencyConfig';
 
 export default function AdminSubAdminLogs() {
   const [searchTerm, setSearchTerm] = useState('');
@@ -232,7 +233,9 @@ export default function AdminSubAdminLogs() {
                          <span className="text-xs font-black text-slate-400 uppercase tracking-widest">{log.action_type || log.type}</span>
                       </td>
                       <td className="px-8 py-6">
-                         <span className="text-sm font-black text-white italic">৳{log.amount?.toLocaleString()}</span>
+                         <span className="text-sm font-black text-white italic">
+                           {formatCurrencyAmount(log.amount || 0, log.currency || 'USD')} {log.currency || ''}
+                         </span>
                       </td>
                       <td className="px-8 py-6 text-right">
                          <Badge className={cn(
@@ -368,7 +371,9 @@ export default function AdminSubAdminLogs() {
                           </div>
                           <div className="space-y-1">
                             <p className="text-[10px] font-black text-slate-500 uppercase">Wallet Credit</p>
-                            <p className="text-sm font-black text-green-500 tabular-nums italic">৳{logDetails.subAdmin?.wallet_balance?.toLocaleString()}</p>
+                            <p className="text-sm font-black text-green-500 tabular-nums italic">
+                              {formatCurrencyAmount(logDetails.subAdmin?.wallet_balance || 0, logDetails.subAdmin?.balance_type || logDetails.subAdmin?.balanceType || 'VND')} {logDetails.subAdmin?.balance_type || logDetails.subAdmin?.balanceType || ''}
+                            </p>
                           </div>
                         </div>
                       </CardContent>
@@ -393,7 +398,9 @@ export default function AdminSubAdminLogs() {
                           </div>
                           <div className="space-y-1 text-right">
                             <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Transaction Amount</p>
-                            <p className="text-xl font-black text-green-500 italic tabular-nums">৳{logDetails.tx?.amount?.toLocaleString()}</p>
+                            <p className="text-xl font-black text-green-500 italic tabular-nums">
+                              {formatCurrencyAmount(logDetails.tx?.amount || 0, logDetails.tx?.currency || 'USD')} {logDetails.tx?.currency || ''}
+                            </p>
                           </div>
                         </div>
                         <div className="p-6 border-t border-white/5 space-y-6">

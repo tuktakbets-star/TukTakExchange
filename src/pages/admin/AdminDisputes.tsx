@@ -21,6 +21,7 @@ import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
+import { formatCurrencyAmount } from '@/lib/currencyConfig';
 
 export default function AdminDisputes() {
   const { t } = useTranslation();
@@ -210,7 +211,7 @@ export default function AdminDisputes() {
                         </div>
                       </td>
                       <td className="px-8 py-6">
-                        <p className="font-display font-bold text-lg">₫{tx.amount.toLocaleString()}</p>
+                        <p className="font-display font-bold text-lg">{formatCurrencyAmount(tx.amount, tx.currency || 'USD')}</p>
                         <p className="text-[10px] text-slate-500 uppercase tracking-widest">{tx.currency}</p>
                       </td>
                       <td className="px-8 py-6 text-right">

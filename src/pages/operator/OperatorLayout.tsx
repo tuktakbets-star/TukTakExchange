@@ -21,6 +21,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { supabaseService, where, orderBy, limit } from '@/lib/supabaseService';
+import { formatCurrencyAmount } from '@/lib/currencyConfig';
 
 export default function OperatorLayout() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -159,6 +160,8 @@ export default function OperatorLayout() {
   };
 
   const isExpanded = (path: string) => expandedItems.includes(path);
+  const opCurrency = operator?.balanceType || operator?.balance_type || 'VND';
+  const currentOpBalance = ledgerBalance !== null ? ledgerBalance : (operator?.walletBalance ?? operator?.wallet_balance ?? 0);
 
   return (
     <div className="min-h-screen bg-slate-950 text-white flex">
@@ -282,7 +285,7 @@ export default function OperatorLayout() {
             </div>
             <div className="pt-3 border-t border-white/5">
                <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest mb-1">Wallet Balance</p>
-               <p className="text-sm font-black text-white">{operator?.balanceType === 'BDT' ? '৳' : operator?.balanceType === 'USDT' ? '$' : '₫'} {(ledgerBalance !== null ? ledgerBalance : (operator?.walletBalance || 0)).toLocaleString()}</p>
+               <p className="text-sm font-black text-white">{formatCurrencyAmount(currentOpBalance, opCurrency)} {opCurrency}</p>
             </div>
           </div>
           <Button
@@ -328,9 +331,9 @@ export default function OperatorLayout() {
             </button>
             <div className="h-8 w-[1px] bg-white/5 mx-2" />
             <div className="text-right">
-              <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-1">{operator?.balanceType || 'VND'} Balance</p>
+              <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-1">{opCurrency} Balance</p>
               <p className="text-lg font-black text-blue-500 leading-none">
-                {operator?.balanceType === 'BDT' ? '৳' : operator?.balanceType === 'USDT' ? '$' : '₫'}{(ledgerBalance !== null ? ledgerBalance : (operator?.walletBalance || 0)).toLocaleString()}
+                {formatCurrencyAmount(currentOpBalance, opCurrency)} {opCurrency}
               </p>
             </div>
           </div>
@@ -349,7 +352,7 @@ export default function OperatorLayout() {
               <div className="flex flex-col items-end">
                 <span className="text-[8px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-1">Wallet Balance</span>
                 <span className="text-sm font-black text-blue-500">
-                  {operator.balanceType === 'BDT' ? '৳' : operator.balanceType === 'USDT' ? '$' : '₫'} {(ledgerBalance !== null ? ledgerBalance : (operator.walletBalance || 0)).toLocaleString()}
+                  {formatCurrencyAmount(currentOpBalance, opCurrency)} {opCurrency}
                 </span>
               </div>
             )}

@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { supabaseService, where } from '../../lib/supabaseService';
+import React, { useState, useEffect, useCallback } from 'react';
+import { supabaseService, where, select } from '../../lib/supabaseService';
 import { useTranslation } from 'react-i18next';
-import { Mail, Phone, Calendar, Shield, ShieldAlert, AlertTriangle, X, Search, UserPlus, Edit2, Ban, CheckCircle2, Wallet, MoreVertical, Users, Trash2, ShieldCheck } from 'lucide-react';
+import { Mail, Phone, Calendar, Shield, ShieldAlert, AlertTriangle, X, Search, UserPlus, Edit2, Ban, CheckCircle2, Wallet, MoreVertical, Users, Trash2, ShieldCheck, ArrowLeft, Loader2 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { ConfirmModal } from '@/components/ConfirmModal';
@@ -17,78 +17,192 @@ import {
   DropdownMenuItem, 
   DropdownMenuTrigger 
 } from '@/components/ui/dropdown-menu';
+import {
+  resolveUserCountry,
+  formatCurrencyAmount,
+  SENDER_COUNTRIES,
+  PAYOUT_CURRENCIES,
+  getCountryByCodeOrName
+} from '@/lib/currencyConfig';
+import { useUsdRates } from '@/hooks/useUsdRates';
 
 export default function AdminUsers() {
   const { t } = useTranslation();
+  const { convert } = useUsdRates();
   const [users, setUsers] = useState<any[]>([]);
   const [wallets, setWallets] = useState<any[]>([]);
-  const [kycSubmissions, setKycSubmissions] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedUser, setSelectedUser] = useState<any>(null);
   const [selectedKYC, setSelectedKYC] = useState<any>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'view' | 'edit' | 'add' | 'balance' | 'kyc_review'>('view');
   const [loading, setLoading] = useState(true);
+  const [loadingUserDetails, setLoadingUserDetails] = useState(false);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [confirmConfig, setConfirmConfig] = useState<any>(null);
+  const [overrideCountryCode, setOverrideCountryCode] = useState<string>('SA');
+  const [savingCountry, setSavingCountry] = useState(false);
 
-  useEffect(() => {
-    const unsubUsers = supabaseService.subscribeToCollection('users', [], (data) => setUsers(data));
-    const unsubWallets = supabaseService.subscribeToCollection('wallets', [], (data) => setWallets(data));
-    const unsubKYC = supabaseService.subscribeToCollection('kyc_submissions', [], (data) => setKycSubmissions(data));
-    setLoading(false);
-    return () => {
-      unsubUsers();
-      unsubWallets();
-      unsubKYC();
-    };
+  const loadUsersAndWallets = useCallback(async (isInitial = false) => {
+    try {
+      const { data: sessionData } = await supabaseService.client.auth.getSession();
+      const accessToken = sessionData?.session?.access_token;
+
+      if (accessToken) {
+        const resp = await fetch('/api/admin/users-list', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (resp.ok) {
+          const json = await resp.json();
+          if (json?.success && Array.isArray(json.users)) {
+            setUsers(json.users);
+            if (Array.isArray(json.wallets)) setWallets(json.wallets);
+            if (isInitial) setLoading(false);
+            return;
+          }
+        }
+      }
+
+      // Lightweight client-side fallback (explicit columns without base64 blobs)
+      const [lightUsers, lightWallets] = await Promise.all([
+        supabaseService.getCollection('users', [
+          select('uid,email,display_name,phone_number,account_number,role,kyc_status,created_at,kyc_country_code:kyc_data->>countryCode,kyc_country_code_alt:kyc_data->>country_code,kyc_country:kyc_data->>country,kyc_currency:kyc_data->>currency')
+        ]),
+        supabaseService.getCollection('wallets', [
+          select('id,uid,currency,balance,pending_locked')
+        ]),
+      ]);
+
+      setUsers(
+        (lightUsers || []).map((u: any) => {
+          const cc = u.kycCountryCode || u.kycCountryCodeAlt || u.countryCode;
+          const cn = u.kycCountry || u.country;
+          const cu = u.kycCurrency || u.currency;
+          return {
+            ...u,
+            ...(cc ? { countryCode: cc } : {}),
+            ...(cn ? { country: cn } : {}),
+            ...(cu ? { currency: cu } : {}),
+            ...(cc || cn || cu ? { kycData: { countryCode: cc, country: cn, currency: cu } } : {}),
+          };
+        })
+      );
+      setWallets(lightWallets || []);
+    } catch (err) {
+      console.warn('Error loading lightweight users list:', err);
+    } finally {
+      if (isInitial) setLoading(false);
+    }
   }, []);
 
-  const handleReviewKYC = (user: any) => {
-    // Look for any pending or submitted KYC record for this user
-    const kyc = kycSubmissions.find(k => k.uid === user.uid && (k.status === 'pending' || k.status === 'submitted' || k.status === 'none'));
-    if (kyc && (kyc.passport_url || kyc.passport_url || kyc.passportImage || kyc.passportUrl)) {
-      setSelectedUser(user);
-      setSelectedKYC({
-        ...kyc,
-        passportUrl: kyc.passport_url || kyc.passportUrl || kyc.passportImage,
-        selfieUrl: kyc.selfie_url || kyc.selfieUrl || kyc.selfieImage
-      });
-      setModalMode('kyc_review');
-      setIsModalOpen(true);
-    } else {
-      // Fallback: Check if user has kyc_data attached to their profile
-      if (user.kyc_data || user.kycData) {
-        setSelectedUser(user);
-        const kycData = user.kyc_data || user.kycData;
+  useEffect(() => {
+    loadUsersAndWallets(true);
+
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        loadUsersAndWallets(false);
+      }, 450);
+    };
+
+    const channel = (supabaseService.client as any)
+      .channel(`admin_users_light:${Math.random().toString(36).slice(2)}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'wallets' }, scheduleRefresh)
+      .subscribe();
+
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      (supabaseService.client as any).removeChannel(channel);
+    };
+  }, [loadUsersAndWallets]);
+
+  const handleOpenViewUser = async (user: any, userWallets: any[]) => {
+    setSelectedUser(user);
+    const rc = resolveUserCountry(user, userWallets);
+    setOverrideCountryCode(rc.code);
+    setModalMode('view');
+    setIsModalOpen(true);
+    setLoadingUserDetails(true);
+    try {
+      const { data: fullUser } = await supabaseService.getDocument('users', user.uid);
+      if (fullUser) {
+        const mergedKycData = {
+          ...(fullUser.kycData || fullUser.kyc_data || {}),
+          ...(user.kycData || {}),
+        };
+        const merged = {
+          ...user,
+          ...fullUser,
+          kycData: mergedKycData,
+        };
+        setSelectedUser(merged);
+        setOverrideCountryCode(resolveUserCountry(merged, userWallets).code);
+      }
+    } catch (err) {
+      console.warn('Failed to fetch full user details:', err);
+    } finally {
+      setLoadingUserDetails(false);
+    }
+  };
+
+  const handleReviewKYC = async (user: any) => {
+    const loadingToast = toast.loading('Loading KYC documents...');
+    try {
+      const [userSubmissions, fullUserRes] = await Promise.all([
+        supabaseService.getCollection('kyc_submissions', [where('uid', '==', user.uid)]),
+        supabaseService.getDocument('users', user.uid),
+      ]);
+      const fullUser = fullUserRes?.data ? { ...user, ...fullUserRes.data } : user;
+      const kyc = (userSubmissions || []).find(
+        (k: any) => k.status === 'pending' || k.status === 'submitted' || k.status === 'none'
+      ) || (userSubmissions || [])[0];
+
+      toast.dismiss(loadingToast);
+
+      if (kyc && (kyc.passport_url || kyc.passportImage || kyc.passportUrl)) {
+        setSelectedUser(fullUser);
         setSelectedKYC({
-          id: user.uid,
-          uid: user.uid,
-          passportUrl: kycData.passport_url || kycData.passportUrl || kycData.passportImage || user.passport_image || user.passportImage,
-          selfieUrl: kycData.selfie_url || kycData.selfieUrl || kycData.selfieImage || user.selfie_image || user.selfieImage,
-          status: user.kyc_status || user.kycStatus || 'pending',
-          userName: user.display_name || user.displayName,
-          userEmail: user.email
+          ...kyc,
+          passportUrl: kyc.passport_url || kyc.passportUrl || kyc.passportImage,
+          selfieUrl: kyc.selfie_url || kyc.selfieUrl || kyc.selfieImage
         });
         setModalMode('kyc_review');
         setIsModalOpen(true);
-      } else if (user.passport_image || user.passportImage || user.selfie_image || user.selfieImage) {
-        // Second Fallback: Direct properties on user object
-        setSelectedUser(user);
+      } else if (fullUser.kyc_data || fullUser.kycData) {
+        setSelectedUser(fullUser);
+        const kycData = fullUser.kyc_data || fullUser.kycData;
         setSelectedKYC({
-          id: user.uid,
-          uid: user.uid,
-          passportUrl: user.passport_image || user.passportImage,
-          selfieUrl: user.selfie_image || user.selfieImage,
-          status: user.kyc_status || user.kycStatus || 'pending',
-          userName: user.display_name || user.displayName,
-          userEmail: user.email
+          id: fullUser.uid,
+          uid: fullUser.uid,
+          passportUrl: kycData.passport_url || kycData.passportUrl || kycData.passportImage || fullUser.passport_image || fullUser.passportImage,
+          selfieUrl: kycData.selfie_url || kycData.selfieUrl || kycData.selfieImage || fullUser.selfie_image || fullUser.selfieImage,
+          status: fullUser.kyc_status || fullUser.kycStatus || 'pending',
+          userName: fullUser.display_name || fullUser.displayName,
+          userEmail: fullUser.email
+        });
+        setModalMode('kyc_review');
+        setIsModalOpen(true);
+      } else if (fullUser.passport_image || fullUser.passportImage || fullUser.selfie_image || fullUser.selfieImage) {
+        setSelectedUser(fullUser);
+        setSelectedKYC({
+          id: fullUser.uid,
+          uid: fullUser.uid,
+          passportUrl: fullUser.passport_image || fullUser.passportImage,
+          selfieUrl: fullUser.selfie_image || fullUser.selfieImage,
+          status: fullUser.kyc_status || fullUser.kycStatus || 'pending',
+          userName: fullUser.display_name || fullUser.displayName,
+          userEmail: fullUser.email
         });
         setModalMode('kyc_review');
         setIsModalOpen(true);
       } else {
         toast.error('No KYC submission documents found for this user');
       }
+    } catch (err) {
+      toast.dismiss(loadingToast);
+      toast.error('Failed to load KYC documents');
     }
   };
 
@@ -224,6 +338,103 @@ export default function AdminUsers() {
     }
   };
 
+  const handleOverrideCountry = async () => {
+    if (!selectedUser) return;
+    const countryMeta = getCountryByCodeOrName(overrideCountryCode);
+    if (!countryMeta) {
+      toast.error('Please select a valid country');
+      return;
+    }
+    setSavingCountry(true);
+    try {
+      const existingKycData =
+        (selectedUser.kycData && typeof selectedUser.kycData === 'object' ? selectedUser.kycData : null) ||
+        (selectedUser.kyc_data && typeof selectedUser.kyc_data === 'object' ? selectedUser.kyc_data : null) ||
+        {};
+
+      let mergedKycData: any = {
+        ...existingKycData,
+        countryCode: countryMeta.code,
+        country: countryMeta.name,
+        currency: countryMeta.currency,
+        countryLocked: true,
+        countryUpdatedAt: new Date().toISOString(),
+      };
+
+      let saved = false;
+      try {
+        const { data: sessionData } = await supabaseService.client.auth.getSession();
+        const accessToken = sessionData?.session?.access_token;
+        if (accessToken) {
+          const resp = await fetch('/api/admin/override-country', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({
+              targetUid: selectedUser.uid,
+              countryCode: countryMeta.code,
+              country: countryMeta.name,
+              currency: countryMeta.currency,
+            }),
+          });
+          if (resp.ok) {
+            const json = await resp.json();
+            if (json?.success) {
+              saved = true;
+              if (json.kycData) mergedKycData = json.kycData;
+            }
+          }
+        }
+      } catch (apiErr) {
+        console.warn('Server override-country fallback to client update:', apiErr);
+      }
+
+      if (!saved) {
+        const res = await supabaseService.updateDocument('users', selectedUser.uid, {
+          kycData: mergedKycData,
+          country_code: countryMeta.code,
+          country: countryMeta.name,
+          currency: countryMeta.currency,
+        });
+        if (!res.success) {
+          throw new Error(res.error?.message || 'Failed to update user country');
+        }
+      }
+
+      const targetWalletId = `${selectedUser.uid}_${countryMeta.currency}`;
+      const exists = wallets.find(w => w.id === targetWalletId);
+      if (!exists) {
+        await supabaseService.setDocument('wallets', targetWalletId, {
+          uid: selectedUser.uid,
+          currency: countryMeta.currency,
+          balance: 0,
+          pending_locked: 0,
+          updated_at: new Date().toISOString()
+        });
+      }
+
+      const updatedUser = {
+        ...selectedUser,
+        countryCode: countryMeta.code,
+        country_code: countryMeta.code,
+        country: countryMeta.name,
+        currency: countryMeta.currency,
+        countryLocked: true,
+        kycData: mergedKycData,
+      };
+      setSelectedUser(updatedUser);
+      setUsers((prev) => prev.map((u) => (u.uid === selectedUser.uid ? { ...u, ...updatedUser } : u)));
+      setOverrideCountryCode(countryMeta.code);
+      toast.success(`User country updated to ${countryMeta.name} (${countryMeta.currency})`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to update user country');
+    } finally {
+      setSavingCountry(false);
+    }
+  };
+
   const handleAddUser = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const formData = new FormData(e.currentTarget);
@@ -304,9 +515,29 @@ export default function AdminUsers() {
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
+              {loading ? (
+                <tr>
+                  <td colSpan={5} className="px-8 py-14 text-center text-slate-400">
+                    <div className="flex items-center justify-center gap-3">
+                      <Loader2 className="w-5 h-5 animate-spin text-blue-400" />
+                      <span className="text-sm font-medium">{t('loading', 'Loading users...')}</span>
+                    </div>
+                  </td>
+                </tr>
+              ) : filteredUsers.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-8 py-14 text-center text-slate-500 text-sm">
+                    {t('no_users_found', 'No users found')}
+                  </td>
+                </tr>
+              ) : null}
               <AnimatePresence mode="popLayout">
-                {filteredUsers.map((user) => {
-                  const vndWallet = wallets.find(w => w.uid === user.uid && w.currency === 'VND');
+                {!loading && filteredUsers.map((user) => {
+                  const userWallets = wallets.filter(w => w.uid === user.uid);
+                  const userCountry = resolveUserCountry(user, userWallets);
+                  const activeWallet = userWallets.find(w => w.currency === userCountry.currency);
+                  const bal = Number(activeWallet?.balance || 0);
+                  const usdBal = convert(bal, userCountry.currency, 'USD');
                   return (
                     <motion.tr 
                       key={user.uid}
@@ -343,8 +574,12 @@ export default function AdminUsers() {
                         </div>
                       </td>
                       <td className="px-8 py-6">
-                        <p className="font-display font-bold text-lg">₫{(vndWallet?.balance || 0).toLocaleString()}</p>
-                        <p className="text-[10px] text-slate-500 uppercase tracking-widest">{t('wallet')} VND</p>
+                        <p className="font-display font-bold text-lg">{formatCurrencyAmount(bal, userCountry.currency)} {userCountry.currency}</p>
+                        <p className="text-[10px] text-slate-400 flex items-center gap-1.5">
+                          <span>{userCountry.flag} {userCountry.name}</span>
+                          <span>•</span>
+                          <span>≈ {usdBal.toFixed(2)} TC</span>
+                        </p>
                       </td>
                       <td className="px-8 py-6">
                         <div className="flex items-center gap-2">
@@ -377,26 +612,6 @@ export default function AdminUsers() {
                           )}
                         </div>
                       </td>
-                      <td className="px-8 py-6">
-                        <div className="flex items-center gap-3">
-                          <div className={cn(
-                            "w-8 h-8 rounded-full flex items-center justify-center",
-                            user.kycStatus === 'verified' ? "bg-green-500/10 text-green-500" : 
-                            user.kycStatus === 'pending' ? "bg-amber-500/10 text-amber-500" :
-                            "bg-red-500/10 text-red-500"
-                          )}>
-                            {user.kycStatus === 'verified' ? <ShieldCheck className="w-4 h-4" /> : <ShieldAlert className="w-4 h-4" />}
-                          </div>
-                          <span className={cn(
-                            "text-[10px] font-black uppercase tracking-widest",
-                            user.kycStatus === 'verified' ? "text-green-500" : 
-                            user.kycStatus === 'pending' ? "text-amber-500" :
-                            "text-slate-500"
-                          )}>
-                            {user.kycStatus || 'Not Started'}
-                          </span>
-                        </div>
-                      </td>
                       <td className="px-8 py-6 text-right">
                         <DropdownMenu>
                           <DropdownMenuTrigger
@@ -408,11 +623,7 @@ export default function AdminUsers() {
                             <MoreVertical className="w-5 h-5" />
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end" className="bg-slate-900 border-white/10 text-slate-200 w-48 p-2 rounded-2xl">
-                            <DropdownMenuItem onClick={() => {
-                              setSelectedUser(user);
-                              setModalMode('view');
-                              setIsModalOpen(true);
-                            }} className="rounded-xl cursor-pointer focus:bg-white/5">
+                            <DropdownMenuItem onClick={() => handleOpenViewUser(user, userWallets)} className="rounded-xl cursor-pointer focus:bg-white/5">
                               <Users className="w-4 h-4 mr-2" /> {t('viewAll')}
                             </DropdownMenuItem>
                             <DropdownMenuItem onClick={() => {
@@ -446,26 +657,42 @@ export default function AdminUsers() {
       {/* Modals */}
       <AnimatePresence>
         {isModalOpen && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div
+            className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm overflow-y-auto"
+            onClick={() => setIsModalOpen(false)}
+          >
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="w-full max-w-lg"
+              className="w-full max-w-lg my-auto"
+              onClick={(e) => e.stopPropagation()}
             >
-              <Card className="bg-slate-900 border-white/10 rounded-[2.5rem] overflow-hidden shadow-2xl">
-                <div className="p-8">
-                  <div className="flex justify-between items-center mb-8">
-                    <h2 className="text-2xl font-display font-bold capitalize">
+              <Card className="bg-slate-900 border-white/10 rounded-[2.5rem] overflow-hidden shadow-2xl max-h-[90vh] flex flex-col">
+                <div className="px-8 py-6 border-b border-white/5 flex justify-between items-center shrink-0 bg-slate-900/95 backdrop-blur-md">
+                  <div className="flex items-center gap-3">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-9 px-3 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300"
+                      onClick={() => setIsModalOpen(false)}
+                    >
+                      <ArrowLeft className="w-4 h-4 mr-1.5" />
+                      {t('back', 'Back')}
+                    </Button>
+                    <h2 className="text-xl font-display font-bold capitalize">
                       {modalMode === 'view' ? t('user_profile') : 
                        modalMode === 'balance' ? t('update_balance') : 
                        modalMode === 'kyc_review' ? 'Verify KYC Document' :
                        modalMode === 'add' ? t('add_new_user') : t('edit_user')}
                     </h2>
-                    <Button variant="ghost" size="icon" className="rounded-full" onClick={() => setIsModalOpen(false)}>
-                      <X className="w-5 h-5" />
-                    </Button>
                   </div>
+                  <Button variant="ghost" size="icon" className="rounded-full" onClick={() => setIsModalOpen(false)}>
+                    <X className="w-5 h-5" />
+                  </Button>
+                </div>
+                <div className="p-8 overflow-y-auto flex-1">
 
                   {modalMode === 'kyc_review' && selectedKYC && (
                     <div className="space-y-6">
@@ -582,36 +809,88 @@ export default function AdminUsers() {
 
                       <div className="p-6 bg-white/5 rounded-3xl border border-white/5">
                         <h4 className="text-sm font-bold text-slate-400 mb-4 uppercase tracking-widest">{t('kyc_documents')}</h4>
-                        {(selectedUser.kycData || selectedUser.passportImage || selectedUser.selfieImage) ? (
-                          <div className="grid grid-cols-2 gap-4">
-                            <div className="space-y-2">
-                              <p className="text-[10px] text-slate-500 uppercase font-bold tracking-widest">Passport Copy</p>
-                              <div className="aspect-video bg-black/20 rounded-xl overflow-hidden border border-white/5">
-                                <img 
-                                  src={selectedUser.kycData?.passportUrl || selectedUser.kycData?.passport_url || selectedUser.kycData?.passportImage || selectedUser.passportImage} 
-                                  alt="Passport" 
-                                  className="w-full h-full object-cover cursor-pointer hover:scale-105 transition-transform"
-                                  onClick={() => window.open(selectedUser.kycData?.passportUrl || selectedUser.kycData?.passport_url || selectedUser.kycData?.passportImage || selectedUser.passportImage, '_blank')}
-                                  referrerPolicy="no-referrer"
-                                />
-                              </div>
-                            </div>
-                            <div className="space-y-2">
-                              <p className="text-[10px] text-slate-500 uppercase font-bold tracking-widest">Selfie</p>
-                              <div className="aspect-video bg-black/20 rounded-xl overflow-hidden border border-white/5">
-                                <img 
-                                  src={selectedUser.kycData?.selfieUrl || selectedUser.kycData?.selfie_url || selectedUser.kycData?.selfieImage || selectedUser.selfieImage} 
-                                  alt="Selfie" 
-                                  className="w-full h-full object-cover cursor-pointer hover:scale-105 transition-transform"
-                                  onClick={() => window.open(selectedUser.kycData?.selfieUrl || selectedUser.kycData?.selfie_url || selectedUser.kycData?.selfieImage || selectedUser.selfieImage, '_blank')}
-                                  referrerPolicy="no-referrer"
-                                />
-                              </div>
-                            </div>
+                        {loadingUserDetails ? (
+                          <div className="flex items-center justify-center gap-2 py-6 text-slate-400 text-sm">
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Loading KYC documents...</span>
                           </div>
-                        ) : (
-                          <p className="text-center text-slate-600 text-sm italic py-4">No KYC documents uploaded yet.</p>
-                        )}
+                        ) : (() => {
+                          const passportImg = selectedUser.kycData?.passportUrl || selectedUser.kycData?.passport_url || selectedUser.kycData?.passportImage || selectedUser.passportImage || selectedUser.passport_image;
+                          const selfieImg = selectedUser.kycData?.selfieUrl || selectedUser.kycData?.selfie_url || selectedUser.kycData?.selfieImage || selectedUser.selfieImage || selectedUser.selfie_image;
+                          if (!passportImg && !selfieImg) {
+                            return <p className="text-center text-slate-600 text-sm italic py-4">No KYC documents uploaded yet.</p>;
+                          }
+                          return (
+                            <div className="grid grid-cols-2 gap-4">
+                              <div className="space-y-2">
+                                <p className="text-[10px] text-slate-500 uppercase font-bold tracking-widest">Passport Copy</p>
+                                <div className="aspect-video bg-black/20 rounded-xl overflow-hidden border border-white/5">
+                                  {passportImg ? (
+                                    <img 
+                                      src={passportImg} 
+                                      alt="Passport" 
+                                      className="w-full h-full object-cover cursor-pointer hover:scale-105 transition-transform"
+                                      onClick={() => window.open(passportImg, '_blank')}
+                                      referrerPolicy="no-referrer"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full flex items-center justify-center text-xs text-slate-600">N/A</div>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="space-y-2">
+                                <p className="text-[10px] text-slate-500 uppercase font-bold tracking-widest">Selfie</p>
+                                <div className="aspect-video bg-black/20 rounded-xl overflow-hidden border border-white/5">
+                                  {selfieImg ? (
+                                    <img 
+                                      src={selfieImg} 
+                                      alt="Selfie" 
+                                      className="w-full h-full object-cover cursor-pointer hover:scale-105 transition-transform"
+                                      onClick={() => window.open(selfieImg, '_blank')}
+                                      referrerPolicy="no-referrer"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full flex items-center justify-center text-xs text-slate-600">N/A</div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </div>
+
+                      <div className="p-6 bg-white/5 rounded-3xl border border-white/5 space-y-4">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-sm font-bold text-slate-400 uppercase tracking-widest">
+                            Registered Country & Wallet Currency
+                          </h4>
+                          <Badge className="bg-blue-500/10 text-blue-400 border border-blue-500/20 text-[10px] font-bold">
+                            {resolveUserCountry(selectedUser, wallets.filter(w => w.uid === selectedUser.uid)).flag}{' '}
+                            {resolveUserCountry(selectedUser, wallets.filter(w => w.uid === selectedUser.uid)).name} (
+                            {resolveUserCountry(selectedUser, wallets.filter(w => w.uid === selectedUser.uid)).currency})
+                          </Badge>
+                        </div>
+                        <div className="flex flex-col sm:flex-row gap-3">
+                          <select
+                            value={overrideCountryCode}
+                            onChange={(e) => setOverrideCountryCode(e.target.value)}
+                            className="flex-1 h-11 bg-slate-900 border border-white/10 rounded-xl px-4 text-sm text-white outline-none focus:ring-2 focus:ring-blue-500/30"
+                          >
+                            {SENDER_COUNTRIES.map((c) => (
+                              <option key={c.code} value={c.code} className="bg-slate-900 text-white">
+                                {c.flag} {c.name} ({c.currency})
+                              </option>
+                            ))}
+                          </select>
+                          <Button
+                            type="button"
+                            onClick={handleOverrideCountry}
+                            disabled={savingCountry}
+                            className="h-11 px-5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold"
+                          >
+                            {savingCountry ? 'Saving...' : 'Override Country'}
+                          </Button>
+                        </div>
                       </div>
 
                       <div className="p-6 bg-white/5 rounded-3xl border border-white/5">
@@ -620,7 +899,7 @@ export default function AdminUsers() {
                           {wallets.filter(w => w.uid === selectedUser.uid).map(w => (
                             <div key={w.id} className="flex justify-between items-center p-3 bg-white/5 rounded-xl">
                               <span className="font-bold text-slate-300">{w.currency}</span>
-                              <span className="font-display font-bold text-lg">₫{w.balance.toLocaleString()}</span>
+                              <span className="font-display font-bold text-lg">{formatCurrencyAmount(w.balance, w.currency)} {w.currency}</span>
                             </div>
                           ))}
                           {wallets.filter(w => w.uid === selectedUser.uid).length === 0 && (
@@ -628,28 +907,50 @@ export default function AdminUsers() {
                           )}
                         </div>
                       </div>
+
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="w-full h-12 rounded-2xl border-white/10 bg-white/5 hover:bg-white/10 text-white font-bold"
+                        onClick={() => setIsModalOpen(false)}
+                      >
+                        <ArrowLeft className="w-4 h-4 mr-2" />
+                        {t('back', 'Back')}
+                      </Button>
                     </div>
                   )}
 
                   {modalMode === 'balance' && selectedUser && (
-                    <form onSubmit={handleUpdateBalance} className="space-y-6">
+                    <form key={selectedUser.uid} onSubmit={handleUpdateBalance} className="space-y-6">
                       <div className="p-4 bg-red-600/10 border border-red-600/20 rounded-2xl flex items-center gap-3">
                         <ShieldAlert className="w-5 h-5 text-red-500" />
                         <p className="text-xs text-red-400">{t('manual_balance_update_warning')}</p>
                       </div>
                       <div className="space-y-2">
                         <Label>{t('currency')}</Label>
-                        <select name="currency" className="w-full h-12 bg-white/5 border border-white/10 rounded-xl px-4 text-white outline-none focus:ring-2 focus:ring-red-500/20">
-                          <option value="VND">VND (Vietnamese Dong)</option>
-                          <option value="USD">USD (US Dollar)</option>
-                          <option value="BDT">BDT (Bangladeshi Taka)</option>
+                        <select
+                          name="currency"
+                          defaultValue={resolveUserCountry(selectedUser, wallets.filter(w => w.uid === selectedUser.uid)).currency}
+                          className="w-full h-12 bg-slate-900 border border-white/10 rounded-xl px-4 text-white outline-none focus:ring-2 focus:ring-red-500/20"
+                        >
+                          {SENDER_COUNTRIES.map((c) => (
+                            <option key={c.code} value={c.currency} className="bg-slate-900 text-white">
+                              {c.flag} {c.currency} — {c.name}
+                            </option>
+                          ))}
+                          <option value="USD" className="bg-slate-900 text-white">🪙 TC (Tuktak Coin)</option>
+                          {PAYOUT_CURRENCIES.map((p) => (
+                            <option key={p.code} value={p.code} className="bg-slate-900 text-white">
+                              {p.flag} {p.code} — {p.name}
+                            </option>
+                          ))}
                         </select>
                       </div>
                       <div className="space-y-2">
                         <Label>{t('update_type')}</Label>
-                        <select name="type" className="w-full h-12 bg-white/5 border border-white/10 rounded-xl px-4 text-white outline-none focus:ring-2 focus:ring-red-500/20">
-                          <option value="add">{t('add_to_current_balance')}</option>
-                          <option value="set">{t('set_absolute_balance')}</option>
+                        <select name="type" className="w-full h-12 bg-slate-900 border border-white/10 rounded-xl px-4 text-white outline-none focus:ring-2 focus:ring-red-500/20">
+                          <option value="add" className="bg-slate-900 text-white">{t('add_to_current_balance')}</option>
+                          <option value="set" className="bg-slate-900 text-white">{t('set_absolute_balance')}</option>
                         </select>
                       </div>
                       <div className="space-y-2">

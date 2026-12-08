@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { useUsdRates } from '../hooks/useUsdRates';
+import { formatCurrencyAmount, PAYOUT_CURRENCIES } from '../lib/currencyConfig';
 import { supabaseService, where } from '../lib/supabaseService';
 import { useTranslation } from 'react-i18next';
 import AdminLoginModal from './AdminLoginModal';
@@ -37,7 +39,8 @@ interface NavbarProps {
 }
 
 export default function Navbar({ onMenuClick }: NavbarProps) {
-  const { profile, logout } = useAuth();
+  const { profile, logout, userCountry, userCurrency, nationalityCurrency, setNationalityCurrency } = useAuth();
+  const { localToUsd, convert } = useUsdRates();
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const [logoClicks, setLogoClicks] = useState(0);
@@ -53,8 +56,11 @@ export default function Navbar({ onMenuClick }: NavbarProps) {
     return () => unsub();
   }, [profile?.uid]);
 
-  const vndBalance = wallets.find(w => w.currency === 'VND')?.balance || 0;
-  const usdBalance = wallets.find(w => w.currency === 'USD')?.balance || 0;
+  const localBalance = wallets.find(w => w.currency === userCurrency)?.balance || 0;
+  const tuktakCoinEquiv = localToUsd(localBalance, userCurrency);
+  const natMeta = PAYOUT_CURRENCIES.find((p) => p.code === nationalityCurrency) || PAYOUT_CURRENCIES[0];
+  const natWalletBalance = Number(wallets.find((w) => w.currency === natMeta.code)?.balance || 0);
+  const nationalityEquiv = localBalance > 0 ? convert(localBalance, userCurrency, natMeta.code) : natWalletBalance;
 
   useEffect(() => {
     const shown = sessionStorage.getItem('logo_animated');
@@ -129,22 +135,96 @@ export default function Navbar({ onMenuClick }: NavbarProps) {
           </Link>
         </div>
 
-        {/* Multi-currency Balance Display (Desktop & Tablet) */}
-        <div className="hidden sm:flex items-center gap-3 md:gap-6 px-3 md:px-6 py-1.5 bg-white/5 border border-white/10 rounded-full shrink min-w-0">
+        {/* Selected Country Balance + Tuktak Coin + Nationality Currency (Desktop & Tablet) */}
+        <div className="hidden sm:flex items-center gap-3 md:gap-4 px-3 md:px-4 py-1.5 bg-white/5 border border-white/10 rounded-full shrink min-w-0">
           <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[8px] md:text-[10px] font-bold text-slate-500 uppercase tracking-widest">VND</span>
-            <span className="text-xs md:text-sm font-display font-bold">₫{vndBalance.toLocaleString()}</span>
+            <span className="text-sm">{userCountry.flag}</span>
+            <span className="text-[8px] md:text-[10px] font-bold text-slate-400 uppercase tracking-widest">{userCurrency}</span>
+            <span className="text-xs md:text-sm font-mono font-bold tabular-nums">
+              {formatCurrencyAmount(localBalance, userCurrency)}
+            </span>
           </div>
           <div className="w-px h-3 md:h-4 bg-white/10 shrink-0" />
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[8px] md:text-[10px] font-bold text-slate-500 uppercase tracking-widest">USD</span>
-            <span className="text-xs md:text-sm font-display font-bold">${usdBalance.toLocaleString()}</span>
+          <div className="flex items-center gap-1.5 shrink-0" title="Tuktak Coin (TC)">
+            <span className="text-[8px] md:text-[10px] font-bold text-blue-400 uppercase tracking-widest">TC</span>
+            <span className="text-xs md:text-sm font-mono font-bold tabular-nums text-slate-200">
+              {tuktakCoinEquiv.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
           </div>
+          <div className="w-px h-3 md:h-4 bg-white/10 shrink-0" />
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              className="flex items-center gap-1.5 shrink-0 rounded-full px-1.5 py-0.5 hover:bg-white/10 transition-colors outline-none cursor-pointer"
+              title="Nationality Currency"
+            >
+              <span className="text-sm">{natMeta.flag}</span>
+              <span className="text-[8px] md:text-[10px] font-bold text-emerald-400 uppercase tracking-widest">{natMeta.code}</span>
+              <span className="text-xs md:text-sm font-mono font-bold tabular-nums text-slate-100">
+                {formatCurrencyAmount(nationalityEquiv, natMeta.code)}
+              </span>
+              <ChevronDown className="w-3 h-3 text-slate-400" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="bg-slate-900 border-white/10 text-white z-[60] min-w-[170px]" align="center">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-slate-400">
+                  {t('nationality_currency', 'Nationality Currency')}
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator className="bg-white/10" />
+                {PAYOUT_CURRENCIES.map((curr) => (
+                  <DropdownMenuItem
+                    key={curr.code}
+                    onClick={() => setNationalityCurrency(curr.code)}
+                    className={cn(
+                      "cursor-pointer focus:bg-white/5 flex items-center justify-between gap-2",
+                      natMeta.code === curr.code && "bg-emerald-500/10 text-emerald-400 font-bold"
+                    )}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span>{curr.flag}</span>
+                      <span>{curr.code}</span>
+                    </span>
+                    <span className="text-xs text-slate-400">{curr.symbol}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
 
         {/* Mobile Balance Display */}
-        <div className="flex sm:hidden items-center gap-2 px-2 py-1 bg-white/5 border border-white/10 rounded-full">
-          <span className="text-[10px] font-display font-bold">₫{vndBalance.toLocaleString()}</span>
+        <div className="flex sm:hidden items-center gap-1.5 px-2 py-1 bg-white/5 border border-white/10 rounded-full">
+          <span className="text-xs">{userCountry.flag}</span>
+          <span className="text-[10px] font-mono font-bold tabular-nums">
+            {formatCurrencyAmount(localBalance, userCurrency)}
+          </span>
+          <div className="w-px h-3 bg-white/10" />
+          <DropdownMenu>
+            <DropdownMenuTrigger className="flex items-center gap-1 outline-none cursor-pointer">
+              <span className="text-xs">{natMeta.flag}</span>
+              <span className="text-[10px] font-mono font-bold tabular-nums text-emerald-400">
+                {formatCurrencyAmount(nationalityEquiv, natMeta.code)}
+              </span>
+              <ChevronDown className="w-2.5 h-2.5 text-slate-400" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="bg-slate-900 border-white/10 text-white z-[60] min-w-[150px]" align="center">
+              {PAYOUT_CURRENCIES.map((curr) => (
+                <DropdownMenuItem
+                  key={curr.code}
+                  onClick={() => setNationalityCurrency(curr.code)}
+                  className={cn(
+                    "cursor-pointer focus:bg-white/5 flex items-center justify-between",
+                    natMeta.code === curr.code && "bg-emerald-500/10 text-emerald-400 font-bold"
+                  )}
+                >
+                  <span className="flex items-center gap-2">
+                    <span>{curr.flag}</span>
+                    <span>{curr.code}</span>
+                  </span>
+                  <span className="text-xs text-slate-400">{curr.symbol}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
 
         <div className="flex items-center gap-1 sm:gap-2 lg:gap-4 shrink-0">

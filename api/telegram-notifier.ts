@@ -54,8 +54,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const userName = record.user_name || record.userName || record.full_name || record.name || "Customer";
     const orderType = (record.type || record.order_type || "Transaction").replace('_', ' ').toUpperCase();
     const amount = record.amount || record.source_amount || record.total_amount || 0;
-    const currency = record.currency || (record.type?.includes('withdraw') ? 'BDT' : 'VND');
-    const country = record.country || record.target_country || "Bangladesh";
+    const currency = record.currency || (record.type?.includes('withdraw') ? 'BDT' : 'USD');
+    const country = record.country || record.target_country || "Global";
+    const usdAmount = record.usd_amount || record.usdAmount;
     const txId = record.id || record.uid || record.tx_id || "tx_" + Date.now();
     
     let bankInfo: any = {};
@@ -81,7 +82,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const message = `🚀 <b>New ${orderType} Received!</b>\n\n` +
                     `👤 <b>User:</b> ${userName}\n` +
                     `🌍 <b>Country:</b> ${country}\n` +
-                    `💰 <b>Amount:</b> ${Number(amount).toLocaleString()} ${currency}\n` +
+                    `💰 <b>Amount:</b> ${Number(amount).toLocaleString()} ${currency === 'USD' ? 'TC' : currency}` + (usdAmount ? ` (≈ ${Number(usdAmount).toFixed(2)} TC)` : '') + `\n` +
                     (record.target_currency && record.target_amount ? `🎯 <b>Target:</b> ${Number(record.target_amount).toLocaleString()} ${record.target_currency}\n` : '') +
                     `💳 <b>Method:</b> ${bankName}\n` +
                     `🔢 <b>Number:</b> <code>${accNumber}</code>\n` +

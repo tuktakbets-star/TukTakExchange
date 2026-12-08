@@ -30,6 +30,7 @@ import { Label } from '@/components/ui/label';
 import { ImageViewer } from '@/components/ImageViewer';
 
 import { useNavigate } from 'react-router-dom';
+import { SENDER_COUNTRIES, PAYOUT_CURRENCIES, formatCurrencyAmount } from '@/lib/currencyConfig';
 
 export default function OperatorWallet() {
   const navigate = useNavigate();
@@ -64,7 +65,11 @@ export default function OperatorWallet() {
 
     // Subscribe to operator doc
     const unsubOp = supabaseService.subscribeToDocument('sub_admins', session.id, (data) => {
-      if (data) setOperator(data);
+      if (data) {
+        setOperator(data);
+        const cur = data.balanceType || data.balance_type;
+        if (cur) setRequestForm(prev => ({ ...prev, balanceType: cur }));
+      }
     });
 
     // Subscribe to wallet transactions
@@ -181,6 +186,8 @@ export default function OperatorWallet() {
     </div>;
   }
 
+  const opCurrency = operator?.balanceType || operator?.balance_type || 'VND';
+
   return (
     <div className="space-y-8 pb-20">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -209,7 +216,7 @@ export default function OperatorWallet() {
                       <span className="text-[10px] sm:text-xs font-black text-slate-500 uppercase tracking-[0.2em] sm:tracking-[0.3em]">Current Working Balance</span>
                    </div>
                    <div className="flex items-baseline gap-2">
-                     <span className="text-3xl sm:text-6xl font-black text-white tracking-tighter shadow-blue-500/20">{operator?.balanceType === 'BDT' ? '৳' : operator?.balanceType === 'USDT' ? '$' : '₫'}{(flow.credit - flow.debit).toLocaleString()}</span>
+                     <span className="text-3xl sm:text-6xl font-black text-white tracking-tighter shadow-blue-500/20">{formatCurrencyAmount(flow.credit - flow.debit, opCurrency)} {opCurrency}</span>
                    </div>
                    <div className="inline-flex items-center gap-2 px-3 py-1 bg-green-500/10 border border-green-500/20 rounded-full">
                       <ShieldCheck className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-green-500" />
@@ -259,11 +266,11 @@ export default function OperatorWallet() {
                  <div className="space-y-2">
                     <div className="flex justify-between items-center">
                        <span className="text-white/60 text-[10px] sm:text-xs font-bold tracking-tight">Total Credit (+)</span>
-                       <span className="text-base sm:text-lg font-black text-white">+{operator?.balanceType || '₫'}{flow.credit.toLocaleString()}</span>
+                       <span className="text-base sm:text-lg font-black text-white">+{formatCurrencyAmount(flow.credit, opCurrency)} {opCurrency}</span>
                     </div>
                     <div className="flex justify-between items-center pt-2 border-t border-white/10">
                        <span className="text-white/60 text-[10px] sm:text-xs font-bold tracking-tight">Total Debit (-)</span>
-                       <span className="text-base sm:text-lg font-black text-white">-{operator?.balanceType || '₫'}{flow.debit.toLocaleString()}</span>
+                       <span className="text-base sm:text-lg font-black text-white">-{formatCurrencyAmount(flow.debit, opCurrency)} {opCurrency}</span>
                     </div>
                  </div>
               </div>
@@ -346,7 +353,7 @@ export default function OperatorWallet() {
                             <span className={cn(
                                isCredit ? "text-green-500" : "text-red-500"
                             )}>
-                               {isCredit ? '+' : '-'}{operator?.balanceType === 'BDT' ? '৳' : operator?.balanceType === 'USDT' ? '$' : '₫'}{Number(tx.amount || 0).toLocaleString()}
+                               {isCredit ? '+' : '-'}{formatCurrencyAmount(Number(tx.amount || 0), tx.currency || opCurrency)} {tx.currency || opCurrency}
                             </span>
                          </td>
                          <td className="px-6 py-4">
@@ -373,7 +380,7 @@ export default function OperatorWallet() {
                             )}
                          </td>
                          <td className="px-6 py-4 text-right">
-                             <span className="font-black text-white">{operator?.balanceType === 'BDT' ? '৳' : operator?.balanceType === 'USDT' ? '$' : '₫'}{(tx.balanceAfter || 0).toLocaleString()}</span>
+                             <span className="font-black text-white">{formatCurrencyAmount(tx.balanceAfter || 0, tx.currency || opCurrency)} {tx.currency || opCurrency}</span>
                          </td>
                       </tr>
                       );
@@ -393,7 +400,7 @@ export default function OperatorWallet() {
           setRequestForm({
             amount: '',
             country: 'Bangladesh',
-            balanceType: 'VND',
+            balanceType: opCurrency,
             accountType: 'Bkash',
             withdrawalAccountName: '',
             withdrawalAccountNumber: '',
@@ -435,11 +442,16 @@ export default function OperatorWallet() {
                     <select 
                       value={requestForm.country}
                       onChange={(e) => setRequestForm(prev => ({ ...prev, country: e.target.value }))}
-                      className="w-full h-12 bg-white/5 border-white/10 px-4 rounded-xl text-xs font-bold appearance-none transition-all focus:ring-blue-500"
+                      className="w-full h-12 bg-[#161b22] border border-white/10 px-4 rounded-xl text-xs font-bold appearance-none transition-all focus:ring-blue-500 text-white"
                     >
                       <option value="Bangladesh">Bangladesh</option>
-                      <option value="Vietnam">Vietnam</option>
                       <option value="India">India</option>
+                      <option value="Pakistan">Pakistan</option>
+                      <option value="Nepal">Nepal</option>
+                      {SENDER_COUNTRIES.map((c) => (
+                        <option key={c.code} value={c.name}>{c.name}</option>
+                      ))}
+                      <option value="Global">Global</option>
                     </select>
                   </div>
                   <div className="space-y-2">
@@ -447,17 +459,21 @@ export default function OperatorWallet() {
                     <select 
                       value={requestForm.balanceType}
                       onChange={(e) => setRequestForm(prev => ({ ...prev, balanceType: e.target.value }))}
-                      className="w-full h-12 bg-white/5 border-white/10 px-4 rounded-xl text-xs font-bold appearance-none transition-all focus:ring-blue-500"
+                      className="w-full h-12 bg-[#161b22] border border-white/10 px-4 rounded-xl text-xs font-bold appearance-none transition-all focus:ring-blue-500 text-white"
                     >
-                      <option value="VND">VND Wallet</option>
-                      <option value="BDT">BDT Wallet</option>
-                      <option value="USDT">USDT Wallet</option>
+                      <option value="USD">🪙 TC (Tuktak Coin)</option>
+                      {SENDER_COUNTRIES.map((c) => (
+                        <option key={c.currency} value={c.currency}>{c.currency} Wallet ({c.name})</option>
+                      ))}
+                      {PAYOUT_CURRENCIES.map((p) => (
+                        <option key={p.code} value={p.code}>{p.code} Wallet ({p.name})</option>
+                      ))}
                     </select>
                   </div>
                 </div>
 
                 <div className="space-y-2">
-                  <Label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Amount ({requestForm.balanceType})</Label>
+                  <Label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Amount ({requestForm.balanceType === 'USD' ? 'TC' : requestForm.balanceType})</Label>
                   <Input 
                     type="number"
                     placeholder="0.00"
@@ -681,7 +697,7 @@ export default function OperatorWallet() {
                    </div>
                    <div className="space-y-4">
                      <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1 italic">Amount</p>
-                     <p className="text-sm font-black text-white italic">{operator?.balanceType === 'BDT' ? '৳' : operator?.balanceType === 'USDT' ? '$' : '₫'}{Number(selectedTx?.amount || 0).toLocaleString()}</p>
+                     <p className="text-sm font-black text-white italic">{formatCurrencyAmount(Number(selectedTx?.amount || 0), selectedTx?.currency || opCurrency)} {selectedTx?.currency || opCurrency}</p>
                    </div>
               </div>
 

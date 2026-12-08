@@ -158,6 +158,270 @@ async function startServer() {
     }
   });
 
+  // Admin override user country & wallet currency route
+  app.post("/api/admin/override-country", async (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || "");
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (!token) {
+        return res.status(401).json({ success: false, error: "Unauthorized" });
+      }
+
+      const { data: authData, error: authErr } = await supabase.auth.getUser(token);
+      const caller = authData?.user;
+      if (authErr || !caller) {
+        return res.status(401).json({ success: false, error: "Invalid session token" });
+      }
+
+      const adminEmails = new Set([
+        "tuktakbets@gmail.com",
+        "shohagrana284650@gmail.com",
+        "shohagrana28465@gmail.com",
+        "shohagrana84650@gmail.com",
+        "shohagrana4650@gmail.com",
+        "shohagrana650@gmail.com",
+        "shohagrana60@gmail.com",
+      ]);
+
+      let isCallerAdmin = adminEmails.has((caller.email || "").toLowerCase());
+      if (!isCallerAdmin) {
+        const { data: callerRow } = await supabase
+          .from("users")
+          .select("role")
+          .eq("uid", caller.id)
+          .maybeSingle();
+        isCallerAdmin = callerRow?.role === "admin";
+      }
+
+      if (!isCallerAdmin) {
+        return res.status(403).json({ success: false, error: "Forbidden: Admin access required" });
+      }
+
+      const { targetUid, countryCode, country, currency } = req.body || {};
+      if (!targetUid || !countryCode || !country || !currency) {
+        return res.status(400).json({ success: false, error: "Missing required country fields" });
+      }
+
+      const { data: existingUser, error: fetchErr } = await supabase
+        .from("users")
+        .select("uid, kyc_data")
+        .eq("uid", targetUid)
+        .maybeSingle();
+
+      if (fetchErr || !existingUser) {
+        return res.status(404).json({ success: false, error: fetchErr?.message || "User not found" });
+      }
+
+      const existingKycData =
+        existingUser.kyc_data && typeof existingUser.kyc_data === "object"
+          ? existingUser.kyc_data
+          : {};
+
+      const mergedKycData = {
+        ...existingKycData,
+        country_code: countryCode,
+        countryCode,
+        country,
+        currency,
+        country_locked: true,
+        countryLocked: true,
+        country_updated_at: new Date().toISOString(),
+      };
+
+      const { data: updatedUser, error: updateErr } = await supabase
+        .from("users")
+        .update({ kyc_data: mergedKycData })
+        .eq("uid", targetUid)
+        .select("uid, kyc_data")
+        .maybeSingle();
+
+      if (updateErr || !updatedUser) {
+        return res.status(500).json({
+          success: false,
+          error: updateErr?.message || "Failed to update user country in database",
+        });
+      }
+
+      // Ensure target currency wallet exists
+      const targetWalletId = `${targetUid}_${currency}`;
+      const { data: existingWallet } = await supabase
+        .from("wallets")
+        .select("id")
+        .eq("id", targetWalletId)
+        .maybeSingle();
+
+      if (!existingWallet) {
+        await supabase.from("wallets").insert({
+          id: targetWalletId,
+          uid: targetUid,
+          currency,
+          balance: 0,
+        });
+      }
+
+      return res.json({ success: true, kycData: mergedKycData });
+    } catch (err: any) {
+      console.error("❌ Error overriding user country:", err);
+      return res.status(500).json({ success: false, error: err?.message || "Internal server error" });
+    }
+  });
+
+  // Fast lightweight users + wallets list for AdminUsers (avoids downloading MBs of base64 images on list load)
+  let cachedUserSummaryCols: string[] | null = null;
+  app.get("/api/admin/users-list", async (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || "");
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (!token) {
+        return res.status(401).json({ success: false, error: "Unauthorized" });
+      }
+
+      const { data: authData, error: authErr } = await supabase.auth.getUser(token);
+      const caller = authData?.user;
+      if (authErr || !caller) {
+        return res.status(401).json({ success: false, error: "Invalid session token" });
+      }
+
+      const adminEmails = new Set([
+        "tuktakbets@gmail.com",
+        "shohagrana284650@gmail.com",
+        "shohagrana28465@gmail.com",
+        "shohagrana84650@gmail.com",
+        "shohagrana4650@gmail.com",
+        "shohagrana650@gmail.com",
+        "shohagrana60@gmail.com",
+      ]);
+
+      let isCallerAdmin = adminEmails.has((caller.email || "").toLowerCase());
+      if (!isCallerAdmin) {
+        const { data: callerRow } = await supabase
+          .from("users")
+          .select("role")
+          .eq("uid", caller.id)
+          .maybeSingle();
+        isCallerAdmin = callerRow?.role === "admin";
+      }
+
+      if (!isCallerAdmin) {
+        return res.status(403).json({ success: false, error: "Forbidden: Admin access required" });
+      }
+
+      let cols = cachedUserSummaryCols
+        ? [...cachedUserSummaryCols]
+        : [
+            "uid",
+            "email",
+            "display_name",
+            "full_name",
+            "phone_number",
+            "account_number",
+            "passport_number",
+            "role",
+            "status",
+            "kyc_status",
+            "created_at",
+            "kyc_country_code:kyc_data->>countryCode",
+            "kyc_country_code_alt:kyc_data->>country_code",
+            "kyc_country:kyc_data->>country",
+            "kyc_currency:kyc_data->>currency",
+          ];
+
+      const walletsPromise = supabase
+        .from("wallets")
+        .select("id, uid, currency, balance, pending_locked");
+
+      let usersRows: any[] = [];
+      let usersErr: any = null;
+
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const { data, error } = await supabase
+          .from("users")
+          .select(cols.join(","))
+          .order("created_at", { ascending: false });
+
+        if (!error) {
+          usersRows = data || [];
+          usersErr = null;
+          cachedUserSummaryCols = cols;
+          break;
+        }
+
+        const msg = String(error.message || "");
+        const colMatch =
+          msg.match(/column\s+(?:users\.)?"?([a-zA-Z0-9_]+)"?\s+does not exist/i) ||
+          msg.match(/Could not find the '([^']+)' column/i);
+
+        if (colMatch?.[1]) {
+          const badCol = colMatch[1];
+          if (badCol === "kyc_data") {
+            cols = cols.filter((c) => !c.includes("kyc_data"));
+          } else {
+            cols = cols.filter((c) => c !== badCol && !c.startsWith(`${badCol}:`));
+          }
+          usersErr = error;
+          continue;
+        }
+
+        usersErr = error;
+        break;
+      }
+
+      if (usersErr) {
+        return res.status(500).json({ success: false, error: usersErr.message });
+      }
+
+      const { data: walletsRows, error: walletsErr } = await walletsPromise;
+      if (walletsErr) {
+        console.warn("Wallets query warning in /api/admin/users-list:", walletsErr.message);
+      }
+
+      const users = usersRows.map((u: any) => {
+        const countryCode = u.country_code || u.kyc_country_code || u.kyc_country_code_alt || undefined;
+        const country = u.country || u.kyc_country || undefined;
+        const currency = u.currency || u.kyc_currency || undefined;
+        const hasCountry = Boolean(countryCode || country || currency);
+        return {
+          uid: u.uid,
+          email: u.email,
+          displayName: u.display_name || u.full_name || "",
+          fullName: u.full_name || u.display_name || "",
+          phoneNumber: u.phone_number || "",
+          accountNumber: u.account_number || "",
+          passportNumber: u.passport_number || "",
+          role: u.role || "user",
+          status: u.status || "active",
+          kycStatus: u.kyc_status || "none",
+          createdAt: u.created_at,
+          ...(countryCode ? { countryCode, country_code: countryCode } : {}),
+          ...(country ? { country } : {}),
+          ...(currency ? { currency } : {}),
+          ...(hasCountry
+            ? {
+                kycData: {
+                  ...(countryCode ? { countryCode } : {}),
+                  ...(country ? { country } : {}),
+                  ...(currency ? { currency } : {}),
+                },
+              }
+            : {}),
+        };
+      });
+
+      const wallets = (walletsRows || []).map((w: any) => ({
+        id: w.id,
+        uid: w.uid,
+        currency: w.currency,
+        balance: Number(w.balance || 0),
+        pendingLocked: Number(w.pending_locked || 0),
+      }));
+
+      return res.json({ success: true, users, wallets });
+    } catch (err: any) {
+      console.error("❌ Error in /api/admin/users-list:", err);
+      return res.status(500).json({ success: false, error: err?.message || "Internal server error" });
+    }
+  });
+
   // Helper to resolve user record from Account Number, Phone Number, or Email
   const resolveUserByIdentifier = async (rawIdentifier: string): Promise<{ uid: string; email: string; displayName: string } | null> => {
     const clean = (rawIdentifier || "").trim();

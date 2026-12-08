@@ -34,8 +34,11 @@ import {
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { supabaseService, where, orderBy } from '@/lib/supabaseService';
+import { useUsdRates } from '@/hooks/useUsdRates';
+import { formatCurrencyAmount, roundByCurrency } from '@/lib/currencyConfig';
 
 export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_money' | 'cash_in' }) {
+  const { usdRates, convert } = useUsdRates();
   const navigate = useNavigate();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('pending');
@@ -62,12 +65,14 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
   const [adminPaymentQrFile, setAdminPaymentQrFile] = useState<File | null>(null);
   const [adminPaymentQrPreview, setAdminPaymentQrPreview] = useState<string | null>(null);
   const [configuredBanks, setConfiguredBanks] = useState<any[]>([]);
+  const [addMoneyConfig, setAddMoneyConfig] = useState<any>(null);
 
   useEffect(() => {
     // Sync configurations
     const unsubSettings = supabaseService.subscribeToCollection('admin_settings', [], (data) => {
       const amInfo = data.find((s: any) => s.key === 'add_money_settings');
       if (amInfo && amInfo.value) {
+        setAddMoneyConfig(amInfo.value);
         if (amInfo.value.banks) {
           setConfiguredBanks(amInfo.value.banks);
         }
@@ -80,6 +85,15 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
       unsubSettings();
     };
   }, [isPaymentInfoModalOpen]);
+
+  const getConfiguredBanksForOrder = (order: any) => {
+    const curr = String(order?.currency || '').toUpperCase();
+    const countryBanks = addMoneyConfig?.countries?.[curr]?.banks;
+    if (Array.isArray(countryBanks) && countryBanks.length > 0) return countryBanks;
+    const allCountryBanks = Object.values(addMoneyConfig?.countries || {}).flatMap((c: any) => c?.banks || []);
+    if (allCountryBanks.length > 0) return allCountryBanks;
+    return addMoneyConfig?.banks || [];
+  };
 
   const handleToggleSystem = async (sys: 'system1' | 'system2') => {
     setActiveSystem(sys);
@@ -210,12 +224,16 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
     
     // Check if operator has enough balance before accepting/claiming
     const amount = Number(selectedOrder.amount || 0);
-    const saBalance = Number(operator?.walletBalance || 0);
+    const txCurr = String(selectedOrder.currency || 'USD').toUpperCase();
+    const opCurr = String(operator?.balanceType || operator?.balance_type || 'VND').toUpperCase();
+    const requiredInOpCurr = roundByCurrency(convert(amount, txCurr, opCurr), opCurr);
+    const saBalance = Number(operator?.walletBalance ?? operator?.wallet_balance ?? 0);
     
-    if (saBalance < amount) {
-      toast.error(`Insufficient balance to claim this order! You need ₫${amount.toLocaleString()}, but have ₫${saBalance.toLocaleString()}.`, {
-        duration: 5000
-      });
+    if (saBalance < requiredInOpCurr) {
+      toast.error(
+        `Insufficient balance to claim this order! You need ${formatCurrencyAmount(requiredInOpCurr, opCurr)} ${opCurr}, but have ${formatCurrencyAmount(saBalance, opCurr)} ${opCurr}.`,
+        { duration: 5000 }
+      );
       setIsAcceptConfirmOpen(false);
       return;
     }
@@ -243,6 +261,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
         setIsAcceptConfirmOpen(false);
         
         if (actualStatus === 'waiting_payment_info') {
+          setConfiguredBanks(getConfiguredBanksForOrder(selectedOrder));
           setAdminBankName('');
           setAdminAccountHolder('');
           setAdminAccountNumber('');
@@ -314,9 +333,13 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
     
     try {
       const amount = Number(selectedOrder.amount || 0);
+      const txCurr = String(selectedOrder.currency || 'USD').toUpperCase();
+      const opCurr = String(operator?.balanceType || operator?.balance_type || 'VND').toUpperCase();
+      const deductInOpCurr = roundByCurrency(convert(amount, txCurr, opCurr), opCurr);
+      const currentSaBal = Number(operator?.walletBalance ?? operator?.wallet_balance ?? 0);
       
       // Check if operator has enough balance
-      if (Number(operator?.walletBalance || 0) < amount) {
+      if (currentSaBal < deductInOpCurr) {
         toast.error('Insufficient working balance! Please refill your wallet.', { id: 'paid' });
         setIsSubmitting(false);
         return;
@@ -329,19 +352,20 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
       
       // AUTO-COMPLETE Workflow for Add Money / Cash In
       // 1. Update User Balance (Increase)
-      const uRes = await supabaseService.updateWalletBalance(selectedOrder.uid, selectedOrder.currency, amount, 0);
+      const uRes = await supabaseService.updateWalletBalance(selectedOrder.uid, txCurr, amount, 0);
 
       if (!uRes) {
         setIsSubmitting(false);
         return; // supabaseService.updateWalletBalance already shows toast error via updateDocument
       }
 
-      // 2. Update Sub-Admin Balance (Deduct Order Amount)
-      const currentSaBal = Number(operator.walletBalance || 0);
-      const balanceAfterDeduction = currentSaBal - amount;
+      // 2. Update Sub-Admin Balance (Deduct Order Amount in Operator's Currency)
+      const balanceAfterDeduction = roundByCurrency(currentSaBal - deductInOpCurr, opCurr);
       
       const saRes = await supabaseService.updateDocument('sub_admins', operator.id, {
+        walletBalance: balanceAfterDeduction,
         wallet_balance: balanceAfterDeduction,
+        ...(opCurr === 'VND' ? { vndBalance: balanceAfterDeduction, vnd_balance: balanceAfterDeduction } : {}),
         updated_at: new Date().toISOString()
       });
 
@@ -350,12 +374,13 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
         return;
       }
 
-      // 3. Record transaction with proof_url (Deduction of the full amount)
+      // 3. Record transaction with proof_url (Deduction of the converted amount)
       await supabaseService.addDocument('sub_admin_wallet_transactions', {
         sub_admin_id: operator.id,
         type: 'debit',
-        amount: amount,
-        reason: `Order #${selectedOrder.id} finalized (Deduction)`,
+        amount: deductInOpCurr,
+        currency: opCurr,
+        reason: `Order #${selectedOrder.id} finalized (${formatCurrencyAmount(amount, txCurr)} ${txCurr})`,
         order_id: selectedOrder.id,
         balance_after: balanceAfterDeduction,
         created_at: new Date().toISOString(),
@@ -363,7 +388,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
       });
 
       // 3.1 Process Commission (This adds commission to the balanceAfterDeduction)
-      await supabaseService.processSubAdminCommission(selectedOrder, balanceAfterDeduction);
+      await supabaseService.processSubAdminCommission(selectedOrder, balanceAfterDeduction, usdRates);
       const txRes = await supabaseService.updateDocument('transactions', selectedOrder.id, {
         status: 'completed',
         admin_proof: adminProofUrl || null,
@@ -386,6 +411,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
         order_id: selectedOrder.id,
         user_id: selectedOrder.uid,
         amount: amount,
+        currency: txCurr,
         status: 'completed',
         timestamp: new Date().toISOString()
       });
@@ -543,7 +569,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                     </td>
                     <td className="px-6 py-5">
                        <div className="flex flex-col">
-                         <span className="text-xl font-black text-white">{(order.currency === 'VND' || order.type === 'cash_in' || order.type === 'add_money') ? '₫' : order.currency === 'USDT' ? '$' : '৳'}{order.amount}</span>
+                         <span className="text-xl font-black text-white">{formatCurrencyAmount(order.amount, order.currency || 'USD')} {order.currency || ''}</span>
                          <span className="text-[10px] font-bold text-slate-500 mt-1 uppercase tracking-widest">{order.method || order.paymentMethod}</span>
                          {order.source_info && <span className="text-[9px] text-blue-500 font-bold mt-1">From: {order.source_info}</span>}
                        </div>
@@ -575,7 +601,9 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                     <td className="px-6 py-5">
                        <div className="flex flex-col">
                          {order.commission_amount || order.commissionAmount ? (
-                           <span className="text-green-500 font-bold">₫{(order.commission_amount || order.commissionAmount).toLocaleString()}</span>
+                           <span className="text-green-500 font-bold">
+                             {formatCurrencyAmount(order.commission_amount || order.commissionAmount, order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'VND')}
+                           </span>
                          ) : (
                            <span className="text-slate-500 text-xs">-</span>
                          )}
@@ -602,6 +630,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                              <Button 
                                onClick={() => {
                                  setSelectedOrder(order);
+                                 setConfiguredBanks(getConfiguredBanksForOrder(order));
                                  setAdminBankName('');
                                  setAdminAccountHolder('');
                                  setAdminAccountNumber('');
@@ -756,10 +785,10 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                 <div className="flex justify-between items-end border-t border-white/5 pt-4">
                   <div>
                     <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Amount</p>
-                    <p className="text-xl font-black text-white">{(order.currency === 'VND' || order.type === 'cash_in' || order.type === 'add_money') ? '₫' : order.currency === 'USDT' ? '$' : '৳'}{order.amount}</p>
+                    <p className="text-xl font-black text-white">{formatCurrencyAmount(order.amount, order.currency || 'USD')} {order.currency || ''}</p>
                     {(order.commission_amount || order.commissionAmount) && (
                       <p className="text-[10px] text-green-500 font-bold mt-1 uppercase tracking-tighter">
-                        Earned: ₫{(order.commission_amount || order.commissionAmount).toLocaleString()}
+                        Earned: {formatCurrencyAmount(order.commission_amount || order.commissionAmount, order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'VND')}
                       </p>
                     )}
                   </div>
@@ -912,7 +941,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
           <div className="p-6 bg-[#0d1117] flex justify-between items-center">
              <div className="flex flex-col">
                <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">User Paid Amount</span>
-               <span className="text-2xl font-black text-white">{(selectedOrder?.currency === 'VND' || selectedOrder?.type === 'cash_in' || selectedOrder?.type === 'add_money') ? '₫' : selectedOrder?.currency === 'USDT' ? '$' : '৳'}{selectedOrder?.amount}</span>
+               <span className="text-2xl font-black text-white">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
              </div>
              <div className="flex gap-3">
                 <Button 
@@ -1004,7 +1033,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
               <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-3">
                 <div className="flex justify-between items-center group">
                   <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Amount Expected</span>
-                  <span className="text-lg font-black text-white">{selectedOrder?.currency === 'VND' ? '₫' : '৳'}{selectedOrder?.amount}</span>
+                  <span className="text-lg font-black text-white">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
                 </div>
                 
                 <div className="pt-3 border-t border-white/5">
@@ -1057,7 +1086,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
               <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-4">
                  <div className="flex justify-between items-center text-sm">
                    <span className="text-slate-500 font-bold uppercase tracking-widest text-[10px]">User to Receive:</span>
-                   <span className="text-white font-black text-lg">{(selectedOrder?.currency === 'VND' || selectedOrder?.type === 'add_money' || selectedOrder?.type === 'cash_in') ? '₫' : selectedOrder?.currency === 'USDT' ? '$' : '৳'}{selectedOrder?.amount}</span>
+                   <span className="text-white font-black text-lg">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
                  </div>
               </div>
 

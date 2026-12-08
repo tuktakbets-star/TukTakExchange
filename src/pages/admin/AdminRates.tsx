@@ -21,16 +21,34 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ConfirmModal } from '@/components/ConfirmModal';
+import { useUsdRates } from '@/hooks/useUsdRates';
+import {
+  SENDER_COUNTRIES,
+  PAYOUT_CURRENCIES,
+  ALL_CURRENCIES,
+  DEFAULT_USD_RATES,
+  convertViaUsd,
+  getCurrencySymbol,
+  formatCurrencyAmount
+} from '@/lib/currencyConfig';
 
 export default function AdminRates() {
   const { t } = useTranslation();
+  const { usdRates, globalSettingsDoc } = useUsdRates();
   const [rates, setRates] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [calcAmount, setCalcAmount] = useState<number>(1000000);
+  const [hubRates, setHubRates] = useState<Record<string, number>>(DEFAULT_USD_RATES);
+  const [savingHub, setSavingHub] = useState(false);
+  const [calcSource, setCalcSource] = useState<string>('SAR');
+  const [calcAmount, setCalcAmount] = useState<number>(100);
   const [calcTarget, setCalcTarget] = useState('BDT');
 
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [confirmConfig, setConfirmConfig] = useState<any>(null);
+
+  useEffect(() => {
+    setHubRates(prev => ({ ...DEFAULT_USD_RATES, ...prev, ...usdRates }));
+  }, [usdRates]);
 
   useEffect(() => {
     const unsubRates = supabaseService.subscribeToCollection('rates', [], (data) => {
@@ -40,6 +58,39 @@ export default function AdminRates() {
     });
     return () => unsubRates();
   }, []);
+
+  const handleSaveUsdHub = async () => {
+    setSavingHub(true);
+    try {
+      const cleanedRates: Record<string, number> = { USD: 1, USDT: 1 };
+      Object.values(ALL_CURRENCIES).forEach(c => {
+        const val = Number(hubRates[c.code] || DEFAULT_USD_RATES[c.code] || 1);
+        cleanedRates[c.code] = val > 0 ? val : (DEFAULT_USD_RATES[c.code] || 1);
+      });
+
+      if (globalSettingsDoc?.id) {
+        await supabaseService.updateDocument('admin_settings', globalSettingsDoc.id, {
+          value: {
+            ...(globalSettingsDoc.value || {}),
+            usdRates: cleanedRates
+          },
+          updated_at: new Date().toISOString()
+        });
+      } else {
+        await supabaseService.addDocument('admin_settings', {
+          key: 'global_settings',
+          value: { usdRates: cleanedRates },
+          updated_at: new Date().toISOString()
+        });
+      }
+      toast.success('Universal TC (Tuktak Coin) Hub rates saved!');
+    } catch (err) {
+      console.error('TC Hub save error:', err);
+      toast.error('Failed to save TC Hub rates');
+    } finally {
+      setSavingHub(false);
+    }
+  };
 
   const [tieredRates, setTieredRates] = useState<any[]>([{ min: 0, max: 0, rate: 0 }]);
   const [tieredFees, setTieredFees] = useState<any[]>([{ min: 0, max: 0, fee: 0, type: 'percent' as 'percent' | 'flat' }]);
@@ -80,7 +131,7 @@ export default function AdminRates() {
           withdraw_fee: withdrawFee,
           recharge_fee: rechargeFee
         });
-        if (!res.id) throw new Error('Failed to add document');
+        if (!res) throw new Error('Failed to add document');
         toast.success(t('new_rate_added'));
         (e.target as HTMLFormElement).reset();
         setTieredRates([{ min: 0, max: 0, rate: 0 }]);
@@ -128,17 +179,31 @@ export default function AdminRates() {
   const selectedRateDoc = rates.find(r => r.target?.toUpperCase() === calcTarget?.toUpperCase());
   const selectedTieredRates = Array.isArray(selectedRateDoc?.tiered_rates) ? selectedRateDoc.tiered_rates : 
                               (Array.isArray(selectedRateDoc?.tieredRates) ? selectedRateDoc.tieredRates : []);
-  
-  const applicableTierForCalc = selectedTieredRates.find((t: any) => {
-    const min = Number(t.min) || 0;
-    const max = Number(t.max) || 0;
-    return calcAmount >= min && (max === 0 || calcAmount <= max);
+
+  const calcUsdAmount = calcSource === 'USD' ? calcAmount : (calcAmount / (Number(hubRates[calcSource]) || 1));
+  const applicableTierForCalc = selectedTieredRates.find((tier: any) => {
+    const tierIsUsd = tier.currency === 'USD' || selectedRateDoc?.base === 'USD';
+    const checkVal = tierIsUsd ? calcUsdAmount : calcAmount;
+    const min = Number(tier.min) || 0;
+    const max = Number(tier.max) || 0;
+    return checkVal >= min && (max === 0 || checkVal <= max);
   });
-  
-  const currentRate = applicableTierForCalc && Number(applicableTierForCalc.rate) > 0 
-                     ? Number(applicableTierForCalc.rate) 
-                     : (Number(selectedRateDoc?.rate) || 0);
-  const result = currentRate > 0 ? calcAmount / currentRate : 0;
+
+  const effectiveTargetPerUsd =
+    applicableTierForCalc && Number(applicableTierForCalc.rate) > 0 && (applicableTierForCalc.currency === 'USD' || selectedRateDoc?.base === 'USD')
+      ? Number(applicableTierForCalc.rate)
+      : (Number(hubRates[calcTarget]) || DEFAULT_USD_RATES[calcTarget] || 1);
+
+  const effectiveHubRates = {
+    ...hubRates,
+    [calcTarget]: effectiveTargetPerUsd
+  };
+
+  const result = calcSource === 'VND' && applicableTierForCalc && applicableTierForCalc.currency !== 'USD' && selectedRateDoc?.base !== 'USD' && Number(applicableTierForCalc.rate) > 0
+    ? calcAmount / Number(applicableTierForCalc.rate)
+    : convertViaUsd(calcAmount, calcSource, calcTarget, effectiveHubRates);
+
+  const crossRateDisplay = calcAmount > 0 ? result / calcAmount : 0;
 
   return (
     <div className="space-y-10">
@@ -148,6 +213,75 @@ export default function AdminRates() {
           <p className="text-slate-400 mt-1">{t('realTimeStats')}</p>
         </div>
       </div>
+
+      {/* Universal 1 TC = 1 Tuktak Coin Hub */}
+      <Card className="glass-dark border-white/10 rounded-[2.5rem] p-8">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 bg-amber-500/10 rounded-2xl flex items-center justify-center text-amber-400">
+              <Globe className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-xl font-display font-bold">Universal Rate Hub (1 TC = 1 Tuktak Coin)</h3>
+              <p className="text-xs text-slate-400 mt-0.5">Set how many units of each currency equal 1 Tuktak Coin (TC). All wallets & transfers convert through this hub.</p>
+            </div>
+          </div>
+          <Button
+            onClick={handleSaveUsdHub}
+            disabled={savingHub}
+            className="h-12 px-6 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded-2xl shadow-lg shadow-amber-500/20"
+          >
+            <Save className="w-4 h-4 mr-2" />
+            {savingHub ? 'Saving...' : 'Save TC Hub Rates'}
+          </Button>
+        </div>
+
+        <div className="space-y-6">
+          <div>
+            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-3">10 Sender Countries (1 TC = ?)</p>
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+              {SENDER_COUNTRIES.map((c) => (
+                <div key={c.code} className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-bold">{c.flag} {c.currency}</span>
+                    <span className="text-[10px] text-slate-500 truncate max-w-[90px]">{c.name}</span>
+                  </div>
+                  <Input
+                    type="number"
+                    step="any"
+                    value={hubRates[c.currency] ?? DEFAULT_USD_RATES[c.currency]}
+                    onChange={(e) => setHubRates(prev => ({ ...prev, [c.currency]: parseFloat(e.target.value) || 0 }))}
+                    className="h-10 bg-black/30 border-white/10 rounded-xl font-mono font-bold text-sm"
+                  />
+                  <p className="text-[10px] text-slate-500">1 TC = {hubRates[c.currency] ?? DEFAULT_USD_RATES[c.currency]} {c.currency}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-3">4 Payout Destinations (1 TC = ?)</p>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              {PAYOUT_CURRENCIES.map((c) => (
+                <div key={c.code} className="p-4 rounded-2xl bg-emerald-500/5 border border-emerald-500/20 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-bold text-emerald-400">{c.flag} {c.code}</span>
+                    <span className="text-[10px] text-slate-400 truncate">{c.name}</span>
+                  </div>
+                  <Input
+                    type="number"
+                    step="any"
+                    value={hubRates[c.code] ?? DEFAULT_USD_RATES[c.code]}
+                    onChange={(e) => setHubRates(prev => ({ ...prev, [c.code]: parseFloat(e.target.value) || 0 }))}
+                    className="h-10 bg-black/30 border-white/10 rounded-xl font-mono font-bold text-sm text-emerald-300"
+                  />
+                  <p className="text-[10px] text-slate-500">1 TC = {hubRates[c.code] ?? DEFAULT_USD_RATES[c.code]} {c.code}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </Card>
 
       <div className="grid lg:grid-cols-3 gap-8">
         {/* Rate Editor */}
@@ -465,15 +599,30 @@ export default function AdminRates() {
 
             <div className="space-y-6">
               <div className="space-y-2">
+                <Label className="text-slate-500 text-xs">Sender Currency</Label>
+                <select
+                  value={calcSource}
+                  onChange={(e) => setCalcSource(e.target.value)}
+                  className="w-full h-12 bg-white/5 border border-white/10 rounded-2xl px-4 text-white outline-none focus:ring-2 focus:ring-purple-500/20 font-bold"
+                >
+                  <option value="USD">🪙 TC (Tuktak Coin)</option>
+                  {Object.values(ALL_CURRENCIES).map(c => (
+                    <option key={c.code} value={c.code}>{c.flag} {c.code === 'USD' ? 'TC' : c.code} ({c.name})</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-2">
                 <Label className="text-slate-500 text-xs">{t('amount')}</Label>
                 <div className="relative">
                   <Input 
                     type="number" 
+                    step="any"
                     value={calcAmount} 
                     onChange={(e) => setCalcAmount(parseFloat(e.target.value) || 0)}
-                    className="h-14 bg-white/5 border-white/10 rounded-2xl pl-12 font-display font-bold text-lg" 
+                    className="h-14 bg-white/5 border-white/10 rounded-2xl pl-14 font-display font-bold text-lg" 
                   />
-                  <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 font-bold">₫</span>
+                  <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-sm">{getCurrencySymbol(calcSource)}</span>
                 </div>
               </div>
 
@@ -484,8 +633,8 @@ export default function AdminRates() {
                   onChange={(e) => setCalcTarget(e.target.value)}
                   className="w-full h-14 bg-white/5 border border-white/10 rounded-2xl px-4 text-white outline-none focus:ring-2 focus:ring-purple-500/20 font-bold"
                 >
-                  {rates.map(r => (
-                    <option key={r.target} value={r.target}>{r.target}</option>
+                  {Object.values(ALL_CURRENCIES).map(c => (
+                    <option key={c.code} value={c.code}>{c.flag} {c.code === 'USD' ? 'TC' : c.code} ({c.name})</option>
                   ))}
                 </select>
               </div>
@@ -493,12 +642,12 @@ export default function AdminRates() {
               <div className="p-8 bg-gradient-to-br from-purple-600 to-blue-600 rounded-[2rem] text-white shadow-xl shadow-purple-600/20">
                 <p className="text-xs opacity-80 uppercase tracking-widest font-bold mb-2">{t('estimated_result')}</p>
                 <div className="flex items-baseline gap-2">
-                  <h4 className="text-4xl font-display font-bold">{result.toLocaleString(undefined, { maximumFractionDigits: 2 })}</h4>
-                  <span className="text-xl font-bold opacity-80">{calcTarget}</span>
+                  <h4 className="text-4xl font-display font-bold">{formatCurrencyAmount(result, calcTarget)}</h4>
+                  <span className="text-xl font-bold opacity-80">{calcTarget === 'USD' ? 'TC' : calcTarget}</span>
                 </div>
-                <div className="mt-4 pt-4 border-t border-white/10 flex items-center justify-between text-[10px] font-bold uppercase tracking-widest opacity-60">
-                  <span>{t('current_rate')}: {currentRate}</span>
-                  <span>{t('fee')}: 0.00%</span>
+                <div className="mt-4 pt-4 border-t border-white/10 flex items-center justify-between text-[10px] font-bold uppercase tracking-widest opacity-80">
+                  <span>1 {calcSource === 'USD' ? 'TC' : calcSource} ≈ {crossRateDisplay.toFixed(4)} {calcTarget === 'USD' ? 'TC' : calcTarget}</span>
+                  <span>≈ {calcUsdAmount.toFixed(2)} TC</span>
                 </div>
               </div>
             </div>

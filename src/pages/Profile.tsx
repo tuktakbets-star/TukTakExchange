@@ -3,6 +3,7 @@ import { useAuth } from '../hooks/useAuth';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { supabaseService, where } from '../lib/supabaseService';
+import { PAYOUT_CURRENCIES } from '../lib/currencyConfig';
 import { 
   User, 
   Mail, 
@@ -13,7 +14,9 @@ import {
   AlertCircle,
   Camera,
   FileText,
-  Loader2
+  Loader2,
+  Globe2,
+  Lock
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -28,7 +31,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 
 export default function Profile() {
   const { t } = useTranslation();
-  const { profile } = useAuth();
+  const { profile, userCountry, userCurrency, nationalityCurrency, setNationalityCurrency } = useAuth();
   const [isEditing, setIsEditing] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -38,6 +41,8 @@ export default function Profile() {
   const [selfieFile, setSelfieFile] = useState<File | null>(null);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [showDocs, setShowDocs] = useState(false);
+  const [loadedDocs, setLoadedDocs] = useState<{ passportUrl?: string; selfieUrl?: string } | null>(null);
+  const [loadingDocs, setLoadingDocs] = useState(false);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
 
   useEffect(() => {
@@ -115,6 +120,7 @@ export default function Profile() {
       await supabaseService.updateDocument('users', profile.uid, { 
         kycStatus: 'pending',
         kycData: {
+          ...(profile.kycData || {}),
           passportUrl: passportBase64,
           selfieUrl: selfieBase64,
           submittedAt: submission.submittedAt
@@ -228,10 +234,49 @@ export default function Profile() {
                 <Input 
                   value={accountNumber} 
                   disabled
-                  placeholder="+84..."
+                  placeholder={userCountry.phonePlaceholder}
                   className="bg-white/5 border-white/10 h-12 pl-12 rounded-xl disabled:opacity-100 disabled:cursor-default"
                 />
               </div>
+            </div>
+            <div className="space-y-2">
+              <Label className="text-slate-500 flex items-center justify-between">
+                <span>{t('residence_country') || 'Country & Wallet Currency'}</span>
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-400 uppercase tracking-wider">
+                  <Lock className="w-3 h-3" />
+                  {t('locked') || 'Locked'}
+                </span>
+              </Label>
+              <div className="h-12 px-4 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between">
+                <div className="flex items-center gap-2.5 text-sm font-bold text-white">
+                  <span className="text-lg">{userCountry.flag}</span>
+                  <span>{userCountry.name}</span>
+                </div>
+                <Badge className="bg-blue-500/15 text-blue-400 border-blue-500/20 font-mono">
+                  {userCurrency} ({userCountry.symbol})
+                </Badge>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                {t('country_locked_profile_note') ||
+                  'Your registered country and wallet currency are permanently locked. Contact support if an update is needed.'}
+              </p>
+            </div>
+            <div className="space-y-2">
+              <Label className="text-slate-500">{t('nationality_currency', 'Nationality Currency')}</Label>
+              <select
+                value={nationalityCurrency}
+                onChange={async (e) => {
+                  await setNationalityCurrency(e.target.value);
+                  toast.success(t('profile_updated'));
+                }}
+                className="w-full h-12 px-4 rounded-xl bg-slate-900 border border-white/10 text-sm font-bold text-white outline-none focus:ring-2 focus:ring-brand-blue"
+              >
+                {PAYOUT_CURRENCIES.map((curr) => (
+                  <option key={curr.code} value={curr.code} className="bg-slate-900 text-white">
+                    {curr.flag} {curr.name} ({curr.code} {curr.symbol})
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="space-y-2">
               <Label className="text-slate-500">{t('account_type')}</Label>
@@ -274,28 +319,61 @@ export default function Profile() {
                   <Button 
                     variant="outline" 
                     className="border-white/10 bg-white/5 rounded-xl"
-                    onClick={() => setShowDocs(!showDocs)}
+                    onClick={async () => {
+                      const next = !showDocs;
+                      setShowDocs(next);
+                      if (next && !loadedDocs && !profile.kycData?.passportUrl && profile.uid) {
+                        setLoadingDocs(true);
+                        try {
+                          const { data } = await supabaseService.getDocument('users', profile.uid);
+                          const kd = data?.kycData || data?.kyc_data || {};
+                          setLoadedDocs({
+                            passportUrl: kd.passportUrl || kd.passport_url || data?.passportImage,
+                            selfieUrl: kd.selfieUrl || kd.selfie_url || data?.selfieImage,
+                          });
+                        } finally {
+                          setLoadingDocs(false);
+                        }
+                      }
+                    }}
                   >
                     <Eye className="w-4 h-4 mr-2" />
                     {showDocs ? t('hide_documents') : t('view_submitted_docs')}
                   </Button>
 
                   <AnimatePresence>
-                    {showDocs && profile.kycData && (
+                    {showDocs && (
                       <motion.div 
                         initial={{ opacity: 0, height: 0 }}
                         animate={{ opacity: 1, height: 'auto' }}
                         exit={{ opacity: 0, height: 0 }}
                         className="grid grid-cols-2 gap-4 mt-6 overflow-hidden"
                       >
-                        <div className="space-y-2">
-                          <p className="text-[10px] text-slate-500 uppercase font-bold tracking-widest">Passport</p>
-                          <img src={profile.kycData.passportUrl} alt="Passport" className="w-full aspect-video object-cover rounded-xl border border-white/5" />
-                        </div>
-                        <div className="space-y-2">
-                          <p className="text-[10px] text-slate-500 uppercase font-bold tracking-widest">Selfie</p>
-                          <img src={profile.kycData.selfieUrl} alt="Selfie" className="w-full aspect-video object-cover rounded-xl border border-white/5" />
-                        </div>
+                        {loadingDocs ? (
+                          <div className="col-span-2 py-6 flex items-center justify-center gap-2 text-slate-400 text-sm">
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Loading documents...</span>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="space-y-2">
+                              <p className="text-[10px] text-slate-500 uppercase font-bold tracking-widest">Passport</p>
+                              <img
+                                src={loadedDocs?.passportUrl || profile.kycData?.passportUrl || ''}
+                                alt="Passport"
+                                className="w-full aspect-video object-cover rounded-xl border border-white/5"
+                              />
+                            </div>
+                            <div className="space-y-2">
+                              <p className="text-[10px] text-slate-500 uppercase font-bold tracking-widest">Selfie</p>
+                              <img
+                                src={loadedDocs?.selfieUrl || profile.kycData?.selfieUrl || ''}
+                                alt="Selfie"
+                                className="w-full aspect-video object-cover rounded-xl border border-white/5"
+                              />
+                            </div>
+                          </>
+                        )}
                       </motion.div>
                     )}
                   </AnimatePresence>

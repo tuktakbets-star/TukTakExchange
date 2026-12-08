@@ -19,7 +19,7 @@ import { Card } from './ui/card';
 import { Badge } from './ui/badge';
 import { cn } from '@/lib/utils';
 import { ImageViewer } from './ImageViewer';
-
+import { formatCurrencyAmount } from '../lib/currencyConfig';
 import { useTranslation } from 'react-i18next';
 
 interface TransactionDetailsModalProps {
@@ -105,7 +105,11 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
                     <DetailRow label={t('status')} value={tx.status} icon={Tag} />
                     <DetailRow label={t('amount')} value={`${tx.amount?.toLocaleString()} ${tx.currency}`} icon={DollarSign} />
                     {tx.commissionAmount || tx.commission_amount ? (
-                      <DetailRow label="Commission" value={`₫${(tx.commissionAmount || tx.commission_amount).toLocaleString()}`} icon={Tag} />
+                      <DetailRow
+                        label="Commission"
+                        value={`${formatCurrencyAmount(tx.commissionAmount || tx.commission_amount, tx.currency || 'USD')} ${tx.currency || 'USD'}`}
+                        icon={Tag}
+                      />
                     ) : null}
                     <DetailRow label={t('date')} value={new Date(tx.createdAt || tx.created_at).toLocaleString()} icon={Calendar} />
                   </div>
