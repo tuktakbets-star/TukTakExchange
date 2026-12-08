@@ -98,7 +98,8 @@ export default function Navbar({ onMenuClick }: NavbarProps) {
 
   return (
     <>
-      <nav className="h-16 border-b border-white/5 bg-slate-950/50 backdrop-blur-xl sticky top-0 z-50 px-3 sm:px-4 lg:px-8 flex items-center justify-between flex-nowrap gap-2">
+      <nav className="border-b border-white/5 bg-slate-950/60 backdrop-blur-xl sticky top-0 z-50">
+        <div className="h-14 sm:h-16 px-2.5 sm:px-4 lg:px-8 flex items-center justify-between flex-nowrap gap-2">
         <div className="flex items-center gap-1 sm:gap-4 shrink-0">
           <BackButton />
           <Button 
@@ -191,42 +192,6 @@ export default function Navbar({ onMenuClick }: NavbarProps) {
           </DropdownMenu>
         </div>
 
-        {/* Mobile Balance Display */}
-        <div className="flex sm:hidden items-center gap-1.5 px-2 py-1 bg-white/5 border border-white/10 rounded-full">
-          <span className="text-xs">{userCountry.flag}</span>
-          <span className="text-[10px] font-mono font-bold tabular-nums">
-            {formatCurrencyAmount(localBalance, userCurrency)}
-          </span>
-          <div className="w-px h-3 bg-white/10" />
-          <DropdownMenu>
-            <DropdownMenuTrigger className="flex items-center gap-1 outline-none cursor-pointer">
-              <span className="text-xs">{natMeta.flag}</span>
-              <span className="text-[10px] font-mono font-bold tabular-nums text-emerald-400">
-                {formatCurrencyAmount(nationalityEquiv, natMeta.code)}
-              </span>
-              <ChevronDown className="w-2.5 h-2.5 text-slate-400" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent className="bg-slate-900 border-white/10 text-white z-[60] min-w-[150px]" align="center">
-              {PAYOUT_CURRENCIES.map((curr) => (
-                <DropdownMenuItem
-                  key={curr.code}
-                  onClick={() => setNationalityCurrency(curr.code)}
-                  className={cn(
-                    "cursor-pointer focus:bg-white/5 flex items-center justify-between",
-                    natMeta.code === curr.code && "bg-emerald-500/10 text-emerald-400 font-bold"
-                  )}
-                >
-                  <span className="flex items-center gap-2">
-                    <span>{curr.flag}</span>
-                    <span>{curr.code}</span>
-                  </span>
-                  <span className="text-xs text-slate-400">{curr.symbol}</span>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-
         <div className="flex items-center gap-1 sm:gap-2 lg:gap-4 shrink-0">
           <div className="hidden xl:flex items-center bg-white/5 border border-white/10 rounded-full px-3 py-1.5 w-48 xl:w-64">
             <Search className="w-4 h-4 text-slate-400 mr-2" />
@@ -303,6 +268,62 @@ export default function Navbar({ onMenuClick }: NavbarProps) {
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+        </div>
+        </div>
+
+        {/* Mobile 3-Currency Balance Sub-Bar (no wrapping, no right-side clipping) */}
+        <div className="flex sm:hidden items-center justify-center px-2.5 pb-2.5 pt-0.5">
+          <div className="flex items-center justify-center gap-2.5 px-3 py-1 bg-white/5 border border-white/10 rounded-full max-w-full overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
+              <span className="text-xs">{userCountry.flag}</span>
+              <span className="text-[9px] font-bold text-slate-400 uppercase">{userCurrency}</span>
+              <span className="text-[11px] font-mono font-bold tabular-nums text-white">
+                {formatCurrencyAmount(localBalance, userCurrency)}
+              </span>
+            </div>
+            <div className="w-px h-3 bg-white/10 shrink-0" />
+            <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
+              <span className="text-[9px] font-bold text-blue-400 uppercase">TC</span>
+              <span className="text-[11px] font-mono font-bold tabular-nums text-slate-200">
+                {tuktakCoinEquiv.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            </div>
+            <div className="w-px h-3 bg-white/10 shrink-0" />
+            <DropdownMenu>
+              <DropdownMenuTrigger className="flex items-center gap-1 shrink-0 whitespace-nowrap outline-none cursor-pointer">
+                <span className="text-xs">{natMeta.flag}</span>
+                <span className="text-[9px] font-bold text-emerald-400 uppercase">{natMeta.code}</span>
+                <span className="text-[11px] font-mono font-bold tabular-nums text-slate-100">
+                  {formatCurrencyAmount(nationalityEquiv, natMeta.code)}
+                </span>
+                <ChevronDown className="w-2.5 h-2.5 text-slate-400" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent className="bg-slate-900 border-white/10 text-white z-[60] min-w-[165px]" align="center">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-slate-400">
+                    {t('nationality_currency', 'Nationality Currency')}
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator className="bg-white/10" />
+                  {PAYOUT_CURRENCIES.map((curr) => (
+                    <DropdownMenuItem
+                      key={curr.code}
+                      onClick={() => setNationalityCurrency(curr.code)}
+                      className={cn(
+                        "cursor-pointer focus:bg-white/5 flex items-center justify-between",
+                        natMeta.code === curr.code && "bg-emerald-500/10 text-emerald-400 font-bold"
+                      )}
+                    >
+                      <span className="flex items-center gap-2">
+                        <span>{curr.flag}</span>
+                        <span>{curr.code}</span>
+                      </span>
+                      <span className="text-xs text-slate-400">{curr.symbol}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
       </nav>
 
