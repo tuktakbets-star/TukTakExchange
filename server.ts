@@ -10,7 +10,7 @@ import fs from "fs";
 import crypto from "crypto";
 import nodemailer from "nodemailer";
 import { GoogleGenAI, Type } from "@google/genai";
-import { verifyFaceLocally } from "./api/_lib/localFaceVerify";
+import { verifyFaceLocally } from "./api/_lib/localFaceVerify.js";
 
 dotenv.config();
 

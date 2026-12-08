@@ -7,8 +7,8 @@ import {
   resolveUserByIdentifier,
   resolveUserReferenceFaceImages,
   signStatelessToken,
-} from "../../_lib/authHelpers";
-import { verifyFaceLocally } from "../../_lib/localFaceVerify";
+} from "../../_lib/authHelpers.js";
+import { verifyFaceLocally } from "../../_lib/localFaceVerify.js";
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method === "OPTIONS") {

@@ -4,7 +4,7 @@ import {
   maskEmail,
   resolveUserByIdentifier,
   resolveUserReferenceFaceImages,
-} from "../../_lib/authHelpers";
+} from "../../_lib/authHelpers.js";
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method === "OPTIONS") {

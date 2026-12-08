@@ -1,6 +1,6 @@
 import { VercelRequest, VercelResponse } from "@vercel/node";
 import { createClient } from "@supabase/supabase-js";
-import { getSupabaseConfig, resolveUserByIdentifier } from "../_lib/authHelpers";
+import { getSupabaseConfig, resolveUserByIdentifier } from "../_lib/authHelpers.js";
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method === "OPTIONS") {
