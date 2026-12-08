@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import vm from "vm";
 import { createRequire } from "module";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
@@ -71,11 +72,30 @@ async function loadWeightsFromDisk(faceapi: any, net: any, modelDir: string, man
   await net.loadFromWeightMap(weightMap);
 }
 
+function loadFaceApiBundle(): any {
+  const candidates = [
+    path.resolve(process.cwd(), "node_modules/@vladmandic/face-api/dist/face-api.js"),
+  ];
+  try {
+    const req = createRequire(import.meta.url);
+    candidates.push(req.resolve("@vladmandic/face-api/dist/face-api.js"));
+  } catch {}
+
+  const bundlePath = candidates.find((p) => fs.existsSync(p));
+  if (!bundlePath) {
+    throw new Error("Face verification engine bundle (face-api.js) not found.");
+  }
+  const code = fs.readFileSync(bundlePath, "utf8");
+  return vm.runInThisContext(`(function(){\n${code}\nreturn faceapi;\n})();`, {
+    filename: "face-api.js",
+  });
+}
+
 async function getInitializedFaceApi() {
   if (!faceApiInitPromise) {
     faceApiInitPromise = (async () => {
       ensureBrowserShims();
-      const faceapi: any = await import("@vladmandic/face-api/dist/face-api.esm.js");
+      const faceapi: any = loadFaceApiBundle();
       await faceapi.tf.setBackend("cpu");
       await faceapi.tf.ready();
 
