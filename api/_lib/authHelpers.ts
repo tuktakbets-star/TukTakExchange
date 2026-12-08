@@ -1,7 +1,5 @@
 import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
-import nodemailer from "nodemailer";
-import { GoogleGenAI } from "@google/genai";
 
 export const getSupabaseConfig = () => {
   const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "";
@@ -89,11 +87,12 @@ export const verifyStatelessToken = <T extends Record<string, any>>(token: unkno
   }
 };
 
-export const getGeminiClient = () => {
+export const getGeminiClient = async () => {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
     return null;
   }
+  const { GoogleGenAI } = await import("@google/genai");
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -435,6 +434,8 @@ export const issueAndSendOtpEmail = async (userRecord: {
 
   const safeName = escapeHtml(userRecord.displayName || "গ্রাহক");
 
+  const nodemailerMod = await import("nodemailer");
+  const nodemailer = nodemailerMod.default || nodemailerMod;
   const transporter = nodemailer.createTransport({
     host: smtpHost,
     port: smtpPort,

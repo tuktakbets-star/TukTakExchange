@@ -1,5 +1,4 @@
 import { VercelRequest, VercelResponse } from "@vercel/node";
-import { Type } from "@google/genai";
 import {
   getGeminiClient,
   issueAndSendOtpEmail,
@@ -61,9 +60,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     let usedLocalFallback = false;
     let refUnreadable = false;
 
-    const ai = getGeminiClient();
+    const ai = await getGeminiClient();
     if (ai) {
       try {
+        const { Type } = await import("@google/genai");
         const refLabels = referenceFaces
           .map((r, idx) => `Image ${idx + 1} is the user's registered ${r.source} photo on file.`)
           .join(" ");
