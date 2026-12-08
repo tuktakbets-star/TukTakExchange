@@ -10,6 +10,7 @@ import fs from "fs";
 import crypto from "crypto";
 import nodemailer from "nodemailer";
 import { GoogleGenAI, Type } from "@google/genai";
+import { verifyFaceLocally } from "./api/_lib/localFaceVerify";
 
 dotenv.config();
 
@@ -803,73 +804,98 @@ async function startServer() {
         });
       }
 
+      let liveOk = false;
+      let samePerson = false;
+      let confidence = 0;
+      let usedLocalFallback = false;
+      let refUnreadable = false;
+
       const ai = getGeminiClient();
-      if (!ai) {
-        return res.status(503).json({
-          success: false,
-          error: "Face verification service is not configured (GEMINI_API_KEY missing on server).",
-        });
+      if (ai) {
+        try {
+          const refLabels = referenceFaces
+            .map((r, idx) => `Image ${idx + 1} is the user's registered ${r.source} photo on file.`)
+            .join(" ");
+          const liveImageNumber = referenceFaces.length + 1;
+
+          const response = await ai.models.generateContent({
+            model: "gemini-4-hydrogen",
+            contents: {
+              parts: [
+                ...referenceFaces.map((r) => ({
+                  inlineData: { mimeType: r.image.mimeType, data: r.image.data },
+                })),
+                { inlineData: { mimeType: liveImage.mimeType, data: liveImage.data } },
+                {
+                  text:
+                    "You are an accurate KYC identity & face verification engine. " +
+                    `${refLabels} Image ${liveImageNumber} is a live webcam selfie captured right now. ` +
+                    "Important real-world notes: front cameras may horizontally mirror photos; lighting, webcam resolution, hairstyle, facial hair, or glasses may differ between registration/ID photos and a live webcam; and a KYC selfie may show the user holding their passport/ID card. " +
+                    `Check carefully: (1) Does Image ${liveImageNumber} show one real, reasonably visible human face looking toward the camera (not blank, covered, or an obvious spoof photo of a screen)? ` +
+                    `(2) Is the person in Image ${liveImageNumber} the same individual as the account holder shown in the registered reference image(s) based on facial structure, eyes, nose, mouth, and proportions? ` +
+                    "Respond strictly using the JSON schema.",
+                },
+              ],
+            },
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  liveHasClearRealFace: {
+                    type: Type.BOOLEAN,
+                    description: "True if the live webcam image clearly shows one real human face looking toward the camera.",
+                  },
+                  isSamePerson: {
+                    type: Type.BOOLEAN,
+                    description: "True if the live webcam image and the registered reference image(s) depict the same person.",
+                  },
+                  confidence: {
+                    type: Type.NUMBER,
+                    description: "Facial match confidence score from 0 to 100.",
+                  },
+                  reason: {
+                    type: Type.STRING,
+                    description: "Short plain-language reason for the verification decision.",
+                  },
+                },
+                required: ["liveHasClearRealFace", "isSamePerson", "confidence", "reason"],
+              },
+            },
+          });
+
+          const parsedResult = JSON.parse((response.text ?? "{}").trim());
+          liveOk = parsedResult?.liveHasClearRealFace === true;
+          samePerson = parsedResult?.isSamePerson === true;
+          confidence = Number(parsedResult?.confidence || 0);
+        } catch (geminiErr: any) {
+          console.warn("⚠️ Gemini face verification unavailable, falling back to local neural verifier:", geminiErr?.message || geminiErr);
+          usedLocalFallback = true;
+        }
+      } else {
+        usedLocalFallback = true;
       }
 
-      const refLabels = referenceFaces
-        .map((r, idx) => `Image ${idx + 1} is the user's registered ${r.source} photo on file.`)
-        .join(" ");
-      const liveImageNumber = referenceFaces.length + 1;
-
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: {
-          parts: [
-            ...referenceFaces.map((r) => ({
-              inlineData: { mimeType: r.image.mimeType, data: r.image.data },
-            })),
-            { inlineData: { mimeType: liveImage.mimeType, data: liveImage.data } },
-            {
-              text:
-                "You are an accurate KYC identity & face verification engine. " +
-                `${refLabels} Image ${liveImageNumber} is a live webcam selfie captured right now. ` +
-                "Important real-world notes: front cameras may horizontally mirror photos; lighting, webcam resolution, hairstyle, facial hair, or glasses may differ between registration/ID photos and a live webcam; and a KYC selfie may show the user holding their passport/ID card. " +
-                `Check carefully: (1) Does Image ${liveImageNumber} show one real, reasonably visible human face looking toward the camera (not blank, covered, or an obvious spoof photo of a screen)? ` +
-                `(2) Is the person in Image ${liveImageNumber} the same individual as the account holder shown in the registered reference image(s) based on facial structure, eyes, nose, mouth, and proportions? ` +
-                "Respond strictly using the JSON schema.",
-            },
-          ],
-        },
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              liveHasClearRealFace: {
-                type: Type.BOOLEAN,
-                description: "True if the live webcam image clearly shows one real human face looking toward the camera.",
-              },
-              isSamePerson: {
-                type: Type.BOOLEAN,
-                description: "True if the live webcam image and the registered reference image(s) depict the same person.",
-              },
-              confidence: {
-                type: Type.NUMBER,
-                description: "Facial match confidence score from 0 to 100.",
-              },
-              reason: {
-                type: Type.STRING,
-                description: "Short plain-language reason for the verification decision.",
-              },
-            },
-            required: ["liveHasClearRealFace", "isSamePerson", "confidence", "reason"],
-          },
-        },
-      });
-
-      const parsedResult = JSON.parse((response.text ?? "{}").trim());
-      const liveOk = parsedResult?.liveHasClearRealFace === true;
-      const samePerson = parsedResult?.isSamePerson === true;
-      const confidence = Number(parsedResult?.confidence || 0);
+      if (usedLocalFallback) {
+        const localResult = await verifyFaceLocally(referenceFaces, liveImage);
+        liveOk = localResult.liveHasClearRealFace;
+        samePerson = localResult.isSamePerson;
+        confidence = localResult.confidence;
+        refUnreadable = localResult.reasonCode === "no_ref_face";
+      }
 
       console.log(
-        `[FaceVerify] uid=${userRecord.uid} refs=${referenceFaces.map((r) => r.source).join(",")} liveOk=${liveOk} samePerson=${samePerson} confidence=${confidence}`
+        `[FaceVerify] uid=${userRecord.uid} engine=${usedLocalFallback ? "local-neural" : "gemini"} refs=${referenceFaces.map((r) => r.source).join(",")} liveOk=${liveOk} samePerson=${samePerson} confidence=${confidence}`
       );
+
+      if (refUnreadable) {
+        return res.status(400).json({
+          ok: false,
+          success: false,
+          faceVerified: false,
+          error: "রেজিস্টার্ড KYC ছবিটি স্পষ্ট নয় বা সাপোর্টেড ফরম্যাটে নেই। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।",
+        });
+      }
 
       if (!liveOk || !samePerson || confidence < 60) {
         const cur = faceVerificationAttemptStore.get(userRecord.uid);
@@ -884,6 +910,7 @@ async function startServer() {
           : "ফেস ম্যাচ করেনি। অনুগ্রহ করে অ্যাকাউন্টের মূল মালিকের চেহারা স্পষ্টভাবে দেখিয়ে আবার চেষ্টা করুন।";
 
         return res.status(401).json({
+          ok: false,
           success: false,
           faceVerified: false,
           error: failMessage,

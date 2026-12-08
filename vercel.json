@@ -1,4 +1,10 @@
 {
+  "functions": {
+    "api/auth/forgot-password/verify-face.ts": {
+      "includeFiles": "node_modules/@vladmandic/face-api/model/**",
+      "maxDuration": 10
+    }
+  },
   "rewrites": [
     {
       "source": "/((?!api/).*)",

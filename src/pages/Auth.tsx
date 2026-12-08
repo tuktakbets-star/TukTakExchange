@@ -277,9 +277,15 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ identifier: cleanIdentifier, password }),
           });
-          const resJson = await resp.json().catch(() => ({}));
+          const resJson = await resp.json().catch(() => null);
           if (!resp.ok || !resJson?.ok || !resJson?.session) {
-            throw new Error(resJson?.error || t('invalid_account_or_password'));
+            if (!resJson && resp.status === 404) {
+              throw new Error('Auth API route not found on server (404). Please deploy the latest code.');
+            }
+            throw new Error(
+              resJson?.error ||
+                (resp.status >= 500 ? `Server login error (HTTP ${resp.status})` : t('invalid_account_or_password'))
+            );
           }
           const { data: sessData, error: sessError } = await supabase.auth.setSession({
             access_token: resJson.session.access_token,
@@ -403,9 +409,12 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: forgotIdentifier.trim() }),
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await resp.json().catch(() => null);
       if (!resp.ok || !data?.ok) {
-        throw new Error(data?.error || 'Account check failed');
+        if (!data && resp.status === 404) {
+          throw new Error('Auth API (/api/auth) is not deployed yet on this host (404). Push to GitHub & redeploy.');
+        }
+        throw new Error(data?.error || `Account check failed (HTTP ${resp.status})`);
       }
       setForgotMaskedEmail(data.maskedEmail || '');
       setForgotStep('face');
@@ -446,9 +455,9 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
           liveSelfie,
         }),
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await resp.json().catch(() => null);
       if (!resp.ok || !data?.ok) {
-        throw new Error(data?.error || 'Face verification failed');
+        throw new Error(data?.error || `Face verification failed (HTTP ${resp.status})`);
       }
 
       setFaceVerificationToken(data.faceVerificationToken || '');
@@ -476,7 +485,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
           faceVerificationToken,
         }),
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await resp.json().catch(() => null);
       if (!resp.ok || !data?.ok) {
         throw new Error(data?.error || t('reset_link_failed'));
       }
@@ -511,9 +520,9 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
           newPassword,
         }),
       });
-      const data = await resp.json().catch(() => ({}));
+      const data = await resp.json().catch(() => null);
       if (!resp.ok || !data?.ok) {
-        throw new Error(data?.error || 'Failed to update password');
+        throw new Error(data?.error || `Failed to update password (HTTP ${resp.status})`);
       }
       toast.success(t('password_updated_success'));
       setIsForgotMode(false);
