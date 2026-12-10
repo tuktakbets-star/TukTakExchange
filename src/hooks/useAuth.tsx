@@ -352,6 +352,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               );
             }
           } else if (!error) {
+            if (sessionStorage.getItem('tuktak_registering') === '1') {
+              return;
+            }
             const newProfile = buildFallbackProfile();
             await supabaseService.setDocument('users', sbUser.id, newProfile);
             setProfile(newProfile);

@@ -4,13 +4,15 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { createClient } from "@supabase/supabase-js";
 import dotenv from "dotenv";
-import cors from "cors";
 import fileUpload from "express-fileupload";
 import fs from "fs";
 import crypto from "crypto";
 import nodemailer from "nodemailer";
 import { GoogleGenAI, Type } from "@google/genai";
 import { verifyFaceLocally } from "./api/_lib/localFaceVerify.js";
+import { handleRegisterRequest } from "./api/_lib/registerHandler.js";
+import { securityShield } from "./api/_lib/securityShield.js";
+import { vaultEngine } from "./api/_lib/vaultEngine.js";
 
 dotenv.config();
 
@@ -21,8 +23,86 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(cors());
+  app.set("trust proxy", 1);
+  app.disable("x-powered-by");
+
+  app.use(securityShield.securityHeadersAndCors);
   app.use(express.json({ limit: "6mb" }));
+  app.use(securityShield.apiShieldMiddleware);
+
+  // Supabase Admin Client
+  const supabaseUrl = process.env.VITE_SUPABASE_URL || "";
+  const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
+  const supabase = createClient(supabaseUrl, supabaseServiceKey);
+
+  const TELEGRAM_BOT_TOKEN = (
+    process.env.TUKTAK_TELEGRAM_BOT_TOKEN ||
+    process.env.TELEGRAM_BOT_TOKEN ||
+    ""
+  )
+    .trim()
+    .replace(/^['":\s]+|['"\s]+$/g, "");
+  const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || "-1003961332934").trim().replace(/^['"]|['"]$/g, "");
+
+  const ADMIN_EMAILS = new Set([
+    "tuktakbets@gmail.com",
+    "shohagrana284650@gmail.com",
+    "shohagrana28465@gmail.com",
+    "shohagrana84650@gmail.com",
+    "shohagrana4650@gmail.com",
+    "shohagrana650@gmail.com",
+    "shohagrana60@gmail.com",
+  ]);
+
+  const verifyAdminCaller = async (req: express.Request, res: express.Response): Promise<{ uid: string; email: string } | null> => {
+    const authHeader = String(req.headers.authorization || "");
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!token) {
+      res.status(401).json({ ok: false, success: false, error: "Unauthorized" });
+      return null;
+    }
+    const { data: authData, error: authErr } = await supabase.auth.getUser(token);
+    const caller = authData?.user;
+    if (authErr || !caller) {
+      res.status(401).json({ ok: false, success: false, error: "Invalid session token" });
+      return null;
+    }
+    let isCallerAdmin = ADMIN_EMAILS.has((caller.email || "").toLowerCase());
+    if (!isCallerAdmin) {
+      const { data: callerRow } = await supabase
+        .from("users")
+        .select("role")
+        .eq("uid", caller.id)
+        .maybeSingle();
+      isCallerAdmin = callerRow?.role === "admin";
+    }
+    if (!isCallerAdmin) {
+      res.status(403).json({ ok: false, success: false, error: "Forbidden: Admin access required" });
+      return null;
+    }
+    return { uid: caller.id, email: caller.email || caller.id };
+  };
+
+  const verifyAuthenticatedOrOperator = async (req: express.Request): Promise<boolean> => {
+    const authHeader = String(req.headers.authorization || "");
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (token) {
+      const { data, error } = await supabase.auth.getUser(token);
+      if (!error && data?.user) return true;
+    }
+    const opId = String(req.headers["x-operator-id"] || "").trim();
+    const opUsername = String(req.headers["x-operator-username"] || "").trim();
+    if (opId && opUsername) {
+      const { data: op } = await supabase
+        .from("sub_admins")
+        .select("id, status")
+        .eq("id", opId)
+        .eq("username", opUsername)
+        .maybeSingle();
+      if (op && op.status === "active") return true;
+    }
+    return false;
+  };
 
   // Setup local uploads storage directory
   const uploadsDir = path.join(process.cwd(), "uploads");
@@ -30,14 +110,22 @@ async function startServer() {
     fs.mkdirSync(uploadsDir, { recursive: true });
   }
 
+  const uploadLimiter = securityShield.createRouteLimiter("upload", 30, 60_000);
+  const ALLOWED_UPLOAD_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4", ".webm", ".mov"]);
+
   // Use fileUpload middleware specifically for the /api/upload route
-  app.use("/api/upload", fileUpload({
+  app.use("/api/upload", uploadLimiter, fileUpload({
     limits: { fileSize: 100 * 1024 * 1024 } // 100MB limit for tutorial video and images
   }));
 
-  // Endpoint to handle video and image uploads
-  app.post("/api/upload", (req, res) => {
+  // Endpoint to handle verified media uploads only
+  app.post("/api/upload", async (req, res) => {
     try {
+      const isAuthed = await verifyAuthenticatedOrOperator(req);
+      if (!isAuthed) {
+        return res.status(401).json({ error: "Authentication required for file uploads." });
+      }
+
       if (!req.files || Object.keys(req.files).length === 0) {
         return res.status(400).json({ error: "No files were uploaded." });
       }
@@ -48,11 +136,17 @@ async function startServer() {
       }
 
       const file = Array.isArray(uploadedFile) ? uploadedFile[0] : uploadedFile;
-      const fileExt = path.extname(file.name);
+      const fileExt = path.extname(file.name || "").toLowerCase();
+      if (!ALLOWED_UPLOAD_EXTS.has(fileExt)) {
+        return res.status(400).json({ error: "Unsupported file type. Only JPG, PNG, WebP, GIF, MP4, WebM, MOV allowed." });
+      }
       
       // Use clean unique name
       const uniqueName = `${Date.now()}-${Math.random().toString(36).substring(2, 11)}${fileExt}`;
       const uploadPath = path.join(uploadsDir, uniqueName);
+      if (!uploadPath.startsWith(uploadsDir + path.sep)) {
+        return res.status(400).json({ error: "Invalid file path." });
+      }
 
       // Save file data using buffer to avoid cross-device EXDEV rename errors
       if (file.data && Buffer.isBuffer(file.data)) {
@@ -61,7 +155,6 @@ async function startServer() {
         console.log(`[File Uploaded Success] Name: ${file.name} -> Size: ${file.data.length} bytes -> URL: ${fileUrl}`);
         return res.json({ url: fileUrl });
       } else {
-        // Fallback to mv in case data remains empty (e.g. if some options change)
         file.mv(uploadPath, (err) => {
           if (err) {
             console.error("❌ mv error:", err);
@@ -78,8 +171,8 @@ async function startServer() {
     }
   });
 
-  // Serve static uploads
-  app.use('/uploads', express.static(uploadsDir));
+  // Serve static uploads safely
+  app.use('/uploads', express.static(uploadsDir, { dotfiles: 'deny' }));
 
   // Global Request Logger to help debug API reaching issues
   app.use((req, res, next) => {
@@ -89,26 +182,74 @@ async function startServer() {
     next();
   });
 
-  // Supabase Admin Client
-  const supabaseUrl = process.env.VITE_SUPABASE_URL || "";
-  const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
-  const supabase = createClient(supabaseUrl, supabaseServiceKey);
-
-  const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "8057725957:AAHTq11nuL7JPjz_t-7OsuvZvfZIVDeEYGU";
-  const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || "-1003961332934";
-
-  // Health check
+  // Health & public system status check (used for high-traffic readiness & maintenance banner)
   app.get("/api/health", (req, res) => {
-    console.log("HEALTH CHECK REQUEST");
     res.json({ status: "ok", message: "Server is running" });
   });
 
-  // Admin settings update route to bypass RLS using the service role key
+  app.get("/api/system/status", (req, res) => {
+    const lockdown = securityShield.getLockdownState();
+    const backup = vaultEngine.getBackupStatus();
+    res.json({
+      ok: true,
+      status: lockdown.emergencyLockdown ? "maintenance" : "online",
+      ...lockdown,
+      backupHealthy: backup.hasBackup,
+    });
+  });
+
+  // High-traffic cached public rates endpoint
+  app.get("/api/public/rates", async (req, res) => {
+    try {
+      const rates = await vaultEngine.getCachedRates();
+      res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=30");
+      res.json({ ok: true, rates });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || "Failed to load rates" });
+    }
+  });
+
+  // Admin settings update route (verified Admin OR verified active Operator for add_money_settings only)
   app.post("/api/admin-settings", async (req, res) => {
     try {
-      const { key, id, value } = req.body;
+      const { key, id, value } = req.body || {};
       if (!key) {
         return res.status(400).json({ success: false, error: "Missing key parameter" });
+      }
+
+      const authHeader = String(req.headers.authorization || "");
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      let authorized = false;
+
+      if (token) {
+        const { data: authData, error: authErr } = await supabase.auth.getUser(token);
+        const caller = authData?.user;
+        if (!authErr && caller) {
+          if (ADMIN_EMAILS.has((caller.email || "").toLowerCase())) {
+            authorized = true;
+          } else {
+            const { data: callerRow } = await supabase.from("users").select("role").eq("uid", caller.id).maybeSingle();
+            if (callerRow?.role === "admin") authorized = true;
+          }
+        }
+      }
+
+      if (!authorized && key === "add_money_settings") {
+        const opId = String(req.headers["x-operator-id"] || "").trim();
+        const opUsername = String(req.headers["x-operator-username"] || "").trim();
+        if (opId && opUsername) {
+          const { data: op } = await supabase
+            .from("sub_admins")
+            .select("id, status")
+            .eq("id", opId)
+            .eq("username", opUsername)
+            .maybeSingle();
+          if (op && op.status === "active") authorized = true;
+        }
+      }
+
+      if (!authorized) {
+        return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required" });
       }
 
       console.log(`[API Admin Settings Server-Side Update] Key: ${key}, ID: ${id}`);
@@ -122,7 +263,6 @@ async function startServer() {
           .select()
           .maybeSingle();
       } else {
-        // Double-check check if key already exists to prevent duplicate key constraints
         const { data: existing } = await supabase
           .from("admin_settings")
           .select("id")
@@ -155,6 +295,186 @@ async function startServer() {
     } catch (err: any) {
       console.error("❌ Error updating admin setting via server endpoint:", err);
       return res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // ==================== ADMIN SECURITY, BACKUP & DISASTER RECOVERY ROUTES ====================
+  app.get("/api/admin/security/overview", async (req, res) => {
+    try {
+      const admin = await verifyAdminCaller(req, res);
+      if (!admin) return;
+      const telemetry = securityShield.getTelemetry();
+      const backupStatus = vaultEngine.getBackupStatus();
+      const snapshots = vaultEngine.listSnapshots();
+      const journal = vaultEngine.readJournal(40);
+      const lastAudit = vaultEngine.getLastAuditReport();
+      return res.json({
+        ok: true,
+        telemetry,
+        backupStatus,
+        snapshots,
+        journal,
+        lastAudit,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to load security overview" });
+    }
+  });
+
+  app.post("/api/admin/security/backup", async (req, res) => {
+    try {
+      const admin = await verifyAdminCaller(req, res);
+      if (!admin) return;
+      const { reason, pushOffsite } = req.body || {};
+      const snap = await vaultEngine.createBackup(
+        "manual",
+        typeof reason === "string" && reason.trim() ? reason.trim() : `Manual backup by ${admin.email}`,
+        Boolean(pushOffsite)
+      );
+      return res.json({
+        ok: Boolean(snap),
+        snapshotId: snap?.id || null,
+        offsitePush: snap?.storageLocations?.offsitePush ?? false,
+        offsiteError: snap?.storageLocations?.offsiteError || null,
+        backupStatus: vaultEngine.getBackupStatus(),
+        snapshots: vaultEngine.listSnapshots(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Backup failed" });
+    }
+  });
+
+  app.post("/api/admin/security/lockdown", async (req, res) => {
+    try {
+      const admin = await verifyAdminCaller(req, res);
+      if (!admin) return;
+      const { enabled, reason } = req.body || {};
+      const turnOn = Boolean(enabled);
+      securityShield.setEmergencyLockdown(
+        turnOn,
+        typeof reason === "string" && reason.trim() ? reason.trim() : "Emergency Security Freeze activated by Admin",
+        admin.email
+      );
+      if (turnOn) {
+        await vaultEngine.createBackup("lockdown", `Pre-lockdown emergency vault by ${admin.email}`, true);
+      }
+      return res.json({
+        ok: true,
+        ...securityShield.getLockdownState(),
+        backupStatus: vaultEngine.getBackupStatus(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to toggle lockdown" });
+    }
+  });
+
+  app.post("/api/admin/security/unblock-ip", async (req, res) => {
+    try {
+      const admin = await verifyAdminCaller(req, res);
+      if (!admin) return;
+      const { ip, action, reason } = req.body || {};
+      if (typeof ip !== "string" || !ip.trim()) {
+        return res.status(400).json({ ok: false, error: "Valid IP address required" });
+      }
+      if (action === "block") {
+        securityShield.blockIp(ip.trim(), typeof reason === "string" && reason.trim() ? reason.trim() : `Manually blocked by ${admin.email}`, null);
+      } else {
+        securityShield.unblockIp(ip.trim());
+      }
+      return res.json({ ok: true, telemetry: securityShield.getTelemetry() });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to update IP block" });
+    }
+  });
+
+  app.get("/api/admin/security/snapshots", async (req, res) => {
+    try {
+      const admin = await verifyAdminCaller(req, res);
+      if (!admin) return;
+      const id = typeof req.query.id === "string" ? req.query.id : "latest";
+      const q = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
+      const snap = vaultEngine.getSnapshotById(id);
+      if (!snap) {
+        return res.json({ ok: true, snapshot: null, users: [], pendingTransactions: [] });
+      }
+      const users = (snap.data.users || []).filter((u) => {
+        if (!q) return true;
+        return (
+          u.registrationNumber.toLowerCase().includes(q) ||
+          u.phoneNumber.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          u.passportNumber.toLowerCase().includes(q) ||
+          u.displayName.toLowerCase().includes(q) ||
+          u.uid.toLowerCase().includes(q)
+        );
+      });
+      return res.json({
+        ok: true,
+        snapshot: {
+          id: snap.id,
+          createdAt: snap.createdAt,
+          reason: snap.reason,
+          triggerType: snap.triggerType,
+          stats: snap.stats,
+          integrityValid: vaultEngine.verifySnapshotIntegrity(snap),
+          sha256: snap.integrity.sha256,
+          storageLocations: snap.storageLocations,
+        },
+        users: users.slice(0, 200),
+        totalMatchingUsers: users.length,
+        pendingTransactions: (snap.data.pendingTransactions || []).slice(0, 100),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to read snapshot" });
+    }
+  });
+
+  app.get("/api/admin/security/snapshots/:id/download", async (req, res) => {
+    try {
+      const admin = await verifyAdminCaller(req, res);
+      if (!admin) return;
+      const snap = vaultEngine.getSnapshotById(req.params.id);
+      if (!snap) {
+        return res.status(404).json({ ok: false, error: "Snapshot not found" });
+      }
+      const format = String(req.query.format || "json").toLowerCase();
+      if (format === "csv") {
+        const csv = vaultEngine.snapshotToCsv(snap);
+        res.setHeader("Content-Type", "text/csv; charset=utf-8");
+        res.setHeader("Content-Disposition", `attachment; filename="${snap.id}.csv"`);
+        return res.send("\uFEFF" + csv);
+      }
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="${snap.id}.json"`);
+      return res.send(JSON.stringify(snap, null, 2));
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to download snapshot" });
+    }
+  });
+
+  app.post("/api/admin/security/restore", async (req, res) => {
+    try {
+      const admin = await verifyAdminCaller(req, res);
+      if (!admin) return;
+      const { snapshotId, mode, targetUid } = req.body || {};
+      if (!snapshotId || !mode) {
+        return res.status(400).json({ ok: false, error: "snapshotId and mode are required" });
+      }
+      const result = await vaultEngine.restoreFromSnapshot(snapshotId, mode, targetUid, admin.email);
+      return res.status(result.ok ? 200 : 400).json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Restore failed" });
+    }
+  });
+
+  app.post("/api/admin/security/audit", async (req, res) => {
+    try {
+      const admin = await verifyAdminCaller(req, res);
+      if (!admin) return;
+      const report = await vaultEngine.runLiveIntegrityAudit();
+      return res.json({ ok: true, report });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Integrity audit failed" });
     }
   });
 
@@ -937,12 +1257,37 @@ async function startServer() {
     };
   };
 
-  // Login endpoint supporting Account Number, Phone Number, or Email
-  app.post("/api/auth/login", async (req, res) => {
+  const authRegisterLimiter = securityShield.createRouteLimiter("auth_register", 12, 10 * 60_000);
+  const authLoginLimiter = securityShield.createRouteLimiter("auth_login", 20, 5 * 60_000);
+  const authRecoveryLimiter = securityShield.createRouteLimiter("auth_recovery", 10, 10 * 60_000);
+
+  // Atomic Registration endpoint (prevents orphan email/phone lockouts on network drop & repairs incomplete registrations)
+  app.post("/api/auth/register", authRegisterLimiter, async (req, res) => {
+    try {
+      const result = await handleRegisterRequest((req.body as Record<string, any>) || {});
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      console.error("❌ /api/auth/register error:", err);
+      return res.status(500).json({ ok: false, success: false, error: err?.message || "Registration failed" });
+    }
+  });
+
+  // Login endpoint supporting Account Number, Phone Number, or Email with brute-force protection
+  app.post("/api/auth/login", authLoginLimiter, async (req, res) => {
     try {
       const { identifier, password } = req.body || {};
       if (typeof identifier !== "string" || typeof password !== "string" || !identifier.trim() || !password) {
         return res.status(400).json({ success: false, error: "Account/Phone number and password are required." });
+      }
+
+      const ip = securityShield.getClientIp(req);
+      const lockKey = `${ip}:${identifier.trim().toLowerCase()}`;
+      const lockCheck = securityShield.isAuthLocked(lockKey);
+      if (lockCheck.locked) {
+        return res.status(429).json({
+          success: false,
+          error: `অনেকবার ভুল পাসওয়ার্ড দেওয়ার কারণে সাময়িকভাবে লক করা হয়েছে। ${Math.ceil(lockCheck.retryAfterSec / 60)} মিনিট পর চেষ্টা করুন।`,
+        });
       }
 
       const authKey = process.env.VITE_SUPABASE_ANON_KEY || supabaseServiceKey;
@@ -952,6 +1297,7 @@ async function startServer() {
 
       const userRecord = await resolveUserByIdentifier(identifier);
       if (!userRecord?.email) {
+        securityShield.recordAuthFailure(lockKey, ip, req.path);
         return res.status(401).json({ success: false, error: "Invalid account/phone number or password" });
       }
 
@@ -966,8 +1312,11 @@ async function startServer() {
       });
 
       if (error || !data?.session || !data?.user) {
+        securityShield.recordAuthFailure(lockKey, ip, req.path);
         return res.status(401).json({ success: false, error: "Invalid account/phone number or password" });
       }
+
+      securityShield.clearAuthFailure(lockKey);
 
       return res.json({
         ok: true,
@@ -982,7 +1331,7 @@ async function startServer() {
   });
 
   // Step 1 of Forgot Password: Check account existence & registered face photo availability (never exposes the reference photo)
-  app.post("/api/auth/forgot-password/check", async (req, res) => {
+  app.post("/api/auth/forgot-password/check", authRecoveryLimiter, async (req, res) => {
     try {
       const { identifier } = req.body || {};
       if (typeof identifier !== "string" || !identifier.trim()) {
@@ -1018,7 +1367,7 @@ async function startServer() {
   });
 
   // Step 2 of Forgot Password: Compare live camera selfie against stored KYC/profile face using Gemini Vision, then send OTP on match
-  app.post("/api/auth/forgot-password/verify-face", async (req, res) => {
+  app.post("/api/auth/forgot-password/verify-face", authRecoveryLimiter, async (req, res) => {
     try {
       const { identifier, liveSelfie, liveSelfieBase64, redirectTo } = req.body || {};
       if (typeof identifier !== "string" || !identifier.trim()) {
@@ -1211,7 +1560,7 @@ async function startServer() {
   });
 
   // Forgot Password / Resend OTP endpoint (requires completed faceVerificationToken)
-  app.post("/api/auth/forgot-password", async (req, res) => {
+  app.post("/api/auth/forgot-password", authRecoveryLimiter, async (req, res) => {
     try {
       const { identifier, redirectTo, faceVerificationToken } = req.body || {};
       if (typeof identifier !== "string" || !identifier.trim()) {
@@ -1264,7 +1613,7 @@ async function startServer() {
   });
 
   // Verify OTP or Token and update password via Supabase Admin SDK
-  app.post("/api/auth/reset-password", async (req, res) => {
+  app.post("/api/auth/reset-password", authRecoveryLimiter, async (req, res) => {
     try {
       const { identifier, otp, token, newPassword } = req.body || {};
 
@@ -1403,23 +1752,32 @@ async function startServer() {
       webhookInfo = await wRes.json();
     } catch (e) {}
 
+    const tokenFormatValid = /^\d{6,15}:[A-Za-z0-9_-]{20,}$/.test(TELEGRAM_BOT_TOKEN);
+
     res.json({
       status: "online",
       deployment: process.env.VERCEL ? "Vercel (Polling Disabled)" : "Local/Generic",
-      bot: botInfo?.ok ? "Connected ✅" : "Error ❌",
+      token_configured: Boolean(TELEGRAM_BOT_TOKEN),
+      token_format_valid: tokenFormatValid,
+      token_length: TELEGRAM_BOT_TOKEN.length,
+      token_prefix: TELEGRAM_BOT_TOKEN ? TELEGRAM_BOT_TOKEN.split(":")[0] : "",
+      bot: botInfo?.ok ? "Connected ✅" : `Error ❌ (${botInfo?.description || "Unauthorized / Invalid Token"})`,
+      bot_error: botInfo?.ok ? null : (botInfo?.description || "TELEGRAM_BOT_TOKEN invalid or revoked"),
       bot_details: botInfo?.result,
       webhook_active: webhookInfo?.result?.url ? "Yes ✅" : "No ❌",
       current_webhook_url: webhookInfo?.result?.url || "None",
       suggested_webhook_url: webhookUrl,
       last_webhook_hits: webhookLogs,
-      recent_logs: eventLogs, 
+      recent_logs: eventLogs,
       instructions: {
         notifier_url: `${currentBaseUrl}/api/telegram-notifier`,
-        setup_webhook: `To enable bot replies on Vercel, visit: https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook?url=${webhookUrl}`,
-        troubleshooting: "If messages are not sending, ensure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are set in Vercel Environment Variables."
+        setup_webhook: `To enable bot replies on Vercel, visit: https://api.telegram.org/bot<YOUR_BOT_TOKEN>/setWebhook?url=${webhookUrl}`,
+        troubleshooting: "If messages fail with 401 Unauthorized, generate/copy a valid Bot Token from @BotFather and set TELEGRAM_BOT_TOKEN in Environment Variables."
       }
     });
   });
+
+  const notifiedTxIds = new Map<string, number>();
 
   // API 1: Transaction Notifier (Called by Supabase Webhook OR Frontend)
   // Support both POST (from Supabase) and GET (for browser testing)
@@ -1452,6 +1810,15 @@ async function startServer() {
       const currency = record.currency || (record.type?.includes('withdraw') ? 'BDT' : 'VND');
       const country = record.country || record.target_country || "Bangladesh";
       const txId = record.id || record.uid || record.tx_id || "test_" + Date.now();
+
+      // Deduplicate notifications if both app client and Supabase webhook trigger for the same order ID
+      const nowTs = Date.now();
+      for (const [k, ts] of notifiedTxIds.entries()) {
+        if (nowTs - ts > 10 * 60_000) notifiedTxIds.delete(k);
+      }
+      if (txId && !String(txId).startsWith("test_") && notifiedTxIds.has(String(txId))) {
+        return res.json({ success: true, deduplicated: true, record_id: txId });
+      }
       
       let bankInfo: any = {};
       try {
@@ -1488,6 +1855,11 @@ async function startServer() {
                  `⏰ <b>Time:</b> ${timeStr}\n\n` +
                  `<a href="${appUrl}/admin-dashboard">📥 ক্লেইম করুন (View Admin)</a>`;
 
+      if (!TELEGRAM_BOT_TOKEN) {
+        log("⚠️ NOTIFIER: TELEGRAM_BOT_TOKEN is not configured in Environment Variables.");
+        return res.status(503).json({ success: false, error: "TELEGRAM_BOT_TOKEN not configured" });
+      }
+
       log(`📤 NOTIFIER: Attempting to send to Telegram chat ${TELEGRAM_CHAT_ID}...`);
       
       const response = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
@@ -1508,6 +1880,9 @@ async function startServer() {
       if (!data.ok) {
         log(`❌ NOTIFIER: Telegram Send Failed: ${data.description}`);
       } else {
+        if (txId && !String(txId).startsWith("test_")) {
+          notifiedTxIds.set(String(txId), Date.now());
+        }
         log(`✅ NOTIFIER: Telegram Message Sent Successfully.`);
       }
 
@@ -1551,6 +1926,9 @@ async function startServer() {
   // API 3: Manual Testing (Verify group button)
   app.get("/api/test-telegram", async (req, res) => {
     try {
+      if (!TELEGRAM_BOT_TOKEN) {
+        return res.status(503).json({ error: "TELEGRAM_BOT_TOKEN is not set in Environment Variables." });
+      }
       const now = new Date();
       const timeStr = now.toLocaleDateString('en-GB') + ' ' + now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Dhaka' });
 
@@ -1598,6 +1976,10 @@ async function startServer() {
   };
 
   async function pollUpdates() {
+    if (!TELEGRAM_BOT_TOKEN) {
+      log("ℹ️ TELEGRAM_BOT_TOKEN not configured — Telegram polling skipped.");
+      return;
+    }
     log("📡 Polling Engine Ready. Checking Mode...");
     
     // Clear any existing Webhook first to allow polling only if in polling mode
@@ -1613,8 +1995,13 @@ async function startServer() {
         log("ℹ️ Telegram Bot Mode is WEBHOOK. Skipping initial webhook deletion & polling.");
         isPollingDeactivated = true;
       } else {
-        await fetchWithTimeout(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/deleteWebhook?drop_pending_updates=true`, {}, 8000);
-        log("✅ Webhook deleted for polling (Polling Mode Active)");
+        const delRes = await fetchWithTimeout(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/deleteWebhook?drop_pending_updates=true`, {}, 8000);
+        const delJson: any = await delRes.json().catch(() => null);
+        if (delJson?.ok) {
+          log("✅ Webhook deleted for polling (Polling Mode Active)");
+        } else {
+          log(`⚠️ Telegram bot token rejected (${delJson?.description || delRes.status}). Set valid TELEGRAM_BOT_TOKEN in Secrets.`);
+        }
       }
     } catch (e: any) {
       const errMsg = e?.name === 'AbortError' ? 'request timed out' : (e?.message || 'network unavailable');
@@ -1752,6 +2139,12 @@ async function startServer() {
             offset = update.update_id + 1;
             await processTelegramUpdate(update);
           }
+        } else if (!data.ok) {
+          if (data.error_code === 401 || data.error_code === 409) {
+            await new Promise(r => setTimeout(r, 30000));
+          } else {
+            await new Promise(r => setTimeout(r, 5000));
+          }
         }
       } catch (e: any) {
         const msg = e?.name === 'AbortError' ? 'timeout' : (e?.message || 'network error');
@@ -1760,7 +2153,7 @@ async function startServer() {
         }
         await new Promise(r => setTimeout(r, 5000));
       }
-      await new Promise(r => setTimeout(r, 100));
+      await new Promise(r => setTimeout(r, 250));
     }
   }
 
@@ -1893,6 +2286,9 @@ async function startServer() {
     }
   }
 
+  // Start Multi-Location Auto-Backup & Pre-Crash Recovery Engine
+  void vaultEngine.init(supabase, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID);
+
   // Start Polling in background (Only if NOT on Vercel)
   if (!process.env.VERCEL) {
     pollUpdates();
@@ -1910,7 +2306,35 @@ async function startServer() {
     app.get("*", (req, res) => res.sendFile(path.join(distPath, "index.html")));
   }
 
-  app.listen(PORT, "0.0.0.0", () => console.log(`🚀 Server on port ${PORT}`));
+  const server = app.listen(PORT, "0.0.0.0", () => console.log(`🚀 Server on port ${PORT}`));
+
+  // Graceful Pre-Crash & Shutdown Emergency Snapshot Hooks
+  let shuttingDown = false;
+  const emergencySaveAndExit = async (signal: string, exitCode = 0) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.warn(`⚠️ [${signal}] Saving emergency pre-crash vault snapshot...`);
+    try {
+      await Promise.race([
+        vaultEngine.createBackup("pre_crash", `Emergency snapshot on ${signal}`, true),
+        new Promise((r) => setTimeout(r, 4000)),
+      ]);
+    } catch {}
+    server.close(() => process.exit(exitCode));
+    setTimeout(() => process.exit(exitCode), 4500).unref();
+  };
+
+  process.on("SIGTERM", () => void emergencySaveAndExit("SIGTERM", 0));
+  process.on("SIGINT", () => void emergencySaveAndExit("SIGINT", 0));
+  process.on("uncaughtException", (err) => {
+    console.error("🔥 Uncaught Exception:", err);
+    securityShield.logEvent("critical", "crash_detect", "process", "/process", `Uncaught exception: ${err?.message || err}`);
+    void vaultEngine.createBackup("pre_crash", `UncaughtException: ${err?.message || "error"}`, true);
+  });
+  process.on("unhandledRejection", (reason: any) => {
+    console.error("🔥 Unhandled Rejection:", reason);
+    securityShield.logEvent("warning", "crash_detect", "process", "/process", `Unhandled rejection: ${reason?.message || reason}`);
+  });
 }
 
 // Helpers

@@ -7,8 +7,8 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
  * Trigger: INSERT
  */
 
-const TELEGRAM_BOT_TOKEN = "8057725957:AAHTq11nuL7JPjz_t-7OsuvZvfZIVDeEYGU"
-const TELEGRAM_CHAT_ID = "-1003961332934"
+const TELEGRAM_BOT_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") || ""
+const TELEGRAM_CHAT_ID = Deno.env.get("TELEGRAM_CHAT_ID") || "-1003961332934"
 
 serve(async (req) => {
   // Handle CORS for direct frontend calls if needed

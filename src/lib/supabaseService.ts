@@ -170,6 +170,27 @@ const isNetworkFetchError = (error: any): boolean => {
   return msg.includes('failed to fetch') || msg.includes('networkerror') || msg.includes('load failed');
 };
 
+const getClientAuthHeaders = async (): Promise<Record<string, string>> => {
+  const headers: Record<string, string> = {};
+  try {
+    const { data: sess } = await supabase.auth.getSession();
+    if (sess?.session?.access_token) {
+      headers['Authorization'] = `Bearer ${sess.session.access_token}`;
+    }
+  } catch {}
+  try {
+    const rawOp = sessionStorage.getItem('operator_session');
+    if (rawOp) {
+      const parsed = JSON.parse(rawOp);
+      if (parsed?.id && parsed?.username) {
+        headers['X-Operator-Id'] = String(parsed.id);
+        headers['X-Operator-Username'] = String(parsed.username);
+      }
+    }
+  } catch {}
+  return headers;
+};
+
 const invalidateCollectionCache = (table: string) => {
   for (const key of collectionCache.keys()) {
     if (key.startsWith(`${table}:`)) {
@@ -467,9 +488,10 @@ export const supabaseService = {
       
       // Transparently intercept and route writes to admin_settings table to the secure server API
       if (table === 'admin_settings') {
+        const authHeaders = await getClientAuthHeaders();
         const response = await fetch('/api/admin-settings', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
             id: id,
             key: data.key || 'add_money_settings',
@@ -562,9 +584,10 @@ export const supabaseService = {
 
       // Transparently intercept and route writes to admin_settings table to the secure server API
       if (table === 'admin_settings') {
+        const authHeaders = await getClientAuthHeaders();
         const response = await fetch('/api/admin-settings', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
             key: data.key || 'add_money_settings',
             value: data.value !== undefined ? data.value : data
@@ -635,7 +658,20 @@ export const supabaseService = {
       if (!result || result.length === 0) {
         return null;
       }
-      return result[0][pkName];
+      const createdId = result[0][pkName];
+
+      // Auto-trigger Telegram group notification for new orders (deduplicated server-side by txId)
+      if (table === 'transactions' && createdId) {
+        const txType = String(data?.type || '').toLowerCase();
+        const txStatus = String(data?.status || 'pending').toLowerCase();
+        const isOrderType = ['deposit', 'add_money', 'cash_in', 'exchange', 'withdraw', 'recharge'].includes(txType);
+        const isInitialPending = ['pending', 'waiting_payment_info'].includes(txStatus);
+        if (isOrderType && isInitialPending) {
+          void this.sendTelegramNotification({ ...data, id: createdId });
+        }
+      }
+
+      return createdId;
     } catch (error) {
       console.error(`[Supabase] Exception [CREATE] ${path}:`, error);
       return null;
@@ -894,8 +930,10 @@ export const supabaseService = {
     formData.append('file', file);
     
     try {
+      const authHeaders = await getClientAuthHeaders();
       const response = await fetch('/api/upload', {
         method: 'POST',
+        headers: authHeaders,
         body: formData
       });
       if (!response.ok) {

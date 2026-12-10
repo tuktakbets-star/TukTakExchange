@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
-import { supabaseService, where } from '../lib/supabaseService';
+import { supabaseService, where, select } from '../lib/supabaseService';
 import { supabase } from '../lib/supabase';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
@@ -37,10 +37,18 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
 
+  const registrationInFlightRef = useRef(false);
+  const { t } = useTranslation();
+  const [isRegister, setIsRegister] = useState(!defaultAdminMode && searchParams.get('mode') === 'register');
+  const [isForgotMode, setIsForgotMode] = useState(!defaultAdminMode && searchParams.get('mode') === 'forgot');
+  const [forgotStep, setForgotStep] = useState<'identifier' | 'face' | 'otp'>('identifier');
+  const [loading, setLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
   useEffect(() => {
-    // If user is already logged in, redirect them based on the entry mode
+    // If user is already logged in, redirect them based on the entry mode (never interrupt active registration)
     const mode = searchParams.get('mode');
-    if (user && mode !== 'register') {
+    if (user && mode !== 'register' && !isRegister && !registrationInFlightRef.current) {
       if (defaultAdminMode) {
         if (isAdmin) {
           navigate('/admin-dashboard', { replace: true });
@@ -49,14 +57,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
         navigate('/dashboard', { replace: true });
       }
     }
-  }, [user, isAdmin, navigate, defaultAdminMode, searchParams]);
-
-  const { t } = useTranslation();
-  const [isRegister, setIsRegister] = useState(!defaultAdminMode && searchParams.get('mode') === 'register');
-  const [isForgotMode, setIsForgotMode] = useState(!defaultAdminMode && searchParams.get('mode') === 'forgot');
-  const [forgotStep, setForgotStep] = useState<'identifier' | 'face' | 'otp'>('identifier');
-  const [loading, setLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  }, [user, isAdmin, navigate, defaultAdminMode, searchParams, isRegister]);
   
   // Form State
   const [loginIdentifier, setLoginIdentifier] = useState('');
@@ -137,7 +138,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
     };
   }, [isForgotMode, forgotStep, startCamera, stopCamera]);
 
-  // Helper to convert file to base64
+  // Helper to compress and convert image file to Base64 (prevents multi-MB uploads timing out on mobile networks)
   const toBase64 = (file: File): Promise<string> => new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.readAsDataURL(file);
@@ -145,16 +146,49 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
     reader.onerror = error => reject(error);
   });
 
+  const compressImageToDataUrl = async (file: File, maxDim = 1200, quality = 0.78): Promise<string> => {
+    try {
+      const objectUrl = URL.createObjectURL(file);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Invalid image file'));
+          el.src = objectUrl;
+        });
+
+        const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+        const targetW = Math.max(1, Math.round((img.width || maxDim) * scale));
+        const targetH = Math.max(1, Math.round((img.height || maxDim) * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return await toBase64(file);
+
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const compressed = canvas.toDataURL('image/jpeg', quality);
+        if (compressed && compressed.startsWith('data:image/')) {
+          return compressed;
+        }
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch {
+      // Fall back to raw base64 only if small enough
+    }
+    return await toBase64(file);
+  };
+
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setAuthError(null);
     try {
       if (isRegister) {
-        // Validation for files
         if (!passportPhoto || !selfie) {
           toast.error(t('kyc_files_required') || 'Please upload both Passport and Selfie');
-          setLoading(false);
           return;
         }
 
@@ -162,60 +196,142 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
         const cleanPhone = phoneNumber.trim();
         const cleanPassport = passportNumber.trim();
 
-        // 1. Check for uniqueness manually (or rely on Supabase uniqueness constraints if set up)
-        const checkEmail = await supabaseService.getCollection('users', [
-          where('email', '==', cleanEmail)
+        // Compress photos client-side BEFORE creating any auth/database record
+        const [passportBase64, selfieBase64] = await Promise.all([
+          compressImageToDataUrl(passportPhoto),
+          compressImageToDataUrl(selfie),
         ]);
-        if (checkEmail.length > 0) {
-          toast.error('Email already in use');
-          setLoading(false);
+
+        registrationInFlightRef.current = true;
+        try {
+          sessionStorage.setItem('tuktak_registering', '1');
+          localStorage.setItem('tuktak_nationality_currency', nationalityCurrency);
+        } catch {}
+
+        let localSessionId = sessionStorage.getItem('sessionId');
+        if (!localSessionId) {
+          localSessionId = Math.random().toString(36).substring(2, 15);
+          try {
+            sessionStorage.setItem('sessionId', localSessionId);
+          } catch {}
+        }
+
+        // Primary path: atomic server-side registration (prevents orphan email/phone lockouts & repairs incomplete attempts)
+        let shouldRunClientFallback = false;
+        try {
+          const resp = await fetch('/api/auth/register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: cleanEmail,
+              password,
+              fullName: fullName.trim(),
+              phoneNumber: cleanPhone,
+              passportNumber: cleanPassport,
+              referralCode: referralCode.trim(),
+              countryCode: selectedCountry.code,
+              country: selectedCountry.name,
+              currency: selectedCountry.currency,
+              nationalityCurrency,
+              passportUrl: passportBase64,
+              selfieUrl: selfieBase64,
+              localSessionId,
+            }),
+            signal: AbortSignal.timeout(35000),
+          });
+          const resJson = await resp.json().catch(() => null);
+
+          if (resp.ok && resJson?.ok && resJson?.session) {
+            try {
+              sessionStorage.removeItem('tuktak_registering');
+            } catch {}
+            const { error: sessErr } = await supabase.auth.setSession({
+              access_token: resJson.session.access_token,
+              refresh_token: resJson.session.refresh_token,
+            });
+            if (sessErr) throw sessErr;
+            toast.success(t('register_success'));
+            navigate('/dashboard', { replace: true });
+            return;
+          }
+
+          if ((resp.status === 503 && resJson?.fallback) || resp.status === 404) {
+            shouldRunClientFallback = true;
+          } else {
+            throw new Error(resJson?.error || `Registration failed (HTTP ${resp.status})`);
+          }
+        } catch (netErr: any) {
+          if (netErr?.name === 'TimeoutError' || netErr?.name === 'AbortError') {
+            throw new Error('নেটওয়ার্ক ধীরগতির কারণে সময় বেশি লেগেছে। অনুগ্রহ করে আবার চেষ্টা করুন — আপনার অ্যাকাউন্ট আটকে যাবে না।');
+          }
+          if (!shouldRunClientFallback) {
+            throw netErr;
+          }
+        }
+
+        if (!shouldRunClientFallback) {
           return;
         }
 
-        if (cleanPhone) {
-          const checkPhone = await supabaseService.getCollection('users', [
-            where('phoneNumber', '==', cleanPhone)
-          ]);
-          if (checkPhone.length > 0) {
-            toast.error('Phone number already associated with another account');
-            setLoading(false);
-            return;
-          }
-        }
-
-        if (cleanPassport) {
-          const checkPassport = await supabaseService.getCollection('users', [
-            where('passportNumber', '==', cleanPassport)
-          ]);
-          if (checkPassport.length > 0) {
-            toast.error('Passport number already associated with another account');
-            setLoading(false);
-            return;
-          }
-        }
-
-        // 2. Supabase Sign Up
-        const { data, error } = await supabaseService.signUp(email, password, {
-          data: {
-            full_name: fullName,
-            country_code: selectedCountry.code,
-            country: selectedCountry.name,
-            currency: selectedCountry.currency,
-          }
-        });
-
-        if (error) throw error;
-        if (!data.user) throw new Error("Registration failed");
-
-        const sbUser = data.user;
-
-        // Process files to Base64
-        const [passportBase64, selfieBase64] = await Promise.all([
-          toBase64(passportPhoto),
-          toBase64(selfie)
+        // Client fallback (only when server service role key is unavailable)
+        const [checkEmail, checkPhone, checkPassport] = await Promise.all([
+          supabaseService.getCollection('users', [select('uid, email, kyc_status, phone_number'), where('email', '==', cleanEmail)]),
+          cleanPhone ? supabaseService.getCollection('users', [select('uid, email'), where('phoneNumber', '==', cleanPhone)]) : Promise.resolve([]),
+          cleanPassport ? supabaseService.getCollection('users', [select('uid, email'), where('passportNumber', '==', cleanPassport)]) : Promise.resolve([]),
         ]);
-        
-        // Save user data to Supabase table (dual top-level + kycData fallback for schema safety)
+
+        let sbUser: any = null;
+        if (checkEmail.length > 0) {
+          const existing = checkEmail[0];
+          const isIncomplete = !existing.kycStatus || existing.kycStatus === 'none' || !existing.phoneNumber;
+          if (!isIncomplete) {
+            toast.error('Email already in use');
+            return;
+          }
+          const { data: signInData, error: signInErr } = await supabaseService.signIn(cleanEmail, password);
+          if (signInErr || !signInData?.user) {
+            toast.error('Email already in use');
+            return;
+          }
+          sbUser = signInData.user;
+        }
+
+        if (checkPhone.some((u: any) => u.uid !== sbUser?.id)) {
+          toast.error('Phone number already associated with another account');
+          return;
+        }
+        if (checkPassport.some((u: any) => u.uid !== sbUser?.id)) {
+          toast.error('Passport number already associated with another account');
+          return;
+        }
+
+        if (!sbUser) {
+          const { data, error } = await supabaseService.signUp(cleanEmail, password, {
+            data: {
+              full_name: fullName,
+              country_code: selectedCountry.code,
+              country: selectedCountry.name,
+              currency: selectedCountry.currency,
+            }
+          });
+
+          if (error) {
+            const lowerMsg = String(error.message || '').toLowerCase();
+            if (lowerMsg.includes('already') || lowerMsg.includes('registered')) {
+              const { data: recoveredData, error: recErr } = await supabaseService.signIn(cleanEmail, password);
+              if (recErr || !recoveredData?.user) {
+                throw error;
+              }
+              sbUser = recoveredData.user;
+            } else {
+              throw error;
+            }
+          } else {
+            if (!data.user) throw new Error("Registration failed");
+            sbUser = data.user;
+          }
+        }
+
         const userProfile = {
           uid: sbUser.id,
           email: cleanEmail,
@@ -230,6 +346,9 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
           role: 'client',
           status: 'active',
           kycStatus: 'submitted',
+          currentSessionId: localSessionId,
+          sessionStatus: 'active',
+          lastActiveAt: new Date().toISOString(),
           kycData: {
             passportUrl: passportBase64,
             selfieUrl: selfieBase64,
@@ -243,43 +362,43 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
           updatedAt: new Date().toISOString()
         };
 
+        const profileSaved = await supabaseService.setDocument('users', sbUser.id, userProfile);
+        if (!profileSaved) {
+          throw new Error('প্রোফাইল ডাটাবেসে সেভ করা যায়নি। আবার চেষ্টা করুন।');
+        }
+
+        await Promise.all([
+          supabaseService.addDocument('kycSubmissions', {
+            uid: sbUser.id,
+            userEmail: cleanEmail,
+            userName: fullName,
+            passportNumber: cleanPassport,
+            passportUrl: passportBase64,
+            selfieUrl: selfieBase64,
+            status: 'pending',
+            submittedAt: new Date().toISOString()
+          }),
+          supabaseService.setDocument('wallets', `${sbUser.id}_${selectedCountry.currency}`, {
+            uid: sbUser.id,
+            currency: selectedCountry.currency,
+            balance: 0,
+            updatedAt: new Date().toISOString()
+          }),
+          supabaseService.addDocument('notifications', {
+            uid: sbUser.id,
+            title: 'Welcome to Tuktak Exchange',
+            message: 'Your account has been created successfully. Your profile is currently pending verification.',
+            type: 'system',
+            read: false,
+            createdAt: new Date().toISOString()
+          }),
+        ]);
+
         try {
-          localStorage.setItem('tuktak_nationality_currency', nationalityCurrency);
+          sessionStorage.removeItem('tuktak_registering');
         } catch {}
-
-        await supabaseService.setDocument('users', sbUser.id, userProfile);
-
-        // KYC Tracking
-        await supabaseService.addDocument('kycSubmissions', {
-          uid: sbUser.id,
-          userEmail: cleanEmail,
-          userName: fullName,
-          passportNumber: cleanPassport,
-          passportUrl: passportBase64,
-          selfieUrl: selfieBase64,
-          status: 'pending',
-          submittedAt: new Date().toISOString()
-        });
-
-        // Initialize ONLY the user's selected country wallet
-        await supabaseService.setDocument('wallets', `${sbUser.id}_${selectedCountry.currency}`, {
-          uid: sbUser.id,
-          currency: selectedCountry.currency,
-          balance: 0,
-          updatedAt: new Date().toISOString()
-        });
-
-        // Create initial notification
-        await supabaseService.addDocument('notifications', {
-          uid: sbUser.id,
-          title: 'Welcome to Tuktak Exchange',
-          message: 'Your account has been created successfully. Your profile is currently pending verification.',
-          type: 'system',
-          read: false,
-          createdAt: new Date().toISOString()
-        });
-        
         toast.success(t('register_success'));
+        navigate('/dashboard', { replace: true });
       } else {
         // LOGIN MODE
         let sbUser: any = null;
@@ -408,6 +527,10 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
         toast.error(msg);
       }
     } finally {
+      registrationInFlightRef.current = false;
+      try {
+        sessionStorage.removeItem('tuktak_registering');
+      } catch {}
       setLoading(false);
     }
   };
@@ -641,7 +764,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
                 ? t('password_reset_otp_sent')
                 : t('forgot_password_desc')
               : isRegister
-              ? t('hero_subtitle')
+              ? t('register_subtitle')
               : t('welcomeMsg')}
           </p>
         </div>
@@ -1097,24 +1220,28 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
                 </Button>
               </form>
 
-              <div className="relative py-4">
-                <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-white/5"></div>
-                </div>
-                <div className="relative flex justify-center text-xs uppercase">
-                  <span className="bg-slate-900 px-2 text-slate-500">{t('or_continue_with')}</span>
-                </div>
-              </div>
+              {!isRegister && (
+                <>
+                  <div className="relative py-4">
+                    <div className="absolute inset-0 flex items-center">
+                      <div className="w-full border-t border-white/5"></div>
+                    </div>
+                    <div className="relative flex justify-center text-xs uppercase">
+                      <span className="bg-slate-900 px-2 text-slate-500">{t('or_continue_with')}</span>
+                    </div>
+                  </div>
 
-              <Button 
-                variant="outline" 
-                onClick={handleGoogleSignIn}
-                disabled={loading}
-                className="w-full h-12 border-white/10 bg-white/5 hover:bg-white/10 text-white rounded-xl flex items-center justify-center gap-3"
-              >
-                <Chrome className="w-5 h-5" />
-                {t('sign_in_google')}
-              </Button>
+                  <Button 
+                    variant="outline" 
+                    onClick={handleGoogleSignIn}
+                    disabled={loading}
+                    className="w-full h-12 border-white/10 bg-white/5 hover:bg-white/10 text-white rounded-xl flex items-center justify-center gap-3"
+                  >
+                    <Chrome className="w-5 h-5" />
+                    {t('sign_in_google')}
+                  </Button>
+                </>
+              )}
             </>
           )}
         </div>

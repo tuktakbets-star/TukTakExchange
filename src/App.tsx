@@ -1,5 +1,6 @@
 import React, { Suspense, lazy } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, Link } from 'react-router-dom';
+import { ShieldAlert, RefreshCw } from 'lucide-react';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Toaster } from '@/components/ui/sonner';
@@ -41,6 +42,7 @@ const AdminNotifications = lazy(() => import('./pages/admin/AdminNotifications')
 const AdminMessages = lazy(() => import('./pages/admin/AdminMessages'));
 const AdminDisputes = lazy(() => import('./pages/admin/AdminDisputes'));
 const AdminSettings = lazy(() => import('./pages/admin/AdminSettings'));
+const AdminSecurity = lazy(() => import('./pages/admin/AdminSecurity'));
 const AdminSubAdmins = lazy(() => import('./pages/admin/AdminSubAdmins'));
 const AdminSubAdminLogs = lazy(() => import('./pages/admin/AdminSubAdminLogs'));
 
@@ -91,6 +93,78 @@ const ProtectedRoute = ({ children, adminOnly = false, operatorOnly = false }: {
   return <>{children}</>;
 };
 
+const SystemMaintenanceGate = ({ children }: { children: React.ReactNode }) => {
+  const { isAdmin } = useAuth();
+  const location = useLocation();
+  const [maintenance, setMaintenance] = React.useState<{
+    active: boolean;
+    reason: string;
+  }>({ active: false, reason: '' });
+
+  const checkStatus = React.useCallback(async () => {
+    try {
+      const res = await fetch('/api/system/status');
+      if (!res.ok) return;
+      const data = await res.json();
+      setMaintenance({
+        active: Boolean(data?.emergencyLockdown),
+        reason: data?.lockdownReason || '',
+      });
+    } catch {
+      // ignore transient network check errors
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void checkStatus();
+    const timer = setInterval(() => void checkStatus(), 30_000);
+    return () => clearInterval(timer);
+  }, [checkStatus]);
+
+  const isAdminRoute =
+    location.pathname.startsWith('/admin-dashboard') ||
+    location.pathname.startsWith('/secure-admin-login-987');
+
+  if (maintenance.active && !isAdmin && !isAdminRoute) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
+        <div className="max-w-lg w-full bg-slate-900/90 border border-amber-500/30 rounded-3xl p-8 text-center space-y-5 shadow-2xl">
+          <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center">
+            <ShieldAlert className="w-8 h-8 text-amber-400" />
+          </div>
+          <h1 className="text-2xl font-display font-bold text-white">
+            সিস্টেম নিরাপত্তাজনিত রক্ষণাবেক্ষণে আছে
+          </h1>
+          <p className="text-sm text-slate-300 leading-relaxed">
+            {maintenance.reason ||
+              'নিরাপত্তা ও ডাটা রক্ষণাবেক্ষণের জন্য TukTak Exchange সাময়িকভাবে বিরতিতে রয়েছে। আপনার অ্যাকাউন্ট তথ্য ও ব্যালেন্স সম্পূর্ণ নিরাপদ আছে।'}
+          </p>
+          <div className="flex items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => void checkStatus()}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-sm font-bold text-white transition-colors"
+            >
+              <RefreshCw className="w-4 h-4" />
+              স্ট্যাটাস চেক করুন
+            </button>
+          </div>
+          <div className="pt-2">
+            <Link
+              to="/secure-admin-login-987"
+              className="text-xs text-slate-500 hover:text-slate-300 underline"
+            >
+              Admin Access
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return <>{children}</>;
+};
+
 export default function App() {
   const [showSplash, setShowSplash] = React.useState(true);
 
@@ -110,8 +184,9 @@ export default function App() {
               {showSplash && <SplashScreen />}
             </AnimatePresence>
             <SessionRequestDialog />
-            <Suspense fallback={<RouteLoader />}>
-              <Routes>
+            <SystemMaintenanceGate>
+              <Suspense fallback={<RouteLoader />}>
+                <Routes>
                 <Route path="/" element={<Landing />} />
                 <Route path="/overview" element={<Landing />} />
                 <Route path="/auth" element={<Auth />} />
@@ -150,6 +225,7 @@ export default function App() {
                   <Route path="messages" element={<AdminMessages />} />
                   <Route path="disputes" element={<AdminDisputes />} />
                   <Route path="appeal/:txId" element={<Appeal />} />
+                  <Route path="security" element={<AdminSecurity />} />
                   <Route path="settings" element={<AdminSettings />} />
                 </Route>
 
@@ -172,8 +248,9 @@ export default function App() {
                 </Route>
                 
                 <Route path="*" element={<Navigate to="/" />} />
-              </Routes>
-            </Suspense>
+                </Routes>
+              </Suspense>
+            </SystemMaintenanceGate>
             <Toaster position="top-right" theme="dark" closeButton />
           </div>
         </AuthProvider>

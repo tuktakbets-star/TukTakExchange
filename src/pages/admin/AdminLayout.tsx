@@ -20,6 +20,7 @@ import {
   ChevronRight,
   RefreshCw,
   ShieldCheck,
+  ShieldAlert,
   History,
   Settings as SettingsIcon
 } from 'lucide-react';
@@ -83,6 +84,7 @@ export default function AdminLayout() {
     { id: 'notifications', label: t('notifications'), icon: Bell, path: '/admin-dashboard/notifications' },
     { id: 'messages', label: t('messages'), icon: MessageSquare, path: '/admin-dashboard/messages' },
     { id: 'disputes', label: t('disputes'), icon: AlertTriangle, path: '/admin-dashboard/disputes', color: 'text-red-500' },
+    { id: 'security', label: 'Security & Vault', icon: ShieldAlert, path: '/admin-dashboard/security', color: 'text-amber-400' },
     { id: 'settings', label: t('settings'), icon: SettingsIcon, path: '/admin-dashboard/settings' },
   ];
 
