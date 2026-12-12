@@ -81,7 +81,10 @@ export default function Landing() {
   const [activeFaqIdx, setActiveFaqIdx] = useState<number | null>(null);
   const [infoModal, setInfoModal] = useState<'about' | 'contact' | 'terms' | 'privacy' | null>(null);
 
-  const [fitZoom, setFitZoom] = useState(1);
+  const [fitLayout, setFitLayout] = useState<{ zoom: number; minHeight: string }>({
+    zoom: 1,
+    minHeight: '100dvh',
+  });
   const shellRef = useRef<HTMLDivElement>(null);
 
   const [heroImgErr, setHeroImgErr] = useState(false);
@@ -101,7 +104,7 @@ export default function Landing() {
     }
   }, [userCurrency, usdToLocal]);
 
-  // Fit entire multi-section design cleanly into 1 screen with ZERO vertical scrolling
+  // Fit entire multi-section design cleanly into 1 full screen with ZERO vertical scrolling & ZERO dead bottom space
   useLayoutEffect(() => {
     const updateFit = () => {
       const el = shellRef.current;
@@ -112,17 +115,20 @@ export default function Landing() {
       const neededH = el.scrollHeight;
       const nextZoom =
         neededH > availH && availH > 0
-          ? Math.max(0.65, Math.floor(((availH - 2) / neededH) * 1000) / 1000)
+          ? Math.max(0.68, Math.floor(((availH - 2) / neededH) * 1000) / 1000)
           : 1;
+      const targetMinH = nextZoom === 1 ? '100dvh' : `${Math.floor(availH / nextZoom)}px`;
       el.style.zoom = String(nextZoom);
-      el.style.minHeight = nextZoom === 1 ? '100dvh' : '0px';
-      setFitZoom(nextZoom);
+      el.style.minHeight = targetMinH;
+      setFitLayout({ zoom: nextZoom, minHeight: targetMinH });
     };
     updateFit();
-    const timer = setTimeout(updateFit, 160);
+    const timer1 = setTimeout(updateFit, 160);
+    const timer2 = setTimeout(updateFit, 450);
     window.addEventListener('resize', updateFit);
     return () => {
-      clearTimeout(timer);
+      clearTimeout(timer1);
+      clearTimeout(timer2);
       window.removeEventListener('resize', updateFit);
     };
   }, [i18n.language]);
@@ -288,12 +294,12 @@ export default function Landing() {
         </svg>
       </div>
 
-      {/* Zero-Scroll Fitted Container (No z-index isolation so mix-blend-screen melts directly into cosmos) */}
+      {/* Zero-Scroll Fitted Container (Fills 100% height evenly so footer sits flush at bottom) */}
       <div
         ref={shellRef}
         style={{
-          zoom: fitZoom,
-          minHeight: fitZoom === 1 ? '100dvh' : '0px',
+          zoom: fitLayout.zoom,
+          minHeight: fitLayout.minHeight,
         }}
         className="relative w-full max-w-5xl mx-auto px-3 sm:px-6 flex flex-col justify-between"
       >
@@ -415,10 +421,10 @@ export default function Landing() {
           </AnimatePresence>
         </header>
 
-        {/* Main Single-Screen Stack */}
-        <main className="flex flex-col gap-1.5 sm:gap-2 py-0.5">
+        {/* Main Single-Screen Stack (Even vertical rhythm across full screen) */}
+        <main className="flex-1 flex flex-col justify-evenly gap-2 sm:gap-3 py-1 sm:py-2">
           {/* 1. Hero Section (Expanded Left Typography & Large Buttons Filling Hero Space) */}
-          <section className="grid grid-cols-12 items-center gap-1 sm:gap-4 shrink-0 relative pt-2 pb-5 sm:pt-4 sm:pb-8">
+          <section className="grid grid-cols-12 items-center gap-1 sm:gap-4 shrink-0 relative pt-2 pb-4 sm:pt-3 sm:pb-6">
             <div className="col-span-7 sm:col-span-7 space-y-3.5 sm:space-y-4.5 relative z-20">
               <div className="inline-flex items-center gap-2 rounded-full bg-[#09153c]/95 border border-cyan-300/45 px-3.5 py-1.5 sm:px-5 sm:py-2 text-[11px] sm:text-base font-semibold text-white shadow-[0_0_24px_rgba(34,211,238,0.3)]">
                 <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-emerald-400 flex items-center justify-center shrink-0 shadow-[0_0_10px_rgba(52,211,153,0.9)]">
