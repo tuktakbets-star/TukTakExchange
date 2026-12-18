@@ -104,32 +104,53 @@ export default function AdminSettings() {
     recharge: []
   });
 
+  const [systemName, setSystemName] = useState('Tuktak Exchange');
+  const [supportEmail, setSupportEmail] = useState('support@tuktak.com');
+  const [facebookLink, setFacebookLink] = useState('');
+  const [telegramLink, setTelegramLink] = useState('');
+  const [whatsappLink, setWhatsappLink] = useState('');
+  const [groupLink, setGroupLink] = useState('');
+  const [savingSettings, setSavingSettings] = useState(false);
+
   useEffect(() => {
     const unsub = supabaseService.subscribeToCollection('admin_settings', [], (data) => {
-      const globalSettings = data.find((s: any) => s.key === 'global_settings');
+      const globalRows = (data || []).filter((s: any) => s.key === 'global_settings');
+      globalRows.sort((a: any, b: any) => {
+        const ta = Number(a?.updatedAt?.valueOf?.() || new Date(a?.updatedAt || 0).getTime() || 0);
+        const tb = Number(b?.updatedAt?.valueOf?.() || new Date(b?.updatedAt || 0).getTime() || 0);
+        return tb - ta;
+      });
+      const globalSettings = globalRows[0];
       if (globalSettings) {
-        setSettings(globalSettings);
-        if (globalSettings.value?.serviceFees) {
-          setServiceFees(globalSettings.value.serviceFees);
+        const mergedVal = globalRows.reduce((acc: any, r: any) => ({ ...(r?.value || {}), ...acc }), {});
+        setSettings({ ...globalSettings, value: mergedVal });
+        setSystemName(mergedVal.systemName || 'Tuktak Exchange');
+        setSupportEmail(mergedVal.supportEmail || 'support@tuktak.com');
+        setFacebookLink(mergedVal.facebookLink || '');
+        setTelegramLink(mergedVal.telegramLink || '');
+        setWhatsappLink(mergedVal.whatsappLink || '');
+        setGroupLink(mergedVal.groupLink || '');
+        if (mergedVal.serviceFees) {
+          setServiceFees(mergedVal.serviceFees);
         }
         setBanks({
-          bangladeshBanks: globalSettings.value?.bangladeshBanks || [],
-          indiaBanks: globalSettings.value?.indiaBanks || [],
-          pakistanBanks: globalSettings.value?.pakistanBanks || [],
-          nepalBanks: globalSettings.value?.nepalBanks || [],
-          saudiBanks: globalSettings.value?.saudiBanks || [],
-          uaeBanks: globalSettings.value?.uaeBanks || [],
-          vietnamBanks: globalSettings.value?.vietnamBanks || [],
-          kuwaitBanks: globalSettings.value?.kuwaitBanks || [],
-          jordanBanks: globalSettings.value?.jordanBanks || [],
-          bruneiBanks: globalSettings.value?.bruneiBanks || [],
-          azerbaijanBanks: globalSettings.value?.azerbaijanBanks || [],
-          moldovaBanks: globalSettings.value?.moldovaBanks || [],
-          bosniaBanks: globalSettings.value?.bosniaBanks || [],
-          omanBanks: globalSettings.value?.omanBanks || []
+          bangladeshBanks: mergedVal.bangladeshBanks || [],
+          indiaBanks: mergedVal.indiaBanks || [],
+          pakistanBanks: mergedVal.pakistanBanks || [],
+          nepalBanks: mergedVal.nepalBanks || [],
+          saudiBanks: mergedVal.saudiBanks || [],
+          uaeBanks: mergedVal.uaeBanks || [],
+          vietnamBanks: mergedVal.vietnamBanks || [],
+          kuwaitBanks: mergedVal.kuwaitBanks || [],
+          jordanBanks: mergedVal.jordanBanks || [],
+          bruneiBanks: mergedVal.bruneiBanks || [],
+          azerbaijanBanks: mergedVal.azerbaijanBanks || [],
+          moldovaBanks: mergedVal.moldovaBanks || [],
+          bosniaBanks: mergedVal.bosniaBanks || [],
+          omanBanks: mergedVal.omanBanks || []
         });
-        if (globalSettings.value?.telegramMode) {
-          setTelegramMode(globalSettings.value.telegramMode);
+        if (mergedVal.telegramMode) {
+          setTelegramMode(mergedVal.telegramMode);
         }
       }
       setLoading(false);
@@ -188,17 +209,17 @@ export default function AdminSettings() {
   const handleSaveSettings = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const formData = new FormData(e.currentTarget);
-    
+
     const value = {
       ...(settings?.value || {}),
-      systemName: formData.get('systemName'),
-      supportEmail: formData.get('supportEmail'),
-      withdrawalFee: formData.get('withdrawalFee'),
-      transferFee: formData.get('transferFee'),
-      facebookLink: formData.get('facebookLink'),
-      telegramLink: formData.get('telegramLink'),
-      whatsappLink: formData.get('whatsappLink'),
-      groupLink: formData.get('groupLink'),
+      systemName: systemName.trim() || 'Tuktak Exchange',
+      supportEmail: supportEmail.trim(),
+      withdrawalFee: formData.get('withdrawalFee') ?? settings?.value?.withdrawalFee ?? '',
+      transferFee: formData.get('transferFee') ?? settings?.value?.transferFee ?? '',
+      facebookLink: facebookLink.trim(),
+      telegramLink: telegramLink.trim(),
+      whatsappLink: whatsappLink.trim(),
+      groupLink: groupLink.trim(),
       telegramMode,
       // Keep legacy root fields just in case, but prioritize our new lists
       bankName: formData.get('bankName'),
@@ -209,22 +230,32 @@ export default function AdminSettings() {
       serviceFees
     };
 
+    setSavingSettings(true);
     try {
-      if (settings) {
-        await supabaseService.updateDocument('admin_settings', settings.id, { 
-          value, 
-          updated_at: new Date().toISOString() 
+      if (settings?.id) {
+        const res = await supabaseService.updateDocument('admin_settings', settings.id, {
+          key: 'global_settings',
+          value,
+          updated_at: new Date().toISOString()
         });
+        if (!res || res.success === false) {
+          throw res?.error || new Error('Failed to save settings');
+        }
       } else {
-        await supabaseService.addDocument('admin_settings', { 
-          key: 'global_settings', 
-          value, 
-          updated_at: new Date().toISOString() 
+        const createdId = await supabaseService.addDocument('admin_settings', {
+          key: 'global_settings',
+          value,
+          updated_at: new Date().toISOString()
         });
+        if (!createdId) {
+          throw new Error('Failed to create settings');
+        }
       }
       toast.success(t('global_settings_updated'));
-    } catch (error) {
-      toast.error(t('settings_update_failed'));
+    } catch (error: any) {
+      toast.error(error?.message || t('settings_update_failed'));
+    } finally {
+      setSavingSettings(false);
     }
   };
 
@@ -440,7 +471,8 @@ export default function AdminSettings() {
               <Label>{t('system_name')}</Label>
               <Input 
                 name="systemName" 
-                defaultValue={settings?.value?.systemName || 'Tuktak Exchange'} 
+                value={systemName}
+                onChange={(e) => setSystemName(e.target.value)}
                 className="bg-white/5 border-white/10 h-12 rounded-xl" 
               />
             </div>
@@ -449,7 +481,8 @@ export default function AdminSettings() {
               <Input 
                 name="supportEmail" 
                 type="email"
-                defaultValue={settings?.value?.supportEmail || 'support@tuktak.com'} 
+                value={supportEmail}
+                onChange={(e) => setSupportEmail(e.target.value)}
                 className="bg-white/5 border-white/10 h-12 rounded-xl" 
               />
             </div>
@@ -617,26 +650,29 @@ export default function AdminSettings() {
               <Label className="text-xs uppercase text-slate-400">Facebook Page / Link</Label>
               <Input 
                 name="facebookLink" 
-                defaultValue={settings?.value?.facebookLink || ''} 
-                placeholder="https://facebook.com/..." 
+                value={facebookLink}
+                onChange={(e) => setFacebookLink(e.target.value)}
+                placeholder="https://facebook.com/yourpage" 
                 className="bg-white/5 border-white/10 h-12 rounded-xl" 
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs uppercase text-slate-400">Telegram Group / Channel Link</Label>
+              <Label className="text-xs uppercase text-slate-400">Telegram Group / Channel / @Username</Label>
               <Input 
                 name="telegramLink" 
-                defaultValue={settings?.value?.telegramLink || ''} 
-                placeholder="https://t.me/..." 
+                value={telegramLink}
+                onChange={(e) => setTelegramLink(e.target.value)}
+                placeholder="https://t.me/yourchannel অথবা @username" 
                 className="bg-white/5 border-white/10 h-12 rounded-xl" 
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs uppercase text-slate-400">WhatsApp Support / Group Link</Label>
+              <Label className="text-xs uppercase text-slate-400">WhatsApp Number / Support / Group Link</Label>
               <Input 
                 name="whatsappLink" 
-                defaultValue={settings?.value?.whatsappLink || ''} 
-                placeholder="https://chat.whatsapp.com/..." 
+                value={whatsappLink}
+                onChange={(e) => setWhatsappLink(e.target.value)}
+                placeholder="+8801XXXXXXXXX অথবা https://wa.me/..." 
                 className="bg-white/5 border-white/10 h-12 rounded-xl" 
               />
             </div>
@@ -644,7 +680,8 @@ export default function AdminSettings() {
               <Label className="text-xs uppercase text-slate-400">Other Group / Website Link</Label>
               <Input 
                 name="groupLink" 
-                defaultValue={settings?.value?.groupLink || ''} 
+                value={groupLink}
+                onChange={(e) => setGroupLink(e.target.value)}
                 placeholder="https://..." 
                 className="bg-white/5 border-white/10 h-12 rounded-xl" 
               />
@@ -701,9 +738,9 @@ export default function AdminSettings() {
         </div>
 
         <div className="lg:col-span-2 flex justify-end">
-          <Button type="submit" className="h-16 px-12 bg-red-600 hover:bg-red-500 text-white font-bold rounded-2xl shadow-xl shadow-red-600/20 flex items-center gap-3">
+          <Button type="submit" disabled={savingSettings} className="h-16 px-12 bg-red-600 hover:bg-red-500 text-white font-bold rounded-2xl shadow-xl shadow-red-600/20 flex items-center gap-3">
             <Save className="w-6 h-6" />
-            {t('save')}
+            {savingSettings ? 'Saving...' : t('save')}
           </Button>
         </div>
 

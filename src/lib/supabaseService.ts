@@ -488,16 +488,28 @@ export const supabaseService = {
       
       // Transparently intercept and route writes to admin_settings table to the secure server API
       if (table === 'admin_settings') {
+        const settingKey = data.key || 'global_settings';
+        const settingValue = data.value !== undefined ? data.value : data;
         const authHeaders = await getClientAuthHeaders();
         const response = await fetch('/api/admin-settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
             id: id,
-            key: data.key || 'add_money_settings',
-            value: data.value !== undefined ? data.value : data
+            key: settingKey,
+            value: settingValue
           })
         });
+
+        if (response.status === 404 || response.status === 405) {
+          const { error: directErr } = await (supabase as any)
+            .from('admin_settings')
+            .update({ value: settingValue, updated_at: new Date().toISOString() })
+            .eq('id', id);
+          if (directErr) throw directErr;
+          invalidateCollectionCache(table);
+          return { success: true, error: null };
+        }
 
         if (!response.ok) {
           const text = await response.text();
@@ -584,15 +596,28 @@ export const supabaseService = {
 
       // Transparently intercept and route writes to admin_settings table to the secure server API
       if (table === 'admin_settings') {
+        const settingKey = data.key || 'global_settings';
+        const settingValue = data.value !== undefined ? data.value : data;
         const authHeaders = await getClientAuthHeaders();
         const response = await fetch('/api/admin-settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({
-            key: data.key || 'add_money_settings',
-            value: data.value !== undefined ? data.value : data
+            key: settingKey,
+            value: settingValue
           })
         });
+
+        if (response.status === 404 || response.status === 405) {
+          const { data: inserted, error: directErr } = await (supabase as any)
+            .from('admin_settings')
+            .insert({ key: settingKey, value: settingValue, updated_at: new Date().toISOString() })
+            .select('id')
+            .maybeSingle();
+          if (directErr) throw directErr;
+          invalidateCollectionCache(table);
+          return inserted?.id || 'admin_settings_success';
+        }
 
         if (!response.ok) {
           const text = await response.text();

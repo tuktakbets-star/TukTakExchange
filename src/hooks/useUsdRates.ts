@@ -27,7 +27,18 @@ export function useUsdRates() {
       [where('key', '==', 'global_settings')],
       (data) => {
         if (!active) return;
-        setGlobalSettingsDoc(data?.[0] || null);
+        const rows = Array.isArray(data) ? [...data] : [];
+        if (rows.length <= 1) {
+          setGlobalSettingsDoc(rows[0] || null);
+          return;
+        }
+        rows.sort((a: any, b: any) => {
+          const ta = Number(a?.updatedAt?.valueOf?.() || new Date(a?.updatedAt || 0).getTime() || 0);
+          const tb = Number(b?.updatedAt?.valueOf?.() || new Date(b?.updatedAt || 0).getTime() || 0);
+          return tb - ta;
+        });
+        const mergedValue = rows.reduce((acc: any, row: any) => ({ ...(row?.value || {}), ...acc }), {});
+        setGlobalSettingsDoc({ ...rows[0], value: mergedValue });
       }
     );
 

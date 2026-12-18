@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -81,12 +81,6 @@ export default function Landing() {
   const [activeFaqIdx, setActiveFaqIdx] = useState<number | null>(null);
   const [infoModal, setInfoModal] = useState<'about' | 'contact' | 'terms' | 'privacy' | null>(null);
 
-  const [fitLayout, setFitLayout] = useState<{ zoom: number; minHeight: string }>({
-    zoom: 1,
-    minHeight: '100dvh',
-  });
-  const shellRef = useRef<HTMLDivElement>(null);
-
   const [heroImgErr, setHeroImgErr] = useState(false);
   const [trophyImgErr, setTrophyImgErr] = useState(false);
   const [shieldImgErr, setShieldImgErr] = useState(false);
@@ -103,35 +97,6 @@ export default function Landing() {
       setCalcAmount(String(usdToLocal(100, userCurrency) || 100));
     }
   }, [userCurrency, usdToLocal]);
-
-  // Fit entire multi-section design cleanly into 1 full screen with ZERO vertical scrolling & ZERO dead bottom space
-  useLayoutEffect(() => {
-    const updateFit = () => {
-      const el = shellRef.current;
-      if (!el) return;
-      el.style.minHeight = '0px';
-      el.style.zoom = '1';
-      const availH = window.innerHeight;
-      const neededH = el.scrollHeight;
-      const nextZoom =
-        neededH > availH && availH > 0
-          ? Math.max(0.68, Math.floor(((availH - 2) / neededH) * 1000) / 1000)
-          : 1;
-      const targetMinH = nextZoom === 1 ? '100dvh' : `${Math.floor(availH / nextZoom)}px`;
-      el.style.zoom = String(nextZoom);
-      el.style.minHeight = targetMinH;
-      setFitLayout({ zoom: nextZoom, minHeight: targetMinH });
-    };
-    updateFit();
-    const timer1 = setTimeout(updateFit, 160);
-    const timer2 = setTimeout(updateFit, 450);
-    window.addEventListener('resize', updateFit);
-    return () => {
-      clearTimeout(timer1);
-      clearTimeout(timer2);
-      window.removeEventListener('resize', updateFit);
-    };
-  }, [i18n.language]);
 
   const handleLogoClick = (e: React.MouseEvent) => {
     const now = Date.now();
@@ -242,30 +207,93 @@ export default function Landing() {
     },
   ];
 
+  const normalizeContactUrl = (
+    rawValue: unknown,
+    platform: 'facebook' | 'telegram' | 'whatsapp' | 'group'
+  ): string | null => {
+    const raw = typeof rawValue === 'string' ? rawValue.trim() : '';
+    if (!raw || raw === '#') return null;
+
+    if (/^https?:\/\//i.test(raw)) return raw;
+    if (/^\/\//.test(raw)) return `https:${raw}`;
+
+    const clean = raw.replace(/^@+/, '');
+    if (platform === 'whatsapp') {
+      if (/^(wa\.me|api\.whatsapp\.com|chat\.whatsapp\.com|whatsapp\.com)/i.test(raw)) {
+        return `https://${raw}`;
+      }
+      const digits = raw.replace(/[^\d]/g, '');
+      if (digits.length >= 6) {
+        const normalizedDigits = /^01\d{9}$/.test(digits) ? `88${digits}` : digits;
+        return `https://wa.me/${normalizedDigits}`;
+      }
+      return `https://${raw}`;
+    }
+
+    if (platform === 'telegram') {
+      if (/^(t\.me|telegram\.me|telegram\.dog)/i.test(raw)) {
+        return `https://${raw}`;
+      }
+      return `https://t.me/${clean}`;
+    }
+
+    if (platform === 'facebook') {
+      if (/^(facebook\.com|www\.facebook\.com|m\.facebook\.com|fb\.com|fb\.me)/i.test(raw)) {
+        return `https://${raw}`;
+      }
+      return `https://facebook.com/${clean}`;
+    }
+
+    return `https://${raw}`;
+  };
+
+  const facebookHref =
+    normalizeContactUrl(
+      globalSettings?.facebookLink || globalSettings?.facebook_link || globalSettings?.facebook,
+      'facebook'
+    ) || 'https://facebook.com';
+  const telegramHref =
+    normalizeContactUrl(
+      globalSettings?.telegramLink || globalSettings?.telegram_link || globalSettings?.telegram,
+      'telegram'
+    ) || 'https://t.me';
+  const whatsappHref =
+    normalizeContactUrl(
+      globalSettings?.whatsappLink || globalSettings?.whatsapp_link || globalSettings?.whatsapp,
+      'whatsapp'
+    ) || 'https://wa.me';
+  const groupHref = normalizeContactUrl(
+    globalSettings?.groupLink || globalSettings?.group_link,
+    'group'
+  );
+  const supportEmailAddr = String(
+    globalSettings?.supportEmail || globalSettings?.support_email || ''
+  ).trim();
+
   const socialLinks = [
     {
       icon: Facebook,
       label: 'Facebook',
-      url: globalSettings?.facebookLink || 'https://facebook.com',
+      url: facebookHref,
       bg: 'bg-[#1877F2] border-sky-200/75 text-white hover:brightness-110 shadow-[0_0_20px_rgba(24,119,242,0.85)]',
     },
     {
       icon: Send,
       label: 'Telegram',
-      url: globalSettings?.telegramLink || 'https://t.me',
+      url: telegramHref,
       bg: 'bg-[#229ED9] border-cyan-100/75 text-white hover:brightness-110 shadow-[0_0_20px_rgba(34,211,238,0.85)]',
     },
     {
       icon: MessageCircle,
       label: 'WhatsApp',
-      url: globalSettings?.whatsappLink || 'https://wa.me',
+      url: whatsappHref,
       bg: 'bg-[#25D366] border-emerald-200/75 text-white hover:brightness-110 shadow-[0_0_20px_rgba(37,211,102,0.85)]',
     },
   ];
 
   return (
-    <div className="h-dvh w-full bg-[#03061a] text-white selection:bg-cyan-400/30 overflow-hidden relative">
-      {/* Stationary Full-Bleed Cosmic Nebula & Starfield Background (Consistent across all viewports) */}
+    <div className="min-h-dvh w-full bg-[#03061a] text-white selection:bg-cyan-400/30 overflow-x-hidden relative flex flex-col">
+      {/* Stationary Full-Bleed Cosmic Nebula & Natural Scattered Starfield (Zero rigid grid lines) */}
       <div
         className="fixed inset-0 pointer-events-none overflow-hidden"
         style={{
@@ -277,9 +305,9 @@ export default function Landing() {
           className="absolute inset-0 opacity-45"
           style={{
             backgroundImage:
-              'radial-gradient(rgba(186,230,253,0.95) 1px, transparent 1px), radial-gradient(rgba(232,121,249,0.75) 1.2px, transparent 1.2px)',
-            backgroundSize: '42px 42px, 74px 74px',
-            backgroundPosition: '0 0, 18px 26px',
+              'radial-gradient(1.2px 1.2px at 17% 23%, rgba(186,230,253,0.9), transparent), radial-gradient(1.4px 1.4px at 79% 67%, rgba(232,121,249,0.75), transparent), radial-gradient(1px 1px at 43% 81%, rgba(125,211,252,0.8), transparent)',
+            backgroundSize: '211px 197px, 277px 251px, 163px 179px',
+            backgroundPosition: '0 0, 53px 71px, 109px 29px',
           }}
         />
         {/* Crisp 4-point star sparkles */}
@@ -294,17 +322,10 @@ export default function Landing() {
         </svg>
       </div>
 
-      {/* Zero-Scroll Fitted Container (Fills 100% height evenly so footer sits flush at bottom) */}
-      <div
-        ref={shellRef}
-        style={{
-          zoom: fitLayout.zoom,
-          minHeight: fitLayout.minHeight,
-        }}
-        className="relative w-full max-w-5xl mx-auto px-3 sm:px-6 flex flex-col justify-between"
-      >
+      {/* Main Responsive Full-Viewport Wrapper (Native 1:1 Scale, Zero Zoom Distortion) */}
+      <div className="relative flex-1 w-full max-w-6xl xl:max-w-[1200px] mx-auto px-3.5 sm:px-6 lg:px-8 flex flex-col justify-between min-h-dvh">
         {/* Top Navigation Header */}
-        <header className="shrink-0 h-12 sm:h-14 flex items-center justify-between gap-2 pt-1.5 relative z-30">
+        <header className="shrink-0 h-13 sm:h-15 flex items-center justify-between gap-2 pt-2 relative z-30">
           <Link
             to="/"
             onClick={handleLogoClick}
@@ -421,55 +442,55 @@ export default function Landing() {
           </AnimatePresence>
         </header>
 
-        {/* Main Single-Screen Stack (Even vertical rhythm across full screen) */}
-        <main className="flex-1 flex flex-col justify-evenly gap-2 sm:gap-3 py-1 sm:py-2">
-          {/* 1. Hero Section (Expanded Left Typography & Large Buttons Filling Hero Space) */}
-          <section className="grid grid-cols-12 items-center gap-1 sm:gap-4 shrink-0 relative pt-2 pb-4 sm:pt-3 sm:pb-6">
-            <div className="col-span-7 sm:col-span-7 space-y-3.5 sm:space-y-4.5 relative z-20">
-              <div className="inline-flex items-center gap-2 rounded-full bg-[#09153c]/95 border border-cyan-300/45 px-3.5 py-1.5 sm:px-5 sm:py-2 text-[11px] sm:text-base font-semibold text-white shadow-[0_0_24px_rgba(34,211,238,0.3)]">
+        {/* Main Content Stack (Balanced on Mobile & Wide Responsive Grid on Laptop) */}
+        <main className="flex-1 flex flex-col justify-evenly gap-2.5 sm:gap-3 lg:gap-3.5 py-2">
+          {/* 1. Hero Section */}
+          <section className="grid grid-cols-12 items-center gap-2 sm:gap-4 shrink-0 relative pt-2 pb-2 sm:pt-3 sm:pb-3">
+            <div className="col-span-7 sm:col-span-7 space-y-3 sm:space-y-3.5 lg:space-y-4 relative z-20">
+              <div className="inline-flex items-center gap-2 rounded-full bg-[#09153c]/95 border border-cyan-300/45 px-3 py-1 sm:px-4 sm:py-1.5 text-[10.5px] sm:text-sm font-semibold text-white shadow-[0_0_24px_rgba(34,211,238,0.3)]">
                 <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-emerald-400 flex items-center justify-center shrink-0 shadow-[0_0_10px_rgba(52,211,153,0.9)]">
-                  <Check className="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5 text-slate-950 stroke-[3]" />
+                  <Check className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-slate-950 stroke-[3]" />
                 </span>
                 <span>Trusted by 10,000+ Users</span>
-                <Crown className="w-3.5 h-3.5 sm:w-4.5 sm:h-4.5 text-amber-300 fill-amber-300 shrink-0" />
+                <Crown className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-300 fill-amber-300 shrink-0" />
               </div>
 
               <h1 className="font-display font-extrabold tracking-tight leading-[1.06]">
-                <span className="text-white block text-[28px] sm:text-[48px] lg:text-[54px] drop-shadow-[0_0_16px_rgba(255,255,255,0.25)]">
+                <span className="text-white block text-[26px] sm:text-[42px] lg:text-[48px] drop-shadow-[0_0_16px_rgba(255,255,255,0.25)]">
                   {t('hero_title_1')}
                 </span>
-                <span className="bg-gradient-to-r from-cyan-300 via-sky-400 to-fuchsia-400 bg-clip-text text-transparent block mt-1 text-[24px] sm:text-[41px] lg:text-[47px] drop-shadow-[0_0_22px_rgba(56,189,248,0.45)]">
+                <span className="bg-gradient-to-r from-cyan-300 via-sky-400 to-fuchsia-400 bg-clip-text text-transparent block mt-1 text-[22px] sm:text-[36px] lg:text-[41px] drop-shadow-[0_0_22px_rgba(56,189,248,0.45)]">
                   {t('hero_title_2')}
                 </span>
               </h1>
 
               <div className="flex items-stretch gap-2.5 max-w-full sm:max-w-xl">
                 <div className="w-1 rounded-full bg-gradient-to-b from-cyan-300 via-sky-400 to-fuchsia-500 shadow-[0_0_12px_rgba(34,211,238,0.85)] shrink-0" />
-                <p className="text-[13px] sm:text-lg lg:text-xl text-sky-100/95 leading-snug font-semibold">
+                <p className="text-[12.5px] sm:text-base lg:text-lg text-sky-100/95 leading-snug font-semibold">
                   {isBn
                     ? 'দ্রুত, নিরাপদ এবং নির্ভরযোগ্য মানি ট্রান্সফার সেবা'
                     : 'Fast, secure and reliable money transfer service'}
                 </p>
               </div>
 
-              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-4 pt-1.5">
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3.5 pt-1">
                 <button
                   type="button"
                   onClick={handleLoginNav}
-                  className="h-10 sm:h-12 px-5 sm:px-8 rounded-full bg-gradient-to-r from-cyan-400 via-blue-600 to-fuchsia-600 hover:brightness-110 text-white font-extrabold text-xs sm:text-lg inline-flex items-center gap-2 border border-cyan-100/60 shadow-[0_0_30px_rgba(34,211,238,0.7),0_0_18px_rgba(217,70,239,0.55)] transition-all cursor-pointer whitespace-nowrap shrink-0"
+                  className="h-9 sm:h-11 px-4 sm:px-7 rounded-full bg-gradient-to-r from-cyan-400 via-blue-600 to-fuchsia-600 hover:brightness-110 text-white font-extrabold text-xs sm:text-base inline-flex items-center gap-2 border border-cyan-100/60 shadow-[0_0_30px_rgba(34,211,238,0.7),0_0_18px_rgba(217,70,239,0.55)] transition-all cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Rocket className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                  <Rocket className="w-4 h-4 shrink-0" />
                   <span>{t('login')}</span>
-                  <ArrowRight className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                  <ArrowRight className="w-4 h-4 shrink-0" />
                 </button>
 
                 <button
                   type="button"
                   onClick={handleRegisterNav}
-                  className="h-10 sm:h-12 px-4 sm:px-7 rounded-full bg-[#08133d]/95 hover:bg-[#102163] border border-cyan-300/65 text-white font-bold text-[11.5px] sm:text-base inline-flex items-center gap-2 shadow-[0_0_24px_rgba(34,211,238,0.42)] transition-all cursor-pointer whitespace-nowrap shrink-0"
+                  className="h-9 sm:h-11 px-3.5 sm:px-6 rounded-full bg-[#08133d]/95 hover:bg-[#102163] border border-cyan-300/65 text-white font-bold text-[11px] sm:text-sm inline-flex items-center gap-2 shadow-[0_0_24px_rgba(34,211,238,0.42)] transition-all cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <span className="w-5 h-5 sm:w-7 sm:h-7 rounded-full bg-cyan-400/25 border border-cyan-200/75 flex items-center justify-center shrink-0">
-                    <UserPlus className="w-3 h-3 sm:w-4 sm:h-4 text-cyan-200" />
+                  <span className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-cyan-400/25 border border-cyan-200/75 flex items-center justify-center shrink-0">
+                    <UserPlus className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-cyan-200" />
                   </span>
                   <span>{isBn ? 'শুরু করুন / রেজিস্ট্রেশন' : 'Get Started / Register'}</span>
                 </button>
@@ -478,8 +499,7 @@ export default function Landing() {
 
             {/* Hero Holographic Globe + 3D Tilted Tuktak Phone + Glowing Landmarks + Paper Plane */}
             <div className="col-span-5 sm:col-span-5 relative flex items-center justify-center pointer-events-none select-none">
-              <div className="relative w-[138%] sm:w-[124%] max-w-[390px] sm:max-w-[490px] aspect-square -ml-4 sm:-ml-4 translate-y-2 sm:translate-y-4">
-                {/* Pure-Dark-Sky Holographic Globe & Angled Phone (Zero Rectangular Border) */}
+              <div className="relative w-[135%] sm:w-[115%] max-w-[330px] sm:max-w-[360px] lg:max-w-[390px] aspect-square -ml-3 sm:ml-0">
                 {!heroImgErr ? (
                   <img
                     src={heroCosmicRemitImg}
@@ -501,13 +521,9 @@ export default function Landing() {
                   </div>
                 )}
 
-                {/* Twin Towers & Illuminated Landmarks Layer behind pedestal base */}
                 <HeroLandmarksHorizonSvg className="absolute bottom-[13%] left-[2%] w-[78%] opacity-85 mix-blend-screen" />
-
-                {/* Glowing Cyan Paper Airplane Trajectory */}
                 <HeroPaperPlaneArcSvg className="absolute top-[22%] left-[10%] w-[56%] opacity-95" />
 
-                {/* Tilted Smartphone Screen Subtitle */}
                 <div className="hidden sm:flex flex-col items-center text-center absolute top-[54%] right-[16%] w-[24%] rotate-[10deg] -skew-y-3">
                   <span className="text-[9px] font-display font-bold text-white leading-tight drop-shadow-[0_0_8px_rgba(56,189,248,0.9)]">
                     Tuktak
@@ -520,9 +536,9 @@ export default function Landing() {
             </div>
           </section>
 
-          {/* 2. Live Exchange Rate Card (Dark Crystal Glass + Cyan-Magenta Luminous Rim) */}
+          {/* 2. Live Exchange Rate Card */}
           <section id="live-rates" className="shrink-0 relative z-10">
-            <div className="rounded-2xl p-[1.5px] bg-gradient-to-r from-cyan-300 via-blue-500 to-fuchsia-500 shadow-[0_0_36px_rgba(34,211,238,0.34),0_0_24px_rgba(217,70,239,0.28)]">
+            <div className="rounded-2xl p-[1.5px] bg-gradient-to-r from-cyan-300 via-blue-500 to-fuchsia-500 shadow-[0_0_32px_rgba(34,211,238,0.3),0_0_22px_rgba(217,70,239,0.24)]">
               <div
                 style={CRYSTAL_CARD_INNER_STYLE}
                 className="relative overflow-hidden rounded-[14.5px] px-3 py-2 sm:px-5 sm:py-2.5"
@@ -598,203 +614,209 @@ export default function Landing() {
             </div>
           </section>
 
-          {/* 3. আমাদের সেবাসমূহ (2x2 Glossy 3D Neon Cards) */}
-          <section id="services" className="shrink-0 space-y-1.5 sm:space-y-2">
-            <div className="flex items-center justify-center gap-2.5 sm:gap-4">
-              <div className="h-[1.5px] flex-1 max-w-[80px] sm:max-w-[160px] bg-gradient-to-r from-transparent via-cyan-300 to-cyan-200 shadow-[0_0_10px_rgba(34,211,238,0.85)]" />
-              <div className="flex items-center gap-1.5 text-xs sm:text-lg font-display font-bold text-white drop-shadow-[0_0_14px_rgba(56,189,248,0.45)]">
-                <Diamond className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-300 fill-cyan-400/75" />
-                <h2>{isBn ? 'আমাদের সেবাসমূহ' : 'Our Services'}</h2>
+          {/* 3 & 4 & 5. Stacked on Mobile, Side-by-Side Balanced Grid on Laptop */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 sm:gap-3 lg:gap-4 items-stretch shrink-0">
+            {/* আমাদের সেবাসমূহ */}
+            <section id="services" className="lg:col-span-6 flex flex-col justify-between space-y-1.5 sm:space-y-2">
+              <div className="flex items-center justify-center gap-2.5 sm:gap-3">
+                <div className="h-[1.5px] flex-1 max-w-[80px] sm:max-w-[140px] bg-gradient-to-r from-transparent via-cyan-300 to-cyan-200 shadow-[0_0_10px_rgba(34,211,238,0.85)]" />
+                <div className="flex items-center gap-1.5 text-xs sm:text-base font-display font-bold text-white drop-shadow-[0_0_14px_rgba(56,189,248,0.45)]">
+                  <Diamond className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-300 fill-cyan-400/75" />
+                  <h2>{isBn ? 'আমাদের সেবাসমূহ' : 'Our Services'}</h2>
+                </div>
+                <div className="h-[1.5px] flex-1 max-w-[80px] sm:max-w-[140px] bg-gradient-to-l from-transparent via-cyan-300 to-cyan-200 shadow-[0_0_10px_rgba(34,211,238,0.85)]" />
               </div>
-              <div className="h-[1.5px] flex-1 max-w-[80px] sm:max-w-[160px] bg-gradient-to-l from-transparent via-cyan-300 to-cyan-200 shadow-[0_0_10px_rgba(34,211,238,0.85)]" />
-            </div>
 
-            <div className="grid grid-cols-2 gap-2 sm:gap-3">
-              {serviceCards.map((service, idx) => {
-                const IconSvg = service.IconSvg;
-                return (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={service.action}
-                    className="rounded-xl sm:rounded-2xl p-[1.5px] bg-gradient-to-r from-cyan-300 via-blue-500 to-fuchsia-500 shadow-[0_0_26px_rgba(34,211,238,0.3),0_0_16px_rgba(168,85,247,0.26)] hover:brightness-115 transition-all cursor-pointer group text-left"
-                  >
-                    <div
-                      style={CRYSTAL_CARD_INNER_STYLE}
-                      className="h-full rounded-[10.5px] sm:rounded-[14.5px] px-2 py-1 sm:px-4 sm:py-2 flex items-center justify-between gap-1.5 sm:gap-2.5"
+              <div className="grid grid-cols-2 gap-2 sm:gap-2.5 flex-1">
+                {serviceCards.map((service, idx) => {
+                  const IconSvg = service.IconSvg;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={service.action}
+                      className="rounded-xl sm:rounded-2xl p-[1.5px] bg-gradient-to-r from-cyan-300 via-blue-500 to-fuchsia-500 shadow-[0_0_24px_rgba(34,211,238,0.28),0_0_14px_rgba(168,85,247,0.24)] hover:brightness-115 transition-all cursor-pointer group text-left"
                     >
-                      <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
-                        <IconSvg className="w-7 h-7 sm:w-10 sm:h-10 shrink-0 drop-shadow-[0_0_16px_rgba(34,211,238,0.7)]" />
-                        <div className="min-w-0">
-                          <h3 className="text-[10.5px] sm:text-sm font-bold text-white leading-tight truncate">
-                            {service.title}
-                          </h3>
-                          <p className="text-[8.5px] sm:text-xs text-sky-100/85 mt-0.5 leading-tight truncate">
-                            {service.subtitle}
-                          </p>
+                      <div
+                        style={CRYSTAL_CARD_INNER_STYLE}
+                        className="h-full rounded-[10.5px] sm:rounded-[14.5px] px-2 py-1.5 sm:px-3.5 sm:py-2 flex items-center justify-between gap-1.5 sm:gap-2"
+                      >
+                        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+                          <IconSvg className="w-7 h-7 sm:w-9 sm:h-9 shrink-0 drop-shadow-[0_0_14px_rgba(34,211,238,0.7)]" />
+                          <div className="min-w-0">
+                            <h3 className="text-[10.5px] sm:text-[13px] font-bold text-white leading-tight truncate">
+                              {service.title}
+                            </h3>
+                            <p className="text-[8.5px] sm:text-[11px] text-sky-100/85 mt-0.5 leading-tight truncate">
+                              {service.subtitle}
+                            </p>
+                          </div>
+                        </div>
+
+                        <span className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-white/[0.12] border border-cyan-200/45 flex items-center justify-center shrink-0 group-hover:bg-cyan-400/35 transition-colors">
+                          <ArrowRight className="w-3 h-3 text-white" />
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Stats + Security Highlights Stacked Right on Laptop */}
+            <div className="lg:col-span-6 flex flex-col justify-between gap-2 sm:gap-2.5">
+              {/* Stats Banner */}
+              <section className="shrink-0">
+                <div className="rounded-2xl p-[1.5px] bg-gradient-to-r from-cyan-300 via-blue-500 to-fuchsia-500 shadow-[0_0_28px_rgba(34,211,238,0.28),0_0_18px_rgba(168,85,247,0.24)]">
+                  <div
+                    style={CRYSTAL_CARD_INNER_STYLE}
+                    className="rounded-[14.5px] px-2.5 py-1.5 sm:px-4 sm:py-2 flex items-center justify-between gap-1.5 sm:gap-3 relative overflow-hidden"
+                  >
+                    <GlowingChartSvg className="w-8 h-8 sm:w-10 sm:h-10 shrink-0 drop-shadow-[0_0_14px_rgba(56,189,248,0.8)]" />
+
+                    <div className="grid grid-cols-3 gap-1 sm:gap-3 flex-1 items-center">
+                      <div className="flex items-center justify-center gap-1 sm:gap-1.5 px-1">
+                        <Users className="w-4 h-4 sm:w-5 sm:h-5 text-cyan-300 shrink-0" />
+                        <div className="text-left leading-none">
+                          <div className="font-mono tabular-nums text-[11px] sm:text-base font-extrabold text-white">
+                            10,000+
+                          </div>
+                          <div className="text-[8px] sm:text-[10.5px] text-sky-100/90 mt-0.5">
+                            {t('stats_customers')}
+                          </div>
                         </div>
                       </div>
 
-                      <span className="w-5 h-5 sm:w-7 sm:h-7 rounded-full bg-white/[0.12] border border-cyan-200/45 flex items-center justify-center shrink-0 group-hover:bg-cyan-400/35 transition-colors">
-                        <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-white" />
-                      </span>
+                      <div className="flex items-center justify-center gap-1 sm:gap-1.5 px-1 border-x border-cyan-300/35">
+                        <Handshake className="w-4 h-4 sm:w-5 sm:h-5 text-sky-300 shrink-0" />
+                        <div className="text-left leading-none">
+                          <div className="font-mono tabular-nums text-[11px] sm:text-base font-extrabold text-white">
+                            50+
+                          </div>
+                          <div className="text-[8px] sm:text-[10.5px] text-sky-100/90 mt-0.5">
+                            {isBn ? 'এজেন্ট' : t('stats_agents')}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-center gap-1 sm:gap-1.5 px-1">
+                        <Zap className="w-4 h-4 sm:w-5 sm:h-5 text-amber-300 fill-amber-300 shrink-0 drop-shadow-[0_0_10px_rgba(252,211,77,0.85)]" />
+                        <div className="text-left leading-none">
+                          <div className="font-mono tabular-nums text-[11px] sm:text-base font-extrabold text-white">
+                            100%
+                          </div>
+                          <div className="text-[8px] sm:text-[10.5px] text-sky-100/90 mt-0.5">
+                            {t('stats_secure')}
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                  </button>
-                );
-              })}
+
+                    <div className="relative w-11 h-11 sm:w-14 sm:h-14 shrink-0 -my-1.5 pointer-events-none select-none">
+                      {!trophyImgErr ? (
+                        <img
+                          src={trophyGoldImg}
+                          alt="Award-Winning Service"
+                          referrerPolicy="no-referrer"
+                          onError={() => setTrophyImgErr(true)}
+                          className="w-full h-full object-cover mix-blend-screen brightness-115 contrast-110"
+                          style={{
+                            maskImage:
+                              'radial-gradient(circle at 50% 50%, #000 44%, rgba(0,0,0,0.65) 68%, rgba(0,0,0,0) 95%)',
+                            WebkitMaskImage:
+                              'radial-gradient(circle at 50% 50%, #000 44%, rgba(0,0,0,0.65) 68%, rgba(0,0,0,0) 95%)',
+                          }}
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center">
+                          <Trophy className="w-7 h-7 text-amber-300" />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* Security Highlight Banner */}
+              <section id="security" className="shrink-0">
+                <div className="rounded-2xl p-[1.5px] bg-gradient-to-r from-cyan-300 via-indigo-500 to-fuchsia-500 shadow-[0_0_28px_rgba(34,211,238,0.28),0_0_18px_rgba(217,70,239,0.24)]">
+                  <div
+                    style={CRYSTAL_CARD_INNER_STYLE}
+                    className="rounded-[14.5px] px-2.5 py-1.5 sm:px-4 sm:py-2 flex items-center justify-between gap-2 sm:gap-3"
+                  >
+                    <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                      <div className="relative w-11 h-11 sm:w-13 sm:h-13 shrink-0 -my-1 pointer-events-none select-none">
+                        {!shieldImgErr ? (
+                          <img
+                            src={shieldLockImg}
+                            alt="Encrypted Protection"
+                            referrerPolicy="no-referrer"
+                            onError={() => setShieldImgErr(true)}
+                            className="w-full h-full object-cover mix-blend-screen brightness-115 contrast-110"
+                            style={{
+                              maskImage:
+                                'radial-gradient(circle at 50% 50%, #000 46%, rgba(0,0,0,0.65) 70%, rgba(0,0,0,0) 96%)',
+                              WebkitMaskImage:
+                                'radial-gradient(circle at 50% 50%, #000 46%, rgba(0,0,0,0.65) 70%, rgba(0,0,0,0) 96%)',
+                            }}
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center">
+                            <ShieldCheck className="w-7 h-7 text-cyan-300" />
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <h2 className="text-[12px] sm:text-base font-display font-extrabold leading-tight">
+                          <span className="text-white block sm:inline">
+                            {isBn ? 'আপনার নিরাপত্তাই' : 'Your Security'}{' '}
+                          </span>
+                          <span className="text-emerald-400 block sm:inline drop-shadow-[0_0_12px_rgba(52,211,153,0.55)]">
+                            {isBn ? 'আমাদের অগ্রাধিকার' : 'Is Our Priority'}
+                          </span>
+                        </h2>
+                        <p className="text-[8.5px] sm:text-[11px] text-sky-100/85 mt-0.5 leading-tight truncate">
+                          {isBn
+                            ? 'আধুনিক প্রযুক্তিতে, নিরাপদ লেনদেন'
+                            : 'Modern encryption for every transaction'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5 shrink-0">
+                      <div className="flex flex-col items-center text-center gap-0.5 px-1">
+                        <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-cyan-400/20 border border-cyan-200/60 flex items-center justify-center shadow-[0_0_14px_rgba(34,211,238,0.45)]">
+                          <Database className="w-3.5 h-3.5 text-cyan-200" />
+                        </div>
+                        <span className="text-[7px] sm:text-[9px] font-semibold text-white leading-tight max-w-[48px] sm:max-w-none">
+                          Data Encryption
+                        </span>
+                      </div>
+                      <div className="flex flex-col items-center text-center gap-0.5 px-1 border-x border-cyan-300/25">
+                        <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-sky-400/20 border border-sky-200/60 flex items-center justify-center shadow-[0_0_14px_rgba(56,189,248,0.45)]">
+                          <CloudUpload className="w-3.5 h-3.5 text-sky-200" />
+                        </div>
+                        <span className="text-[7px] sm:text-[9px] font-semibold text-white leading-tight max-w-[48px] sm:max-w-none">
+                          Secure Backup
+                        </span>
+                      </div>
+                      <div className="flex flex-col items-center text-center gap-0.5 px-1">
+                        <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-emerald-400/20 border border-emerald-200/60 flex items-center justify-center shadow-[0_0_14px_rgba(16,185,129,0.45)]">
+                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
+                        </div>
+                        <span className="text-[7px] sm:text-[9px] font-semibold text-white leading-tight max-w-[48px] sm:max-w-none">
+                          Fraud Protection
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
             </div>
-          </section>
+          </div>
 
-          {/* 4. Stats Banner with Glowing Bar Chart & Seamlessly Blended Trophy */}
-          <section className="shrink-0">
-            <div className="rounded-2xl p-[1.5px] bg-gradient-to-r from-cyan-300 via-blue-500 to-fuchsia-500 shadow-[0_0_32px_rgba(34,211,238,0.32),0_0_20px_rgba(168,85,247,0.28)]">
-              <div
-                style={CRYSTAL_CARD_INNER_STYLE}
-                className="rounded-[14.5px] px-2.5 py-1 sm:px-5 sm:py-1.5 flex items-center justify-between gap-1.5 sm:gap-4 relative overflow-hidden"
-              >
-                <GlowingChartSvg className="w-8 h-8 sm:w-12 sm:h-12 shrink-0 drop-shadow-[0_0_16px_rgba(56,189,248,0.8)]" />
-
-                <div className="grid grid-cols-3 gap-1 sm:gap-6 flex-1 items-center">
-                  <div className="flex items-center justify-center gap-1 sm:gap-2 px-1">
-                    <Users className="w-4 h-4 sm:w-6 sm:h-6 text-cyan-300 shrink-0" />
-                    <div className="text-left leading-none">
-                      <div className="font-mono tabular-nums text-[11px] sm:text-xl font-extrabold text-white">
-                        10,000+
-                      </div>
-                      <div className="text-[8px] sm:text-xs text-sky-100/90 mt-0.5">
-                        {t('stats_customers')}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-center gap-1 sm:gap-2 px-1 border-x border-cyan-300/35">
-                    <Handshake className="w-4 h-4 sm:w-6 sm:h-6 text-sky-300 shrink-0" />
-                    <div className="text-left leading-none">
-                      <div className="font-mono tabular-nums text-[11px] sm:text-xl font-extrabold text-white">
-                        50+
-                      </div>
-                      <div className="text-[8px] sm:text-xs text-sky-100/90 mt-0.5">
-                        {isBn ? 'এজেন্ট' : t('stats_agents')}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-center gap-1 sm:gap-2 px-1">
-                    <Zap className="w-4 h-4 sm:w-6 sm:h-6 text-amber-300 fill-amber-300 shrink-0 drop-shadow-[0_0_10px_rgba(252,211,77,0.85)]" />
-                    <div className="text-left leading-none">
-                      <div className="font-mono tabular-nums text-[11px] sm:text-xl font-extrabold text-white">
-                        100%
-                      </div>
-                      <div className="text-[8px] sm:text-xs text-sky-100/90 mt-0.5">
-                        {t('stats_secure')}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="relative w-12 h-12 sm:w-[70px] sm:h-[70px] shrink-0 -my-1.5 pointer-events-none select-none">
-                  {!trophyImgErr ? (
-                    <img
-                      src={trophyGoldImg}
-                      alt="Award-Winning Service"
-                      referrerPolicy="no-referrer"
-                      onError={() => setTrophyImgErr(true)}
-                      className="w-full h-full object-cover mix-blend-screen brightness-115 contrast-110"
-                      style={{
-                        maskImage:
-                          'radial-gradient(circle at 50% 50%, #000 44%, rgba(0,0,0,0.65) 68%, rgba(0,0,0,0) 95%)',
-                        WebkitMaskImage:
-                          'radial-gradient(circle at 50% 50%, #000 44%, rgba(0,0,0,0.65) 68%, rgba(0,0,0,0) 95%)',
-                      }}
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center">
-                      <Trophy className="w-8 h-8 text-amber-300" />
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* 5. Security Highlight Banner */}
-          <section id="security" className="shrink-0">
-            <div className="rounded-2xl p-[1.5px] bg-gradient-to-r from-cyan-300 via-indigo-500 to-fuchsia-500 shadow-[0_0_34px_rgba(34,211,238,0.32),0_0_22px_rgba(217,70,239,0.28)]">
-              <div
-                style={CRYSTAL_CARD_INNER_STYLE}
-                className="rounded-[14.5px] px-2.5 py-1 sm:px-5 sm:py-1.5 flex items-center justify-between gap-2 sm:gap-4"
-              >
-                <div className="flex items-center gap-2 sm:gap-3.5 min-w-0">
-                  <div className="relative w-11 h-11 sm:w-14 sm:h-14 shrink-0 -my-1 pointer-events-none select-none">
-                    {!shieldImgErr ? (
-                      <img
-                        src={shieldLockImg}
-                        alt="Encrypted Protection"
-                        referrerPolicy="no-referrer"
-                        onError={() => setShieldImgErr(true)}
-                        className="w-full h-full object-cover mix-blend-screen brightness-115 contrast-110"
-                        style={{
-                          maskImage:
-                            'radial-gradient(circle at 50% 50%, #000 46%, rgba(0,0,0,0.65) 70%, rgba(0,0,0,0) 96%)',
-                          WebkitMaskImage:
-                            'radial-gradient(circle at 50% 50%, #000 46%, rgba(0,0,0,0.65) 70%, rgba(0,0,0,0) 96%)',
-                        }}
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center">
-                        <ShieldCheck className="w-8 h-8 text-cyan-300" />
-                      </div>
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="text-[12px] sm:text-lg font-display font-extrabold leading-tight">
-                      <span className="text-white block sm:inline">
-                        {isBn ? 'আপনার নিরাপত্তাই' : 'Your Security'}{' '}
-                      </span>
-                      <span className="text-emerald-400 block sm:inline drop-shadow-[0_0_12px_rgba(52,211,153,0.55)]">
-                        {isBn ? 'আমাদের অগ্রাধিকার' : 'Is Our Priority'}
-                      </span>
-                    </h2>
-                    <p className="text-[8.5px] sm:text-xs text-sky-100/85 mt-0.5 leading-tight truncate">
-                      {isBn
-                        ? 'আধুনিক প্রযুক্তিতে, নিরাপদ লেনদেন'
-                        : 'Modern encryption for every transaction'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 gap-1.5 sm:gap-4 shrink-0">
-                  <div className="flex flex-col items-center text-center gap-0.5 px-1 sm:px-2">
-                    <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-cyan-400/20 border border-cyan-200/60 flex items-center justify-center shadow-[0_0_16px_rgba(34,211,238,0.45)]">
-                      <Database className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-200" />
-                    </div>
-                    <span className="text-[7px] sm:text-[10px] font-semibold text-white leading-tight max-w-[48px] sm:max-w-none">
-                      Data Encryption
-                    </span>
-                  </div>
-                  <div className="flex flex-col items-center text-center gap-0.5 px-1 sm:px-2 border-x border-cyan-300/25">
-                    <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-sky-400/20 border border-sky-200/60 flex items-center justify-center shadow-[0_0_16px_rgba(56,189,248,0.45)]">
-                      <CloudUpload className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-200" />
-                    </div>
-                    <span className="text-[7px] sm:text-[10px] font-semibold text-white leading-tight max-w-[48px] sm:max-w-none">
-                      Secure Backup
-                    </span>
-                  </div>
-                  <div className="flex flex-col items-center text-center gap-0.5 px-1 sm:px-2">
-                    <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-emerald-400/20 border border-emerald-200/60 flex items-center justify-center shadow-[0_0_16px_rgba(16,185,129,0.45)]">
-                      <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-300" />
-                    </div>
-                    <span className="text-[7px] sm:text-[10px] font-semibold text-white leading-tight max-w-[48px] sm:max-w-none">
-                      Fraud Protection
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* 6. সাধারণ জিজ্ঞাসা (FAQ Rows -> Zero-Scroll Modal Answers) */}
-          <section id="faq" className="shrink-0 space-y-1 sm:space-y-1.5">
+          {/* 6. সাধারণ জিজ্ঞাসা (FAQ) -> Stacked on Mobile, 3-Column Strip on Laptop */}
+          <section id="faq" className="shrink-0 space-y-1.5">
             <div className="flex items-center gap-2">
               <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-gradient-to-br from-fuchsia-400 to-indigo-600 flex items-center justify-center shadow-[0_0_16px_rgba(217,70,239,0.75)]">
                 <HelpCircle className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-white" />
@@ -804,7 +826,7 @@ export default function Landing() {
               </h2>
             </div>
 
-            <div className="space-y-1">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-1.5 lg:gap-3">
               {faqs.map((faq, idx) => {
                 const Icon = faq.icon;
                 return (
@@ -813,17 +835,17 @@ export default function Landing() {
                     type="button"
                     onClick={() => setActiveFaqIdx(idx)}
                     style={CRYSTAL_CARD_INNER_STYLE}
-                    className="w-full h-7 sm:h-8 px-2.5 sm:px-4 rounded-xl border border-cyan-300/40 hover:border-cyan-200/80 flex items-center justify-between gap-2 text-left shadow-[0_0_18px_rgba(56,189,248,0.2)] transition-all cursor-pointer"
+                    className="w-full h-8 sm:h-9 px-3 sm:px-3.5 rounded-xl border border-cyan-300/40 hover:border-cyan-200/80 flex items-center justify-between gap-2 text-left shadow-[0_0_18px_rgba(56,189,248,0.2)] transition-all cursor-pointer"
                   >
-                    <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-                      <span className="w-5 h-5 sm:w-5.5 sm:h-5.5 rounded-md bg-cyan-400/20 border border-cyan-200/50 flex items-center justify-center shrink-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-5 h-5 sm:w-6 sm:h-6 rounded-md bg-cyan-400/20 border border-cyan-200/50 flex items-center justify-center shrink-0">
                         <Icon className="w-3 h-3 text-cyan-200" />
                       </span>
-                      <span className="text-[11px] sm:text-sm font-semibold text-white truncate">
+                      <span className="text-[11px] sm:text-xs font-semibold text-white truncate">
                         {faq.question}
                       </span>
                     </div>
-                    <ChevronDown className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-200 shrink-0" />
+                    <ChevronDown className="w-3.5 h-3.5 text-cyan-200 shrink-0" />
                   </button>
                 );
               })}
@@ -832,9 +854,8 @@ export default function Landing() {
         </main>
 
         {/* 7. Radiant Glowing Horizon City Skyline + Laser Horizon Beam + Footer */}
-        <footer className="shrink-0 pb-1.5">
-          {/* Illuminated Neon Horizon Skyline */}
-          <div className="relative w-full h-10 sm:h-13 pointer-events-none select-none -mb-0.5">
+        <footer className="shrink-0 pb-2 sm:pb-3">
+          <div className="relative w-full h-10 sm:h-12 pointer-events-none select-none -mb-0.5">
             {!skylineImgErr ? (
               <img
                 src={footerSkylineImg}
@@ -854,7 +875,6 @@ export default function Landing() {
             ) : (
               <div className="w-full h-full bg-gradient-to-r from-transparent via-cyan-400/40 to-transparent" />
             )}
-            {/* Horizon Neon Laser Beam */}
             <div className="absolute bottom-1 inset-x-0 h-[2px] bg-gradient-to-r from-transparent via-cyan-300 to-fuchsia-400 shadow-[0_0_24px_rgba(34,211,238,0.95),0_0_16px_rgba(217,70,239,0.8)]" />
           </div>
 
@@ -885,6 +905,17 @@ export default function Landing() {
                     </a>
                   );
                 })}
+                {groupHref && (
+                  <a
+                    href={groupHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={isBn ? 'কমিউনিটি গ্রুপ' : 'Community Group'}
+                    className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border bg-violet-600 border-fuchsia-200/75 text-white hover:brightness-110 shadow-[0_0_20px_rgba(168,85,247,0.85)] flex items-center justify-center transition-all"
+                  >
+                    <Globe className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                  </a>
+                )}
               </div>
 
               <div className="flex items-center justify-center gap-x-1.5 sm:gap-x-3 text-[9px] sm:text-xs text-sky-100 min-w-0 truncate">
@@ -931,6 +962,7 @@ export default function Landing() {
                 type="button"
                 aria-label="Scroll to top"
                 onClick={() => {
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
                   setActiveFaqIdx(null);
                   setMobileMenuOpen(false);
                 }}
@@ -943,7 +975,7 @@ export default function Landing() {
         </footer>
       </div>
 
-      {/* FAQ Floating Answer Modal (Keeps Zero-Scroll Intact) */}
+      {/* FAQ Floating Answer Modal */}
       <AnimatePresence>
         {activeFaqIdx !== null && (
           <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
@@ -1103,6 +1135,25 @@ export default function Landing() {
                       </a>
                     );
                   })}
+                  {groupHref && (
+                    <a
+                      href={groupHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 rounded-xl border border-cyan-300/35 bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/20"
+                    >
+                      <Globe className="w-4 h-4 text-cyan-300" />
+                      {isBn ? 'কমিউনিটি গ্রুপ' : 'Community Group'}
+                    </a>
+                  )}
+                  {supportEmailAddr && (
+                    <a
+                      href={`mailto:${supportEmailAddr}`}
+                      className="inline-flex items-center gap-2 rounded-xl border border-cyan-300/35 bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/20"
+                    >
+                      <span>{supportEmailAddr}</span>
+                    </a>
+                  )}
                 </div>
               )}
               <div className="pt-2 flex justify-end">
