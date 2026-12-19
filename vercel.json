@@ -7,6 +7,22 @@
   },
   "rewrites": [
     {
+      "source": "/api/support-ring",
+      "destination": "/api/support-ai?__route=support-ring"
+    },
+    {
+      "source": "/api/referrals/:action",
+      "destination": "/api/support-ai?__route=referrals&action=:action"
+    },
+    {
+      "source": "/api/referrals",
+      "destination": "/api/support-ai?__route=referrals"
+    },
+    {
+      "source": "/api/telegram-status",
+      "destination": "/api/telegram-notifier?__route=status"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

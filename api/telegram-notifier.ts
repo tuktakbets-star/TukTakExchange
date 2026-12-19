@@ -15,6 +15,63 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).end();
   }
 
+  // --- Merged /api/telegram-status route ---
+  const routeParam = String(req.query?.__route || '').toLowerCase();
+  const pathname = String(req.url || '').split('?')[0];
+  if (routeParam === 'status' || pathname === '/api/telegram-status') {
+    const token = process.env.TELEGRAM_BOT_TOKEN;
+    if (!token) {
+      return res.status(500).json({ error: 'TELEGRAM_BOT_TOKEN environment variable is not defined.' });
+    }
+    const protocol = req.headers['x-forwarded-proto'] || 'https';
+    const host = req.headers.host;
+    const currentBaseUrl = `${protocol}://${host}`;
+    const webhookUrl = `${currentBaseUrl}/api/telegram-webhook`;
+
+    if (req.query.set === 'true') {
+      try {
+        const setRes = await fetch(`https://api.telegram.org/bot${token}/setWebhook?url=${webhookUrl}`);
+        const setData = await setRes.json();
+        return res.status(200).json({
+          message: 'Set Webhook request submitted to Telegram.',
+          response: setData,
+          webhook_target: webhookUrl,
+        });
+      } catch (e: any) {
+        return res.status(500).json({ error: 'Failed to request setWebhook', details: e.message });
+      }
+    }
+
+    let botInfo: any = null;
+    let webhookInfo: any = null;
+    try {
+      const bRes = await fetch(`https://api.telegram.org/bot${token}/getMe`);
+      botInfo = await bRes.json();
+      const wRes = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
+      webhookInfo = await wRes.json();
+    } catch (e: any) {
+      console.error('getWebhookInfo/getMe exception:', e);
+    }
+
+    return res.status(200).json({
+      status: 'online',
+      deployment: 'Vercel (Serverless)',
+      bot: botInfo?.ok ? 'Connected ✅' : 'Error ❌',
+      bot_details: botInfo?.result,
+      webhook_active: webhookInfo?.result?.url ? 'Yes ✅' : 'No ❌',
+      current_webhook_url: webhookInfo?.result?.url || 'None',
+      suggested_webhook_url: webhookUrl,
+      set_webhook_url: `${currentBaseUrl}/api/telegram-status?set=true`,
+      instructions: {
+        action_needed:
+          webhookInfo?.result?.url === webhookUrl
+            ? 'None, webhook is fully configured! 🎉'
+            : 'Please configure the webhook! You can automate this by clicking the link provided in "set_webhook_url"',
+        telegram_setup: `Visit: https://api.telegram.org/bot${token}/setWebhook?url=${webhookUrl}`,
+      },
+    });
+  }
+
   // --- GET Method for Testing ---
   if (req.method === 'GET') {
     const token = process.env.TELEGRAM_BOT_TOKEN ? 'Set (Hidden)' : 'NOT SET ❌';
