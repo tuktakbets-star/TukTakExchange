@@ -115,13 +115,6 @@ export default function AdminLayout() {
     const txConstraints = [orderBy('created_at', 'desc'), limit(60)];
     const unsubTX = supabaseService.subscribeToCollection('transactions', txConstraints, processTransactions);
 
-    // Fast polling fallback (8s while visible) in case Realtime websocket drops on mobile/Vercel
-    const pollInterval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        supabaseService.getCollection('transactions', txConstraints).then(processTransactions).catch(() => {});
-      }
-    }, 8_000);
-
     let unsubWallets: any = null;
     if (profile?.uid) {
       unsubWallets = supabaseService.subscribeToCollection('wallets', [where('uid', '==', profile.uid)], (data) => {
@@ -130,7 +123,6 @@ export default function AdminLayout() {
     }
 
     return () => {
-      window.clearInterval(pollInterval);
       unsubKYC();
       unsubTX();
       if (unsubWallets) unsubWallets();

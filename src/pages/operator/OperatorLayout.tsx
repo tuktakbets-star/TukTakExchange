@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
+import { Outlet, Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   LayoutDashboard, 
@@ -78,19 +78,35 @@ export default function OperatorLayout() {
     document.title = 'TukTak Operator';
 
     const myDeviceId = getOrCreateDeviceId();
+    let cancelled = false;
+    let hbInFlight = false;
+    let kickingOut = false;
+
+    const forceKickOut = (msg: string) => {
+      if (kickingOut || cancelled) return;
+      kickingOut = true;
+      clearOperatorSession();
+      toast.error(msg);
+      window.location.replace('/operator/login');
+    };
 
     // Real-time check & heartbeat for operator device session (kicks out instantaneously if revoked/blocked remotely)
     const runDeviceHeartbeat = async () => {
+      if (cancelled || kickingOut || hbInFlight) return;
       if (!operatorSession.sessionToken) return;
-      const res = await heartbeatOperatorDevice(operatorSession.id, operatorSession.sessionToken);
-      if (res.status === 401 || res.status === 403) {
-        const msg =
-          res.data?.code === 'DEVICE_BLOCKED'
-            ? 'এই ডিভাইসটি ব্লক করা হয়েছে।'
-            : res.data?.error || 'অন্য ডিভাইস থেকে এই সেশনটি লগআউট করা হয়েছে।';
-        clearOperatorSession();
-        toast.error(msg);
-        navigate('/operator/login');
+      hbInFlight = true;
+      try {
+        const res = await heartbeatOperatorDevice(operatorSession.id, operatorSession.sessionToken);
+        if (cancelled) return;
+        if (res.status === 401 || res.status === 403) {
+          const msg =
+            res.data?.code === 'DEVICE_BLOCKED'
+              ? 'এই ডিভাইসটি ব্লক করা হয়েছে।'
+              : res.data?.error || 'অন্য ডিভাইস থেকে এই সেশনটি লগআউট করা হয়েছে।';
+          forceKickOut(msg);
+        }
+      } finally {
+        hbInFlight = false;
       }
     };
 
@@ -110,12 +126,27 @@ export default function OperatorLayout() {
       if (document.visibilityState === 'visible') {
         void runDeviceHeartbeat();
       }
-    }, 12_000);
+    }, 30_000);
     const onFocus = () => void runDeviceHeartbeat();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runDeviceHeartbeat();
+      }
+    };
+    const onPageShow = () => void runDeviceHeartbeat();
+    const onOnline = () => void runDeviceHeartbeat();
     window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('online', onOnline);
 
     const unsub = supabaseService.subscribeToDocument('sub_admins', operatorSession.id, (data) => {
-      if (data) setOperator(data);
+      if (data) {
+        setOperator(data);
+        if (data.status && data.status !== 'active') {
+          forceKickOut('অ্যাকাউন্ট সাসপেন্ড করা হয়েছে।');
+        }
+      }
     });
 
     const unsubLedger = supabaseService.subscribeToCollection('sub_admin_wallet_transactions', [
@@ -195,20 +226,13 @@ export default function OperatorLayout() {
     const orderConstraints = [orderBy('created_at', 'desc'), limit(60)];
     const unsubOrders = supabaseService.subscribeToCollection('transactions', orderConstraints, processOrders);
 
-    // Fast polling fallback (6s while visible) + focus refresh so orders show instantly even if Realtime drops
-    const pollOrdersNow = () => {
-      if (document.visibilityState === 'visible') {
-        supabaseService.getCollection('transactions', orderConstraints).then(processOrders).catch(() => {});
-      }
-    };
-    const pollOrdersInterval = window.setInterval(pollOrdersNow, 6_000);
-    window.addEventListener('focus', pollOrdersNow);
-
     return () => {
+      cancelled = true;
       window.clearInterval(hbInterval);
-      window.clearInterval(pollOrdersInterval);
       window.removeEventListener('focus', onFocus);
-      window.removeEventListener('focus', pollOrdersNow);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('online', onOnline);
       unsubDeviceBus();
       unsub();
       unsubLedger();
@@ -308,6 +332,10 @@ export default function OperatorLayout() {
   const isExpanded = (path: string) => expandedItems.includes(path);
   const opCurrency = operator?.balanceType || operator?.balance_type || 'VND';
   const currentOpBalance = ledgerBalance !== null ? ledgerBalance : (operator?.walletBalance ?? operator?.wallet_balance ?? 0);
+
+  if (!operatorSession?.id) {
+    return <Navigate to="/operator/login" replace />;
+  }
 
   return (
     <div className="min-h-screen bg-slate-950 text-white flex">

@@ -57,7 +57,7 @@ import { Label } from '@/components/ui/label';
 import { SENDER_COUNTRIES } from '../lib/currencyConfig';
 import {
   TrackedDeviceRecord,
-  formatRelativeDeviceTime,
+  formatDeviceStatusSubtitle,
   getOrCreateSessionId,
   listUserDevices,
   manageUserDevice,
@@ -1407,7 +1407,7 @@ export default function Settings() {
                                   {dev.label}
                                 </p>
                                 <p className="text-[11px] text-slate-400 truncate">
-                                  IP: {dev.ip || 'Unknown'} • {formatRelativeDeviceTime(dev.lastActiveAt)}
+                                  IP: {dev.ip || 'Unknown'} • {formatDeviceStatusSubtitle(dev)}
                                 </p>
                               </div>
                             </div>

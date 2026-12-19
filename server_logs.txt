@@ -553,3 +553,32 @@
 [7:06:40 PM] ✅ Webhook deleted for polling (Polling Mode Active)
 [7:06:43 PM] [API Request] GET /api/system/status
 [7:07:00 PM] [API Request] GET /api/telegram-status
+[7:26:01 PM] 📡 Polling Engine Ready. Checking Mode...
+[7:26:13 PM] [API Request] GET /api/system/status
+[7:26:43 PM] [API Request] GET /api/system/status
+[7:27:43 PM] [API Request] GET /api/system/status
+[7:27:54 PM] [API Request] POST /api/devices
+[7:28:13 PM] [API Request] GET /api/system/status
+[7:28:43 PM] [API Request] GET /api/system/status
+[7:28:53 PM] [API Request] POST /api/devices
+[7:29:13 PM] [API Request] GET /api/system/status
+[7:29:42 PM] [API Request] GET /api/system/status
+[7:29:43 PM] [API Request] POST /api/devices
+[7:30:13 PM] [API Request] GET /api/system/status
+[7:30:43 PM] [API Request] GET /api/system/status
+[7:31:25 PM] [API Request] POST /api/devices
+[7:31:25 PM] [API Request] GET /api/system/status
+[7:31:29 PM] [API Request] POST /api/devices
+[7:31:42 PM] [API Request] POST /api/devices
+[7:31:42 PM] [API Request] GET /api/system/status
+[7:31:53 PM] [API Request] POST /api/devices
+[7:32:34 PM] ✅ Webhook deleted for polling (Polling Mode Active)
+[7:32:42 PM] [API Request] GET /api/system/status
+[7:32:42 PM] [API Request] POST /api/devices
+[7:32:53 PM] [API Request] POST /api/devices
+[7:33:04 PM] 🔍 Checking for abandoned orders (Before 2026-12-19T19:28:04.174Z)...
+[7:33:05 PM] [API Request] POST /api/devices
+[7:33:13 PM] 📡 Polling Engine Ready. Checking Mode...
+[7:33:17 PM] [API Request] POST /api/devices
+[7:33:29 PM] [API Request] POST /api/devices
+[7:33:38 PM] [API Request] POST /api/devices

@@ -314,11 +314,9 @@ export default function OperatorDashboard() {
         void fetchData(true);
       }
     };
-    const pollTimer = window.setInterval(refreshIfVisible, 8_000);
     window.addEventListener('focus', refreshIfVisible);
 
     return () => {
-      window.clearInterval(pollTimer);
       window.removeEventListener('focus', refreshIfVisible);
       unsubscribe();
     };

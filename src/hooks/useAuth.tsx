@@ -320,7 +320,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let deviceHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
     let unsubscribeDeviceBus: (() => void) | null = null;
     let registeredForToken: string | null = null;
-    let handleDeviceFocus: (() => void) | null = null;
+    let cleanupDeviceListeners: (() => void) | null = null;
 
     getOrCreateSessionId();
     const myDeviceId = getOrCreateDeviceId();
@@ -352,26 +352,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (unsubscribeRequests) unsubscribeRequests();
         if (unsubscribeWallets) unsubscribeWallets();
         if (deviceHeartbeatTimer) clearInterval(deviceHeartbeatTimer);
-        if (unsubscribeDeviceBus) unsubscribeDeviceBus();
-        if (handleDeviceFocus) window.removeEventListener('focus', handleDeviceFocus);
+        if (cleanupDeviceListeners) {
+          cleanupDeviceListeners();
+          cleanupDeviceListeners = null;
+        }
 
         const accessToken = session?.access_token || '';
         if (accessToken) {
+          let hbInFlight = false;
+          let kickedOut = false;
+
           const checkDeviceAccess = async (isInitial: boolean) => {
-            const res = isInitial
-              ? await registerUserDevice(accessToken)
-              : await heartbeatUserDevice(accessToken);
-            if (res.status === 403 && res.data?.code === 'DEVICE_BLOCKED') {
-              toast.error('এই ডিভাইসটি ব্লক করা আছে। অন্য ডিভাইস থেকে আনব্লক করুন।');
-              await logout(true, true);
-              return false;
+            if (kickedOut || (!isInitial && hbInFlight)) return true;
+            if (!isInitial) hbInFlight = true;
+            try {
+              const res = isInitial
+                ? await registerUserDevice(accessToken)
+                : await heartbeatUserDevice(accessToken);
+              if (res.status === 403 && res.data?.code === 'DEVICE_BLOCKED') {
+                kickedOut = true;
+                toast.error('এই ডিভাইসটি ব্লক করা আছে। অন্য ডিভাইস থেকে আনব্লক করুন।');
+                await logout(false, true);
+                return false;
+              }
+              if (res.status === 401 && res.data?.code === 'SESSION_REVOKED') {
+                kickedOut = true;
+                toast.error('অন্য একটি ডিভাইস থেকে আপনাকে লগআউট করা হয়েছে।');
+                await logout(false, true);
+                return false;
+              }
+              return true;
+            } finally {
+              if (!isInitial) hbInFlight = false;
             }
-            if (res.status === 401 && res.data?.code === 'SESSION_REVOKED') {
-              toast.error('অন্য একটি ডিভাইস থেকে আপনাকে লগআউট করা হয়েছে।');
-              await logout(true, true);
-              return false;
-            }
-            return true;
           };
 
           if (registeredForToken !== accessToken) {
@@ -391,16 +404,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           });
 
-          // Fast 12s safety heartbeat fallback while tab is visible (server skips DB write if < 45s old)
+          // Gentle 30s safety heartbeat fallback while tab is visible (live broadcast handles instant logout)
           deviceHeartbeatTimer = setInterval(() => {
             if (document.visibilityState === 'visible') {
               void checkDeviceAccess(false);
             }
-          }, 12_000);
-          handleDeviceFocus = () => {
-            void checkDeviceAccess(false);
+          }, 30_000);
+          const onFocus = () => void checkDeviceAccess(false);
+          const onVisibility = () => {
+            if (document.visibilityState === 'visible') {
+              void checkDeviceAccess(false);
+            }
           };
-          window.addEventListener('focus', handleDeviceFocus);
+          const onPageShow = () => void checkDeviceAccess(false);
+          const onOnline = () => void checkDeviceAccess(false);
+          window.addEventListener('focus', onFocus);
+          document.addEventListener('visibilitychange', onVisibility);
+          window.addEventListener('pageshow', onPageShow);
+          window.addEventListener('online', onOnline);
+          cleanupDeviceListeners = () => {
+            window.removeEventListener('focus', onFocus);
+            document.removeEventListener('visibilitychange', onVisibility);
+            window.removeEventListener('pageshow', onPageShow);
+            window.removeEventListener('online', onOnline);
+          };
         }
 
         const buildFallbackProfile = (): UserProfile => {
@@ -527,10 +554,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (unsubscribeWallets) unsubscribeWallets();
         if (deviceHeartbeatTimer) clearInterval(deviceHeartbeatTimer);
         if (unsubscribeDeviceBus) unsubscribeDeviceBus();
-        if (handleDeviceFocus) window.removeEventListener('focus', handleDeviceFocus);
+        if (cleanupDeviceListeners) cleanupDeviceListeners();
         deviceHeartbeatTimer = null;
         unsubscribeDeviceBus = null;
-        handleDeviceFocus = null;
+        cleanupDeviceListeners = null;
         registeredForToken = null;
         unsubscribeProfile = null;
         unsubscribeRequests = null;
@@ -546,7 +573,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (safetyTimer) clearTimeout(safetyTimer);
       if (deviceHeartbeatTimer) clearInterval(deviceHeartbeatTimer);
       if (unsubscribeDeviceBus) unsubscribeDeviceBus();
-      if (handleDeviceFocus) window.removeEventListener('focus', handleDeviceFocus);
+      if (cleanupDeviceListeners) cleanupDeviceListeners();
       subscription.unsubscribe();
       if (unsubscribeProfile) unsubscribeProfile();
       if (unsubscribeRequests) unsubscribeRequests();

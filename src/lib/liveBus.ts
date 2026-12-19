@@ -30,6 +30,8 @@ const deviceListeners = new Set<DeviceSignalHandler>();
 
 let sharedChannel: any = null;
 let channelReady = false;
+let pendingTableEvents: Array<{ table: string; ts: number }> = [];
+let pendingDeviceSignals: DeviceControlSignal[] = [];
 
 function notifyLocalTable(table: string) {
   const set = tableListeners.get(table);
@@ -49,11 +51,32 @@ function notifyLocalDevice(signal: DeviceControlSignal) {
   });
 }
 
+function sendBroadcast(ch: any, event: string, payload: any) {
+  try {
+    void ch.send({
+      type: 'broadcast',
+      event,
+      payload,
+    });
+  } catch {}
+}
+
+function flushQueues(ch: any) {
+  if (!ch || !channelReady) return;
+  const tables = pendingTableEvents;
+  pendingTableEvents = [];
+  tables.forEach((payload) => sendBroadcast(ch, 'table_changed', payload));
+
+  const signals = pendingDeviceSignals;
+  pendingDeviceSignals = [];
+  signals.forEach((payload) => sendBroadcast(ch, 'device_ctrl', payload));
+}
+
 function ensureChannel() {
   if (typeof window === 'undefined') return null;
   if (sharedChannel) return sharedChannel;
   try {
-    sharedChannel = (supabase as any)
+    const ch = (supabase as any)
       .channel('tuktak_live_bus_v1', {
         config: {
           broadcast: { self: false, ack: false },
@@ -70,10 +93,20 @@ function ensureChannel() {
         }
       })
       .subscribe((status: string) => {
-        channelReady = status === 'SUBSCRIBED';
+        if (status === 'SUBSCRIBED') {
+          channelReady = true;
+          flushQueues(ch);
+        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          channelReady = false;
+          if (sharedChannel === ch) {
+            sharedChannel = null;
+          }
+        }
       });
+    sharedChannel = ch;
   } catch {
     sharedChannel = null;
+    channelReady = false;
   }
   return sharedChannel;
 }
@@ -84,26 +117,13 @@ export function emitTableChanged(table: string) {
   notifyLocalTable(table);
 
   // Instant cross-device broadcast (~100ms, zero DB publication required)
+  const payload = { table, ts: Date.now() };
   const ch = ensureChannel();
   if (ch && channelReady) {
-    try {
-      void ch.send({
-        type: 'broadcast',
-        event: 'table_changed',
-        payload: { table, ts: Date.now() },
-      });
-    } catch {}
+    sendBroadcast(ch, 'table_changed', payload);
   } else if (ch) {
-    // Channel still connecting; fire shortly after handshake
-    setTimeout(() => {
-      try {
-        void ch.send({
-          type: 'broadcast',
-          event: 'table_changed',
-          payload: { table, ts: Date.now() },
-        });
-      } catch {}
-    }, 350);
+    if (pendingTableEvents.length > 30) pendingTableEvents.shift();
+    pendingTableEvents.push(payload);
   }
 }
 
@@ -127,23 +147,10 @@ export function emitDeviceControlSignal(signal: Omit<DeviceControlSignal, 'ts'>)
   const payload: DeviceControlSignal = { ...signal, ts: Date.now() };
   const ch = ensureChannel();
   if (ch && channelReady) {
-    try {
-      void ch.send({
-        type: 'broadcast',
-        event: 'device_ctrl',
-        payload,
-      });
-    } catch {}
+    sendBroadcast(ch, 'device_ctrl', payload);
   } else if (ch) {
-    setTimeout(() => {
-      try {
-        void ch.send({
-          type: 'broadcast',
-          event: 'device_ctrl',
-          payload,
-        });
-      } catch {}
-    }, 350);
+    if (pendingDeviceSignals.length > 20) pendingDeviceSignals.shift();
+    pendingDeviceSignals.push(payload);
   }
 }
 

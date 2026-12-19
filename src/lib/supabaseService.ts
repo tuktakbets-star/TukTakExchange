@@ -132,7 +132,7 @@ const missingTables = new Set<string>();
 const missingColumnsByTable = new Map<string, Set<string>>();
 const inFlightCollections = new Map<string, Promise<any[]>>();
 const collectionCache = new Map<string, { data: any[]; timestamp: number }>();
-const COLLECTION_CACHE_TTL_MS = 2500;
+const COLLECTION_CACHE_TTL_MS = 6000;
 
 const isTableMissingError = (error: any): boolean => {
   if (!error) return false;
@@ -210,21 +210,49 @@ const stripKnownMissingColumns = (table: string, payload: Record<string, any>) =
   return copy;
 };
 
-async function runWithNetworkRetry<T = any>(fn: () => Promise<T>, retries = 2): Promise<T> {
+const isGatewayOrTimeoutError = (error: any): boolean => {
+  if (!error) return false;
+  const msg = String(error.message || error.details || '').toLowerCase();
+  const status = Number(error.status || error.statusCode || 0);
+  return (
+    status === 520 ||
+    status === 521 ||
+    status === 522 ||
+    status === 524 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    msg.includes('error 522') ||
+    msg.includes('errorcode_522') ||
+    msg.includes('cf-error') ||
+    msg.includes('cloudflare') ||
+    msg.includes('<!doctype html') ||
+    msg.includes('connection timed out') ||
+    msg.includes('gateway time-out')
+  );
+};
+
+async function runWithNetworkRetry<T = any>(fn: () => Promise<T>, retries = 1): Promise<T> {
   let lastResult: any;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const result: any = await fn();
-      if (result && result.error && isNetworkFetchError(result.error) && attempt < retries) {
+      if (
+        result &&
+        result.error &&
+        isNetworkFetchError(result.error) &&
+        !isGatewayOrTimeoutError(result.error) &&
+        attempt < retries
+      ) {
         lastResult = result;
-        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
         continue;
       }
       return result;
     } catch (err: any) {
-      if (isNetworkFetchError(err) && attempt < retries) {
+      if (isNetworkFetchError(err) && !isGatewayOrTimeoutError(err) && attempt < retries) {
         lastResult = { data: null, error: err };
-        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
         continue;
       }
       throw err;
@@ -323,8 +351,10 @@ export const supabaseService = {
       const camelled = snakeToCamel(data);
       return { data: Array.isArray(camelled) ? camelled.map(wrapData) : wrapData(camelled), error: null };
     } catch (error: any) {
-      if (!isNetworkFetchError(error)) {
-        console.warn(`Supabase Warning [GET] ${path}/${id}:`, error?.message || error);
+      if (isGatewayOrTimeoutError(error)) {
+        console.warn(`[Supabase] Server busy/timeout on ${path}/${id} (522/5xx).`);
+      } else if (!isNetworkFetchError(error)) {
+        console.warn(`Supabase Warning [GET] ${path}/${id}:`, String(error?.message || error).slice(0, 180));
       }
       return { data: null, error };
     }
@@ -838,8 +868,14 @@ export const supabaseService = {
         collectionCache.set(cacheKey, { data: camelled, timestamp: Date.now() });
         return camelled;
       } catch (error: any) {
+        if (isGatewayOrTimeoutError(error)) {
+          console.warn(`[Supabase] Server busy/timeout on ${path} (522/5xx); keeping cached data.`);
+          const stale = collectionCache.get(cacheKey);
+          if (stale?.data) return stale.data;
+          return [];
+        }
         if (!isNetworkFetchError(error)) {
-          console.warn(`Supabase Warning [LIST] ${path}:`, error?.message || error);
+          console.warn(`Supabase Warning [LIST] ${path}:`, String(error?.message || error).slice(0, 180));
         }
         return [];
       } finally {
@@ -904,17 +940,19 @@ export const supabaseService = {
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     let isDisposed = false;
 
-    const refresh = () => {
+    const refresh = (force = false) => {
       if (isDisposed || missingTables.has(table)) return;
-      invalidateCollectionCache(table);
+      if (force) {
+        invalidateCollectionCache(table);
+      }
       this.getCollection(path, constraints).then((rows) => {
         if (!isDisposed) callback(rows);
       });
     };
 
-    const scheduleRefresh = (delayMs = 120) => {
+    const scheduleRefresh = (delayMs = 200) => {
       if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(refresh, delayMs);
+      debounceTimer = setTimeout(() => refresh(true), delayMs);
     };
 
     // 1. Database-level postgres_changes trigger (when replication is enabled)
@@ -923,31 +961,31 @@ export const supabaseService = {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table },
-        () => scheduleRefresh(220)
+        () => scheduleRefresh(280)
       )
       .subscribe();
 
     // 2. Instant shared Broadcast bus (0ms same-tab + ~100ms cross-device, zero SQL replication needed)
-    const unsubBus = onTableChanged(table, () => scheduleRefresh(60));
+    const unsubBus = onTableChanged(table, () => scheduleRefresh(120));
 
-    // 3. Adaptive visibility-aware safety poll in case WebSocket sleeps on mobile/background tab
+    // 3. Gentle visibility-aware safety poll (shares cache across subscribers to prevent DB storms)
     const pollMs =
       table === 'messages'
-        ? 3_500
+        ? 15_000
         : table === 'chats' || table === 'transactions' || table === 'notifications'
-          ? 10_000
+          ? 30_000
           : 0;
     const pollTimer =
       pollMs > 0
         ? window.setInterval(() => {
             if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-              refresh();
+              refresh(false);
             }
           }, pollMs)
         : null;
 
     const onFocus = () => {
-      if (pollMs > 0) refresh();
+      if (pollMs > 0) refresh(false);
     };
     if (typeof window !== 'undefined' && pollMs > 0) {
       window.addEventListener('focus', onFocus);

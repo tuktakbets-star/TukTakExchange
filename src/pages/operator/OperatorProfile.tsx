@@ -32,10 +32,11 @@ import { hydrateOperatorSession } from '@/lib/operatorSession';
 import {
   TrackedDeviceRecord,
   detectClientDeviceInfo,
-  formatRelativeDeviceTime,
+  formatDeviceStatusSubtitle,
   listOperatorDevices,
   manageOperatorDevice,
 } from '@/lib/deviceTracker';
+import { onDeviceControlSignal } from '@/lib/liveBus';
 
 export default function OperatorProfile() {
   const [operator, setOperator] = useState<any>(null);
@@ -74,6 +75,23 @@ export default function OperatorProfile() {
   React.useEffect(() => {
     fetchProfile();
     void fetchDevices();
+    const unsub = onDeviceControlSignal((signal) => {
+      const session = hydrateOperatorSession();
+      if (signal.scope === 'operator' && session?.id && String(signal.ownerId) === String(session.id)) {
+        void fetchDevices();
+      }
+    });
+    const onFocus = () => void fetchDevices();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void fetchDevices();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      unsub();
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [fetchDevices]);
 
   const fetchProfile = async () => {
@@ -432,7 +450,7 @@ export default function OperatorProfile() {
                                 IP: {device.ip || 'Unknown'}
                               </p>
                               <p className="text-[10px] text-slate-500 mt-0.5">
-                                {formatRelativeDeviceTime(device.lastActiveAt)}
+                                {formatDeviceStatusSubtitle(device)}
                               </p>
                             </div>
                           </div>

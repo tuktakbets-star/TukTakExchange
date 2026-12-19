@@ -103,8 +103,14 @@ export default function SupportRingOverlay({
 
     void fetchRingsApi();
     const poll = setInterval(() => {
-      void fetchRingsApi();
-    }, 4500);
+      if (document.visibilityState === 'visible') {
+        void fetchRingsApi();
+      }
+    }, 15_000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void fetchRingsApi();
+    };
+    document.addEventListener('visibilitychange', onVis);
 
     const ticker = setInterval(() => {
       setNowMs(Date.now());
@@ -114,6 +120,7 @@ export default function SupportRingOverlay({
       unsub();
       clearInterval(poll);
       clearInterval(ticker);
+      document.removeEventListener('visibilitychange', onVis);
       stopSupportRingtone();
     };
   }, [fetchRingsApi]);

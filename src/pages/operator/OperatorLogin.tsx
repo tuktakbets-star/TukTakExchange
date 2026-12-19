@@ -89,8 +89,11 @@ export default function OperatorLogin() {
       });
 
       // 5. Register device with server (captures real IP, blocks banned devices, issues verified sessionToken)
-      const regRes = await registerOperatorDevice(username, password);
-      if (regRes.status === 403 && regRes.data?.code === 'DEVICE_BLOCKED') {
+      let regRes = await registerOperatorDevice(username, password);
+      if (!regRes.data?.ok && regRes.status !== 403 && regRes.status !== 401) {
+        regRes = await registerOperatorDevice(username, password);
+      }
+      if (regRes.status === 403 || regRes.status === 401) {
         throw new Error(regRes.data?.error || 'এই ডিভাইসটি ব্লক করা আছে। অন্য ডিভাইস থেকে আনব্লক করুন।');
       }
 

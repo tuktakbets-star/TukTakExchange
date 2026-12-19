@@ -136,12 +136,12 @@ export function detectClientDeviceInfo(): ClientDeviceInfo {
   return { deviceId, sessionId, ...parsed };
 }
 
-export function formatRelativeDeviceTime(iso?: string): string {
-  if (!iso) return 'এখন সক্রিয়';
+export function formatRelativeDeviceTime(iso?: string, isActive = true): string {
+  if (!iso) return isActive ? 'এখন সক্রিয়' : 'এইমাত্র';
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return 'এখন সক্রিয়';
+  if (Number.isNaN(date.getTime())) return isActive ? 'এখন সক্রিয়' : 'এইমাত্র';
   const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
-  if (diffSec < 90) return 'এখন সক্রিয়';
+  if (diffSec < 90) return isActive ? 'এখন সক্রিয়' : 'এইমাত্র';
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)} মিনিট আগে`;
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} ঘণ্টা আগে`;
   return date.toLocaleString('bn-BD', {
@@ -150,6 +150,16 @@ export function formatRelativeDeviceTime(iso?: string): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+export function formatDeviceStatusSubtitle(device: TrackedDeviceRecord): string {
+  if (device.status === 'blocked') {
+    return `ব্লকড • ${formatRelativeDeviceTime(device.blockedAt || device.lastActiveAt, false)}`;
+  }
+  if (device.status === 'logged_out') {
+    return `লগআউট • ${formatRelativeDeviceTime(device.loggedOutAt || device.lastActiveAt, false)}`;
+  }
+  return formatRelativeDeviceTime(device.lastActiveAt, true);
 }
 
 export interface DeviceApiResponse {
@@ -168,8 +178,10 @@ async function postDeviceApi(
   try {
     const res = await fetch('/api/devices', {
       method: 'POST',
+      cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
+        'Cache-Control': 'no-cache',
         ...headers,
       },
       body: JSON.stringify(payload),

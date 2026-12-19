@@ -193,20 +193,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
       setLoading(false);
     });
 
-    // Fast polling fallback (6s while visible) + window focus refresh in case mobile websocket sleeps
-    const refreshSilently = () => {
-      if (document.visibilityState === 'visible') {
-        supabaseService.getCollection('transactions', constraints).then((data) => {
-          if (Array.isArray(data)) setOrders(data);
-        }).catch(() => {});
-      }
-    };
-    const pollTimer = window.setInterval(refreshSilently, 6_000);
-    window.addEventListener('focus', refreshSilently);
-
     return () => {
-      window.clearInterval(pollTimer);
-      window.removeEventListener('focus', refreshSilently);
       unsubTransactions();
     };
   }, [statusFilter, type]);

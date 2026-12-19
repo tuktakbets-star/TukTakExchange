@@ -62,11 +62,11 @@ export default defineConfig(({ mode }) => {
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
+          navigateFallback: null,
           navigateFallbackDenylist: [/^\/api\//, /^\/src\//, /^\/node_modules\//, /^\/@/],
           maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,
           importScripts: ['/sw-notifications.js'],
           globPatterns: [
-            'index.html',
             'logo.png',
             'icon.svg',
             'pwa-192x192.png',
@@ -74,6 +74,18 @@ export default defineConfig(({ mode }) => {
           ],
           globIgnores: ['**/assets/aistudio/**', 'assets/aistudio/**'],
           runtimeCaching: [
+            {
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'tuktak-html-cache',
+                networkTimeoutSeconds: 4,
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24,
+                },
+              },
+            },
             {
               urlPattern: /\/assets\/.*\.(?:js|css|jpg|jpeg|png|webp|svg)$/i,
               handler: 'StaleWhileRevalidate',
