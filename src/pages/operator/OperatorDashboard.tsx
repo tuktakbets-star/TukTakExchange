@@ -1,16 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
-import { 
-  Wallet, 
-  Clock, 
-  CheckCircle2, 
+import {
+  Clock,
+  CheckCircle2,
   CreditCard,
   TrendingUp,
   ArrowUpRight,
+  ArrowDownLeft,
   FileText,
   Zap,
   MessageSquare,
-  ShieldAlert
+  RefreshCw,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,397 +20,625 @@ import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { formatCurrencyAmount } from '@/lib/currencyConfig';
+import { hydrateOperatorSession } from '@/lib/operatorSession';
+
+interface DashboardCachePayload {
+  operator: any;
+  recentOrders: any[];
+  activeConversations: any[];
+  walletFlow: { credit: number; debit: number };
+  counts: {
+    pendingPublicCount: number;
+    myClaimedCount: number;
+    processingMe: number;
+    waitingMe: number;
+  };
+  cachedAt: number;
+}
+
+const getCacheKey = (operatorId: string | number) => `tuktak_op_dash_v1_${operatorId}`;
+
+const getStatusBadgeClass = (status: string, assignedId: any) => {
+  if (status === 'pending' && !assignedId) {
+    return 'bg-amber-500/10 text-amber-400 border border-amber-500/25';
+  }
+  if (status === 'pending' && assignedId) {
+    return 'bg-orange-500/10 text-orange-400 border border-orange-500/25';
+  }
+  if (status === 'accepted') return 'bg-blue-500/10 text-blue-400 border border-blue-500/25';
+  if (status === 'processing') return 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/25';
+  if (status === 'waiting_confirmation' || status === 'mark_as_paid') {
+    return 'bg-purple-500/10 text-purple-400 border border-purple-500/25';
+  }
+  if (status === 'disputed') return 'bg-rose-500/10 text-rose-400 border border-rose-500/25';
+  return 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/25';
+};
 
 export default function OperatorDashboard() {
   const { t } = useTranslation();
-  const [operator, setOperator] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-  const [recentOrders, setRecentOrders] = useState<any[]>([]);
-  const [appeals, setAppeals] = useState<any[]>([]);
-  const [activeConversations, setActiveConversations] = useState<any[]>([]);
-  const [stats, setStats] = useState<any[]>([]);
-  const [walletFlow, setWalletFlow] = useState({ credit: 0, debit: 0 });
-  const [lastSeenOrderId, setLastSeenOrderId] = useState<string | null>(null);
-  const [hasNewActivity, setHasNewActivity] = useState(false);
   const navigate = useNavigate();
 
-  useEffect(() => {
-    fetchData();
+  const [operator, setOperator] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [recentOrders, setRecentOrders] = useState<any[]>([]);
+  const [activeConversations, setActiveConversations] = useState<any[]>([]);
+  const [counts, setCounts] = useState({
+    pendingPublicCount: 0,
+    myClaimedCount: 0,
+    processingMe: 0,
+    waitingMe: 0,
+  });
+  const [walletFlow, setWalletFlow] = useState({ credit: 0, debit: 0 });
+  const [hasNewActivity, setHasNewActivity] = useState(false);
+
+  const lastSeenOrderIdRef = useRef<string | null>(null);
+  const initializedOrdersRef = useRef(false);
+  const fetchInFlightRef = useRef(false);
+
+  const getOperatorId = useCallback((): string | number | null => {
+    const hydrated = hydrateOperatorSession();
+    if (hydrated?.id) return hydrated.id;
+    try {
+      const sessionStr = sessionStorage.getItem('operator_session');
+      if (!sessionStr) return null;
+      const parsed = JSON.parse(sessionStr);
+      return parsed?.id ?? null;
+    } catch {
+      return null;
+    }
   }, []);
 
+  const applyOrdersSnapshot = useCallback(
+    (opData: any, allOrders: any[]) => {
+      const allowedServices = opData?.allowedServices || opData?.allowed_services || [];
+      const isAllowed = (type: string) =>
+        !allowedServices.length || allowedServices.includes(type?.toLowerCase());
+
+      const list = allOrders || [];
+      const filteredOrders = list.filter((order) => {
+        const saId = order.assigned_sub_admin_id || order.assignedSubAdminId;
+        const isPendingPublic = order.status === 'pending' && !saId;
+        return String(saId) === String(opData?.id) || (isPendingPublic && isAllowed(order.type));
+      });
+
+      const convos = list.filter((tx) => {
+        const saId = tx.assigned_sub_admin_id || tx.assignedSubAdminId;
+        return (
+          String(saId) === String(opData?.id) &&
+          ['accepted', 'processing', 'paid', 'waiting_confirmation', 'mark_as_paid', 'disputed'].includes(
+            tx.status
+          )
+        );
+      });
+
+      const myAssignments = list.filter(
+        (o) => String(o.assigned_sub_admin_id || o.assignedSubAdminId) === String(opData?.id)
+      );
+
+      const nextCounts = {
+        pendingPublicCount: list.filter(
+          (o) =>
+            o.status === 'pending' &&
+            !(o.assigned_sub_admin_id || o.assignedSubAdminId) &&
+            isAllowed(o.type)
+        ).length,
+        myClaimedCount: myAssignments.filter((o) => o.status === 'pending').length,
+        processingMe: myAssignments.filter((o) => o.status === 'accepted' || o.status === 'processing')
+          .length,
+        waitingMe: myAssignments.filter(
+          (o) => o.status === 'waiting_confirmation' || o.status === 'mark_as_paid'
+        ).length,
+      };
+
+      const topRecent = filteredOrders.slice(0, 10);
+      setRecentOrders(topRecent);
+      setActiveConversations(convos.slice(0, 9));
+      setCounts(nextCounts);
+
+      return { topRecent, convos: convos.slice(0, 9), nextCounts };
+    },
+    []
+  );
+
+  const fetchData = useCallback(
+    async (silent = false) => {
+      const opId = getOperatorId();
+      if (!opId) {
+        setLoading(false);
+        return;
+      }
+      if (fetchInFlightRef.current) return;
+      fetchInFlightRef.current = true;
+      if (silent) setRefreshing(true);
+
+      try {
+        const startOfDay = new Date();
+        startOfDay.setHours(0, 0, 0, 0);
+
+        // Fetch operator profile, recent orders, and today's wallet flow in parallel (no waterfall!)
+        const [opRes, allRelevantOrders, walletTx] = await Promise.all([
+          supabaseService.getDocument('sub_admins', opId),
+          supabaseService.getCollection('transactions', [orderBy('created_at', 'desc'), limit(60)]),
+          supabaseService.getCollection('sub_admin_wallet_transactions', [
+            where('sub_admin_id', '==', !isNaN(Number(opId)) ? Number(opId) : opId),
+            where('created_at', '>=', startOfDay.toISOString()),
+            limit(100),
+          ]),
+        ]);
+
+        const opData = opRes?.data;
+        if (opData) {
+          setOperator(opData);
+          const { topRecent, convos, nextCounts } = applyOrdersSnapshot(
+            opData,
+            allRelevantOrders || []
+          );
+
+          const flow = (walletTx || []).reduce(
+            (acc, tx) => {
+              if (
+                tx.type === 'deposit' ||
+                tx.type === 'credit' ||
+                tx.type === 'refill' ||
+                tx.type === 'adjustment_add' ||
+                tx.type === 'bonus' ||
+                tx.type === 'commission'
+              ) {
+                acc.credit += Number(tx.amount || 0);
+              }
+              if (
+                tx.type === 'debit' ||
+                tx.type === 'withdraw' ||
+                tx.type === 'adjustment_sub' ||
+                tx.type === 'fee'
+              ) {
+                acc.debit += Number(tx.amount || 0);
+              }
+              return acc;
+            },
+            { credit: 0, debit: 0 }
+          );
+          setWalletFlow(flow);
+
+          const pendingPublic = (allRelevantOrders || []).filter((o) => {
+            const saId = o.assigned_sub_admin_id || o.assignedSubAdminId;
+            return o.status === 'pending' && !saId;
+          });
+          if (pendingPublic[0]?.id && !lastSeenOrderIdRef.current) {
+            lastSeenOrderIdRef.current = pendingPublic[0].id;
+          }
+          initializedOrdersRef.current = true;
+
+          // Cache snapshot for instant paint on next visit
+          try {
+            const cachePayload: DashboardCachePayload = {
+              operator: opData,
+              recentOrders: topRecent,
+              activeConversations: convos,
+              walletFlow: flow,
+              counts: nextCounts,
+              cachedAt: Date.now(),
+            };
+            localStorage.setItem(getCacheKey(opId), JSON.stringify(cachePayload));
+          } catch {}
+        }
+      } catch (err) {
+        console.error('Operator dashboard load error:', err);
+      } finally {
+        fetchInFlightRef.current = false;
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [applyOrdersSnapshot, getOperatorId]
+  );
+
+  // Instant cache hydration + background parallel fetch
+  useEffect(() => {
+    const opId = getOperatorId();
+    if (opId) {
+      try {
+        const raw = localStorage.getItem(getCacheKey(opId));
+        if (raw) {
+          const cached = JSON.parse(raw) as DashboardCachePayload;
+          if (cached?.operator) {
+            setOperator(cached.operator);
+            setRecentOrders(cached.recentOrders || []);
+            setActiveConversations(cached.activeConversations || []);
+            setWalletFlow(cached.walletFlow || { credit: 0, debit: 0 });
+            if (cached.counts) setCounts(cached.counts);
+            setLoading(false);
+          }
+        }
+      } catch {}
+    }
+    void fetchData(false);
+  }, [fetchData, getOperatorId]);
+
+  // Realtime new-order watcher (does NOT trigger duplicate fetch on initial mount)
   useEffect(() => {
     if (!operator?.id) return;
-    
-    // Subscribe to transactions for real-time notifications
-    const unsubscribe = supabaseService.subscribeToCollection('transactions', [
-      orderBy('created_at', 'desc'),
-      limit(20)
-    ], (allOrders) => {
-      handleNewOrders(allOrders);
-    });
+
+    const unsubscribe = supabaseService.subscribeToCollection(
+      'transactions',
+      [orderBy('created_at', 'desc'), limit(30)],
+      (allOrders) => {
+        if (!allOrders) return;
+        const allowedServices = operator.allowedServices || operator.allowed_services || [];
+        const isAllowed = (type: string) =>
+          !allowedServices.length || allowedServices.includes(type?.toLowerCase());
+
+        const pendingPublic = allOrders.filter((order) => {
+          const saId = order.assigned_sub_admin_id || order.assignedSubAdminId;
+          return order.status === 'pending' && !saId && isAllowed(order.type);
+        });
+
+        setCounts((prev) => ({
+          ...prev,
+          pendingPublicCount: pendingPublic.length,
+        }));
+
+        if (!initializedOrdersRef.current) {
+          initializedOrdersRef.current = true;
+          lastSeenOrderIdRef.current = pendingPublic[0]?.id || null;
+          return;
+        }
+
+        if (pendingPublic.length > 0) {
+          const latestOrder = pendingPublic[0];
+          if (latestOrder.id !== lastSeenOrderIdRef.current) {
+            lastSeenOrderIdRef.current = latestOrder.id;
+            setHasNewActivity(true);
+            toast.success(`New ${latestOrder.type?.replace(/_/g, ' ')} order available!`, {
+              description: `Order #${latestOrder.id?.slice(0, 8)} • ${formatCurrencyAmount(
+                latestOrder.amount || 0,
+                latestOrder.currency || 'USD'
+              )} ${latestOrder.currency || ''}`,
+              duration: 8000,
+              action: {
+                label: 'View',
+                onClick: () => navigate('/operator/orders/exchange'),
+              },
+              icon: <Zap className="w-4 h-4 text-amber-400" />,
+            });
+            void fetchData(true);
+          }
+        }
+      }
+    );
 
     return () => unsubscribe();
-  }, [operator?.id]);
-
-  const handleNewOrders = (allOrders: any[]) => {
-    if (!operator) return;
-    
-    const allowedServices = operator.allowedServices || [];
-    const isAllowed = (type: string) => !allowedServices.length || allowedServices.includes(type?.toLowerCase());
-
-    const pendingPublic = allOrders.filter(order => {
-      const saId = order.assigned_sub_admin_id || order.assignedSubAdminId;
-      return order.status === 'pending' && !saId && isAllowed(order.type);
-    });
-
-    setStats(prev => {
-      const newStats = [...prev];
-      const availIdx = newStats.findIndex(s => s.label.includes('Available'));
-      if (availIdx !== -1) {
-        newStats[availIdx].value = pendingPublic.length.toString();
-      }
-      return newStats;
-    });
-
-    // Check for NEW order to toast
-    if (pendingPublic.length > 0) {
-      const latestOrder = pendingPublic[0];
-      if (latestOrder.id !== lastSeenOrderId) {
-        setLastSeenOrderId(latestOrder.id);
-        setHasNewActivity(true);
-        
-        // Show notification toast
-        toast.success(`New ${latestOrder.type?.replace(/_/g, ' ')} order available!`, {
-          description: `Order #${latestOrder.id?.slice(0, 8)} for ${formatCurrencyAmount(latestOrder.amount || 0, latestOrder.currency || 'USD')} ${latestOrder.currency || ''}`,
-          duration: 10000,
-          action: {
-            label: "View All",
-            onClick: () => navigate('/operator/orders/exchange') // Generic
-          },
-          icon: <Zap className="w-5 h-5 text-red-500 animate-pulse" />,
-        });
-        
-        // Refresh full data
-        fetchData();
-      }
-    }
-  };
-
-  const fetchData = async () => {
-    const sessionStr = sessionStorage.getItem('operator_session');
-    if (!sessionStr) return;
-    
-    const session = JSON.parse(sessionStr);
-    const { data } = await supabaseService.getDocument('sub_admins', session.id);
-    if (data) {
-      setOperator(data);
-      
-      // Fetch: 1. Assigned to me, or 2. Pending and Unassigned
-      const allRelevantOrders = await supabaseService.getCollection('transactions', [
-        orderBy('created_at', 'desc'),
-        limit(100)
-      ]);
-
-      const allowedServices = data.allowedServices || [];
-      const isAllowed = (type: string) => !allowedServices.length || allowedServices.includes(type?.toLowerCase());
-
-      const filteredOrders = (allRelevantOrders || []).filter(order => {
-        const saId = order.assigned_sub_admin_id || order.assignedSubAdminId;
-        // Show if assigned to me OR if pending and unassigned AND allowed for me
-        const isPendingPublic = order.status === 'pending' && !saId;
-        return saId === data.id || (isPendingPublic && isAllowed(order.type));
-      });
-
-      setRecentOrders(filteredOrders.slice(0, 10));
-
-      // Fetch Today's Wallet Flow
-      const startOfDay = new Date();
-      startOfDay.setHours(0, 0, 0, 0);
-      
-      const walletTx = await supabaseService.getCollection('sub_admin_wallet_transactions', [
-        where('sub_admin_id', '==', data.id),
-        where('created_at', '>=', startOfDay.toISOString())
-      ]);
-
-      const flow = (walletTx || []).reduce((acc, tx) => {
-        if (tx.type === 'deposit' || tx.type === 'credit' || tx.type === 'refill' || tx.type === 'adjustment_add' || tx.type === 'bonus' || tx.type === 'commission') acc.credit += (tx.amount || 0);
-        if (tx.type === 'debit' || tx.type === 'withdraw' || tx.type === 'adjustment_sub' || tx.type === 'fee') acc.debit += (tx.amount || 0);
-        return acc;
-      }, { credit: 0, debit: 0 });
-
-      setWalletFlow(flow);
-
-      // Active Conversations
-      const convos = (allRelevantOrders || []).filter(tx => {
-        const saId = tx.assigned_sub_admin_id || tx.assignedSubAdminId;
-        return saId === data.id && 
-          ['accepted', 'processing', 'paid', 'waiting_confirmation', 'mark_as_paid', 'disputed'].includes(tx.status);
-      });
-      setActiveConversations(convos);
-
-      // Stats calculation
-      const myAssignments = (allRelevantOrders || []).filter(o => (o.assigned_sub_admin_id || o.assignedSubAdminId) === data.id);
-      
-      const pendingPublicCount = (allRelevantOrders || []).filter(o => 
-        o.status === 'pending' && 
-        !(o.assigned_sub_admin_id || o.assignedSubAdminId) && 
-        isAllowed(o.type)
-      ).length;
-
-      const myClaimedCount = myAssignments.filter(o => o.status === 'pending').length;
-      const processingMe = myAssignments.filter(o => o.status === 'accepted' || o.status === 'processing').length;
-      const waitingMe = myAssignments.filter(o => o.status === 'waiting_confirmation' || o.status === 'mark_as_paid').length;
-      const historyMe = myAssignments.filter(o => o.status === 'completed' || o.status === 'approved').length;
-      
-      setStats([
-        { 
-          label: t('available_public'), 
-          value: pendingPublicCount.toString(), 
-          icon: Clock, 
-          color: 'amber',
-          sub: t('click_to_claim')
-        },
-        { 
-          label: t('claimed_private'), 
-          value: myClaimedCount.toString(), 
-          icon: FileText, 
-          color: 'orange',
-          sub: t('awaiting_accept')
-        },
-        { 
-          label: t('my_active_works'), 
-          value: processingMe.toString(), 
-          icon: Zap, 
-          color: 'blue',
-          sub: t('processing_accepted')
-        },
-        { 
-          label: t('waiting_confirm'), 
-          value: waitingMe.toString(), 
-          icon: CheckCircle2, 
-          color: 'purple',
-          sub: t('awaiting_user')
-        },
-      ]);
-    }
-    setLoading(false);
-  };
-
-  if (loading) {
-    return <div className="min-h-[400px] flex items-center justify-center">
-      <div className="w-12 h-12 border-4 border-blue-600/30 border-t-blue-600 rounded-full animate-spin" />
-    </div>;
-  }
+  }, [operator?.id, fetchData, navigate]);
 
   const opCurrency = operator?.balanceType || operator?.balance_type || 'VND';
-  
-  return (
-    <div className="space-y-8">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-display font-black tracking-tight text-white">{t('operator_dashboard_title')}</h1>
-          <p className="text-slate-500 mt-1 font-medium tracking-tight uppercase text-[9px] sm:text-[10px] tracking-[0.2em]">{t('operator_welcome_msg')}</p>
+  const currentBalance = operator?.walletBalance ?? operator?.wallet_balance ?? 0;
+  const allowedServices = operator?.allowedServices || operator?.allowed_services || [];
+  const canAccess = (type: string) => !allowedServices.length || allowedServices.includes(type);
+
+  const navigateBestOrderList = () => {
+    const orderTypes = ['add_money', 'withdraw', 'exchange', 'recharge', 'cash_in'];
+    const bestService = orderTypes.find((type) => canAccess(type));
+    if (bestService) {
+      navigate(`/operator/orders/${bestService.replace('_', '-')}`);
+    } else {
+      navigate('/operator/history');
+    }
+  };
+
+  const statCards = [
+    {
+      label: t('available_public'),
+      value: counts.pendingPublicCount.toString(),
+      icon: Clock,
+      accent: 'amber',
+      sub: t('click_to_claim'),
+      highlight: counts.pendingPublicCount > 0,
+      onClick: navigateBestOrderList,
+    },
+    {
+      label: t('claimed_private'),
+      value: counts.myClaimedCount.toString(),
+      icon: FileText,
+      accent: 'orange',
+      sub: t('awaiting_accept'),
+      highlight: false,
+      onClick: navigateBestOrderList,
+    },
+    {
+      label: t('my_active_works'),
+      value: counts.processingMe.toString(),
+      icon: Zap,
+      accent: 'blue',
+      sub: t('processing_accepted'),
+      highlight: false,
+      onClick: navigateBestOrderList,
+    },
+    {
+      label: t('waiting_confirm'),
+      value: counts.waitingMe.toString(),
+      icon: CheckCircle2,
+      accent: 'purple',
+      sub: t('awaiting_user'),
+      highlight: false,
+      onClick: () => navigate('/operator/history'),
+    },
+  ];
+
+  if (loading) {
+    return (
+      <div className="space-y-4 sm:space-y-6 animate-pulse w-full max-w-full overflow-hidden">
+        <div className="h-10 w-56 bg-white/5 rounded-xl" />
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="h-24 bg-white/5 rounded-2xl border border-white/5" />
+          ))}
         </div>
-        {hasNewActivity && (
-          <div className="flex items-center gap-2 bg-red-600/10 border border-red-500/20 px-4 py-2 rounded-2xl animate-pulse">
-            <div className="w-2 h-2 bg-red-500 rounded-full shadow-[0_0_10px_rgba(239,68,68,0.8)]" />
-            <span className="text-[10px] font-black text-red-500 uppercase tracking-widest">{t('new_order_alert')}</span>
-          </div>
-        )}
+        <div className="h-44 bg-blue-600/15 rounded-3xl border border-blue-500/20" />
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-4">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="h-28 bg-white/5 rounded-2xl border border-white/5" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full max-w-full min-w-0 space-y-5 sm:space-y-7 pb-6">
+      {/* Page Title */}
+      <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-3xl font-display font-black tracking-tight text-white break-words">
+            {t('operator_dashboard_title')}
+          </h1>
+          <p className="text-slate-400 mt-0.5 font-medium uppercase text-[9px] sm:text-[10px] tracking-[0.16em]">
+            {t('operator_welcome_msg')}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {hasNewActivity && (
+            <button
+              type="button"
+              onClick={() => {
+                setHasNewActivity(false);
+                navigateBestOrderList();
+              }}
+              className="flex items-center gap-1.5 bg-red-600/15 border border-red-500/30 px-3 py-1.5 rounded-xl animate-pulse"
+            >
+              <span className="w-2 h-2 bg-red-500 rounded-full" />
+              <span className="text-[10px] font-black text-red-400 uppercase tracking-wider">
+                {t('new_order_alert')}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void fetchData(true)}
+            className="h-9 px-3 rounded-xl bg-white/5 border border-white/10 hover:border-blue-500/40 text-slate-300 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
+          >
+            <RefreshCw className={cn('w-3.5 h-3.5', refreshing && 'animate-spin text-blue-400')} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+        </div>
       </div>
 
       {/* Quick Shortcuts */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-4">
-        {(!operator?.allowedServices?.length || operator?.allowedServices?.includes('add_money')) && (
-          <button 
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4 min-w-0">
+        {canAccess('add_money') && (
+          <button
             onClick={() => navigate('/operator/orders/add-money')}
-            className="p-3 sm:p-4 bg-green-600/10 border border-green-500/20 rounded-2xl flex flex-col items-center gap-2 hover:bg-green-600/20 transition-all group"
+            className="min-w-0 p-3 sm:p-4 bg-[#111827]/90 border border-emerald-500/20 rounded-2xl flex flex-col items-center gap-2 hover:bg-emerald-500/10 hover:border-emerald-500/40 transition-all group"
           >
-            <div className="w-8 h-8 sm:w-10 sm:h-10 bg-green-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-green-600/20 group-active:scale-95 transition-transform">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 bg-emerald-600/90 rounded-xl flex items-center justify-center text-white shadow-lg shadow-emerald-600/20 group-active:scale-95 transition-transform">
               <Zap className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
-            <span className="text-[9px] sm:text-[10px] font-bold text-slate-400 uppercase tracking-widest">{t('addMoney')}</span>
+            <span className="text-[10px] sm:text-xs font-bold text-slate-200 truncate max-w-full">
+              {t('addMoney')}
+            </span>
           </button>
         )}
-        {(!operator?.allowedServices?.length || operator?.allowedServices?.includes('withdraw')) && (
-          <button 
+        {canAccess('withdraw') && (
+          <button
             onClick={() => navigate('/operator/orders/withdraw')}
-            className="p-3 sm:p-4 bg-purple-600/10 border border-purple-500/20 rounded-2xl flex flex-col items-center gap-2 hover:bg-purple-600/20 transition-all group"
+            className="min-w-0 p-3 sm:p-4 bg-[#111827]/90 border border-purple-500/20 rounded-2xl flex flex-col items-center gap-2 hover:bg-purple-500/10 hover:border-purple-500/40 transition-all group"
           >
-            <div className="w-8 h-8 sm:w-10 sm:h-10 bg-purple-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-purple-600/20 group-active:scale-95 transition-transform">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 bg-purple-600/90 rounded-xl flex items-center justify-center text-white shadow-lg shadow-purple-600/20 group-active:scale-95 transition-transform">
               <CreditCard className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
-            <span className="text-[9px] sm:text-[10px] font-bold text-slate-400 uppercase tracking-widest">{t('withdraw')}</span>
+            <span className="text-[10px] sm:text-xs font-bold text-slate-200 truncate max-w-full">
+              {t('withdraw')}
+            </span>
           </button>
         )}
-        {(!operator?.allowedServices?.length || operator?.allowedServices?.includes('exchange')) && (
-          <button 
+        {canAccess('exchange') && (
+          <button
             onClick={() => navigate('/operator/orders/exchange')}
-            className="p-3 sm:p-4 bg-blue-600/10 border border-blue-500/20 rounded-2xl flex flex-col items-center gap-2 hover:bg-blue-600/20 transition-all group"
+            className="min-w-0 p-3 sm:p-4 bg-[#111827]/90 border border-blue-500/20 rounded-2xl flex flex-col items-center gap-2 hover:bg-blue-500/10 hover:border-blue-500/40 transition-all group"
           >
-            <div className="w-8 h-8 sm:w-10 sm:h-10 bg-blue-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-blue-600/20 group-active:scale-95 transition-transform">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 bg-blue-600/90 rounded-xl flex items-center justify-center text-white shadow-lg shadow-blue-600/20 group-active:scale-95 transition-transform">
               <ArrowUpRight className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
             </div>
-            <span className="text-[9px] sm:text-[10px] font-bold text-slate-400 uppercase tracking-widest">{t('exchangeMoney')}</span>
+            <span className="text-[10px] sm:text-xs font-bold text-slate-200 truncate max-w-full">
+              {t('exchangeMoney')}
+            </span>
           </button>
         )}
-        <button 
+        <button
           onClick={() => navigate('/operator/messages')}
-          className="p-3 sm:p-4 bg-amber-600/10 border border-amber-500/20 rounded-2xl flex flex-col items-center gap-2 hover:bg-amber-600/20 transition-all group relative"
+          className="min-w-0 p-3 sm:p-4 bg-[#111827]/90 border border-amber-500/20 rounded-2xl flex flex-col items-center gap-2 hover:bg-amber-500/10 hover:border-amber-500/40 transition-all group relative"
         >
           {activeConversations.length > 0 && (
-            <div className="absolute top-2 right-2 w-2 h-2 bg-red-500 rounded-full animate-ping" />
+            <span className="absolute top-2.5 right-2.5 w-2 h-2 bg-red-500 rounded-full animate-ping" />
           )}
-          <div className="w-8 h-8 sm:w-10 sm:h-10 bg-amber-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-amber-600/20 group-active:scale-95 transition-transform">
+          <div className="w-9 h-9 sm:w-10 sm:h-10 bg-amber-500/90 rounded-xl flex items-center justify-center text-white shadow-lg shadow-amber-500/20 group-active:scale-95 transition-transform">
             <MessageSquare className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
           </div>
-          <span className="text-[9px] sm:text-[10px] font-bold text-slate-400 uppercase tracking-widest">{t('support_chat')}</span>
+          <span className="text-[10px] sm:text-xs font-bold text-slate-200 truncate max-w-full">
+            {t('support_chat')}
+          </span>
         </button>
       </div>
 
-      {/* Today's Wallet Flow */}
-      <div className="bg-blue-600 rounded-[2rem] sm:rounded-[2.5rem] p-6 sm:p-8 text-white relative overflow-hidden shadow-2xl shadow-blue-600/30">
-        <div className="absolute top-0 right-0 w-64 h-64 bg-white/10 blur-[100px] rounded-full -mr-20 -mt-20" />
-        <div className="absolute bottom-0 left-0 w-32 h-32 bg-black/10 blur-[50px] rounded-full -ml-10 -mb-10" />
-        
-        <div className="relative flex items-center justify-between mb-6 sm:mb-8">
-          <div className="flex items-center gap-2 sm:gap-3">
-            <div className="w-8 h-8 sm:w-10 sm:h-10 bg-white/20 rounded-xl flex items-center justify-center backdrop-blur-md border border-white/20">
-              <Clock className="w-4 h-4 sm:w-5 sm:h-5" />
+      {/* Today's Wallet Flow Card */}
+      <div className="w-full min-w-0 bg-gradient-to-br from-[#0f244d] via-[#101c3a] to-[#0a1124] rounded-3xl p-4 sm:p-7 text-white relative overflow-hidden border border-blue-500/25 shadow-xl shadow-blue-950/40">
+        <div className="absolute top-0 right-0 w-52 h-52 bg-blue-500/20 blur-[90px] rounded-full pointer-events-none" />
+        <div className="relative z-10 space-y-4 sm:space-y-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 bg-blue-500/20 rounded-xl flex items-center justify-center border border-blue-400/25 shrink-0">
+                <Clock className="w-4 h-4 text-blue-300" />
+              </div>
+              <span className="text-[10px] sm:text-xs font-black uppercase tracking-[0.14em] text-blue-200/90 truncate">
+                {t('today_wallet_flow')}
+              </span>
             </div>
-            <span className="text-[9px] sm:text-[10px] font-black uppercase tracking-[0.15em] sm:tracking-[0.2em] opacity-80">{t('today_wallet_flow')}</span>
+            <button
+              type="button"
+              onClick={() => navigate('/operator/wallet')}
+              className="text-[10px] font-bold text-blue-300 hover:text-white inline-flex items-center gap-1 shrink-0"
+            >
+              <span>Wallet</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
           </div>
-          <TrendingUp className="w-4 h-4 sm:w-5 sm:h-5 opacity-40" />
-        </div>
 
-        <div className="space-y-4 sm:space-y-6 relative">
-          <div className="flex items-baseline gap-1">
-               <span className="text-lg sm:text-2xl font-black">
-                 {formatCurrencyAmount(operator?.walletBalance ?? operator?.wallet_balance ?? 0, opCurrency)} {opCurrency}
-               </span>
-            </div>
-            <div className="h-px bg-white/10 w-full my-2" />
-            <span className="text-[10px] font-bold opacity-60 uppercase tracking-widest mb-4 block">{t('current_total_balance')}</span>
-
-            <div className="flex items-center justify-between group">
-            <span className="text-xs sm:text-sm font-bold opacity-80 tracking-tight">{t('total_credit')}</span>
-            <div className="flex items-baseline gap-1">
-               <span className="text-lg sm:text-xl font-black">+{formatCurrencyAmount(walletFlow.credit, opCurrency)} {opCurrency}</span>
-            </div>
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">
+              {t('current_total_balance')}
+            </p>
+            <p className="text-2xl sm:text-3xl font-display font-black tracking-tight tabular-nums break-words">
+              {formatCurrencyAmount(currentBalance, opCurrency)}{' '}
+              <span className="text-sm sm:text-base font-bold text-blue-300">{opCurrency}</span>
+            </p>
           </div>
-          
-          <div className="h-px bg-white/10 w-full" />
-          
-          <div className="flex items-center justify-between group">
-            <span className="text-xs sm:text-sm font-bold opacity-80 tracking-tight">{t('total_debit')}</span>
-            <div className="flex items-baseline gap-1">
-               <span className="text-lg sm:text-xl font-black">-{formatCurrencyAmount(walletFlow.debit, opCurrency)} {opCurrency}</span>
+
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-4 pt-1">
+            <div className="min-w-0 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl p-3 sm:p-4">
+              <div className="flex items-center gap-1.5 text-emerald-300 mb-1">
+                <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
+                <span className="text-[10px] font-bold truncate">{t('total_credit')}</span>
+              </div>
+              <p className="text-sm sm:text-lg font-black text-emerald-400 tabular-nums truncate">
+                +{formatCurrencyAmount(walletFlow.credit, opCurrency)}{' '}
+                <span className="text-[10px] sm:text-xs font-bold">{opCurrency}</span>
+              </p>
+            </div>
+
+            <div className="min-w-0 bg-rose-500/10 border border-rose-500/20 rounded-2xl p-3 sm:p-4">
+              <div className="flex items-center gap-1.5 text-rose-300 mb-1">
+                <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                <span className="text-[10px] font-bold truncate">{t('total_debit')}</span>
+              </div>
+              <p className="text-sm sm:text-lg font-black text-rose-400 tabular-nums truncate">
+                -{formatCurrencyAmount(walletFlow.debit, opCurrency)}{' '}
+                <span className="text-[10px] sm:text-xs font-bold">{opCurrency}</span>
+              </p>
             </div>
           </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
-        {stats.map((stat, idx) => (
-          <motion.div
+      {/* KPI Stat Cards */}
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-4 min-w-0">
+        {statCards.map((stat, idx) => (
+          <motion.button
+            type="button"
             key={idx}
-            initial={{ opacity: 0, y: 20 }}
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: idx * 0.1 }}
-            onClick={() => {
-              const allowed = operator?.allowedServices || [];
-              const canAccess = (type: string) => !allowed.length || allowed.includes(type);
-
-              if (stat.label.includes('Available') || stat.label.includes('Claimed') || stat.label.includes('Active')) {
-                // Try to navigate to a page that actually has orders of this type
-                const orderTypes = ['add_money', 'withdraw', 'exchange', 'recharge', 'cash_in'];
-                const bestService = orderTypes.find(type => canAccess(type));
-                
-                if (bestService) {
-                  const slug = bestService.replace('_', '-');
-                  navigate(`/operator/orders/${slug}`);
-                }
-              }
-              if (stat.label === 'My Wallet') navigate('/operator/wallet');
-              if (stat.label === 'History (Total)' || stat.label.includes('History')) navigate('/operator/history');
-            }}
+            transition={{ delay: idx * 0.05 }}
+            onClick={stat.onClick}
             className={cn(
-              "group relative p-6 bg-[#161b22] border border-white/5 rounded-[2rem] hover:border-blue-500/30 transition-all duration-500 overflow-hidden cursor-pointer",
-              stat.label === 'Available (Public)' && Number(stat.value) > 0 && "ring-2 ring-red-500 ring-offset-2 ring-offset-[#0d1117] animate-pulse"
+              'text-left min-w-0 p-3.5 sm:p-5 bg-[#111827]/95 border border-white/10 rounded-2xl sm:rounded-3xl hover:border-blue-500/40 transition-all overflow-hidden flex flex-col justify-between gap-3',
+              stat.highlight && 'ring-1 ring-amber-500/60 border-amber-500/40'
             )}
           >
-            <div className="absolute top-0 right-0 w-24 h-24 bg-gradient-to-br from-blue-500/10 to-transparent blur-3xl opacity-0 group-hover:opacity-100 transition-opacity" />
-            
-            <div className="flex items-center justify-between mb-3 sm:mb-4">
-              <div className={cn(
-                "w-10 h-10 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-110 duration-500 shadow-lg",
-                stat.color === 'blue' ? "bg-blue-600/20 text-blue-400 shadow-blue-600/10" :
-                stat.color === 'amber' ? "bg-amber-600/20 text-amber-400 shadow-amber-600/10" :
-                stat.color === 'green' ? "bg-green-600/20 text-green-400 shadow-green-600/10" :
-                "bg-purple-600/20 text-purple-400 shadow-purple-600/10"
-              )}>
-                <stat.icon className="w-5 h-5 sm:w-6 sm:h-6" />
+            <div className="flex items-center justify-between gap-2 w-full">
+              <div
+                className={cn(
+                  'w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0',
+                  stat.accent === 'blue'
+                    ? 'bg-blue-500/15 text-blue-400'
+                    : stat.accent === 'amber'
+                    ? 'bg-amber-500/15 text-amber-400'
+                    : stat.accent === 'orange'
+                    ? 'bg-orange-500/15 text-orange-400'
+                    : 'bg-purple-500/15 text-purple-400'
+                )}
+              >
+                <stat.icon className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
-              <TrendingUp className="w-4 h-4 text-slate-800" />
+              <ArrowUpRight className="w-3.5 h-3.5 text-slate-600 shrink-0" />
             </div>
 
-            <div className="space-y-1">
-              <p className="text-slate-500 text-[9px] sm:text-[10px] font-bold uppercase tracking-widest">{stat.label}</p>
-              <h3 className="text-xl sm:text-2xl font-black text-white">{stat.value}</h3>
+            <div className="min-w-0">
+              <p className="text-slate-400 text-[10px] font-bold leading-snug line-clamp-2">
+                {stat.label}
+              </p>
+              <h3 className="text-xl sm:text-2xl font-black text-white tabular-nums mt-0.5">
+                {stat.value}
+              </h3>
+              <p className="text-[9px] sm:text-[10px] text-slate-500 truncate mt-1">{stat.sub}</p>
             </div>
-            
-            <div className="mt-4 pt-4 border-t border-white/5 flex items-center justify-between">
-              <span className="text-[10px] font-bold text-slate-500 italic">{stat.sub}</span>
-              <div className="w-6 h-6 rounded-full bg-white/5 flex items-center justify-center group-hover:bg-blue-500/20 transition-colors">
-                 <ArrowUpRight className="w-3 h-3 text-slate-500 group-hover:text-blue-400" />
-              </div>
-            </div>
-          </motion.div>
+          </motion.button>
         ))}
       </div>
 
-      {/* Active Client Chats */}
+      {/* Active Order Chats */}
       {activeConversations.length > 0 && (
-        <div className="space-y-4 mb-8">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-blue-500 uppercase tracking-tight flex items-center gap-2">
-              <MessageSquare className="w-5 h-5" />
-              {t('active_order_chats')} ({activeConversations.length})
+        <div className="space-y-3 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm sm:text-base font-bold text-blue-400 flex items-center gap-2">
+              <MessageSquare className="w-4 h-4 shrink-0" />
+              <span>
+                {t('active_order_chats')} ({activeConversations.length})
+              </span>
             </h2>
-            <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">{t('recent_communication')}</p>
+            <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">
+              {t('recent_communication')}
+            </p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 min-w-0">
             {activeConversations.map((item) => (
-              <div 
+              <div
                 key={item.id}
                 onClick={() => navigate(`/operator/appeal/${item.id}`)}
-                className="group p-5 border rounded-3xl transition-all cursor-pointer relative overflow-hidden bg-blue-500/5 border-blue-500/20 hover:bg-blue-500/10"
+                className="min-w-0 p-4 border rounded-2xl transition-all cursor-pointer bg-blue-500/5 border-blue-500/20 hover:bg-blue-500/10"
               >
-                <div className="absolute top-0 right-0 p-3">
-                  <div className="w-8 h-8 rounded-full flex items-center justify-center group-hover:scale-110 transition-transform bg-blue-500/10 text-blue-500">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-black uppercase tracking-wider text-blue-400/70 font-mono">
+                      #{item.id?.slice(0, 8)}
+                    </p>
+                    <h4 className="font-bold text-white truncate mt-0.5">
+                      {item.userName || item.name || 'Client'}
+                    </h4>
+                  </div>
+                  <div className="w-8 h-8 rounded-xl bg-blue-500/15 text-blue-400 flex items-center justify-center shrink-0">
                     <MessageSquare className="w-4 h-4" />
                   </div>
                 </div>
-                <div className="space-y-3">
-                  <div>
-                    <p className="text-[10px] font-black uppercase tracking-[0.2em] mb-1 text-blue-500/50">
-                      Transaction #{item.id?.slice(0, 8)}
-                    </p>
-                    <h4 className="font-bold text-white truncate pr-10">{item.userName || item.name || 'Client'}</h4>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Badge variant="outline" className="text-[9px] font-bold border-0 bg-blue-500/10 text-blue-400">
-                      {formatCurrencyAmount(item.amount || item.totalAmount || 0, item.currency || 'USD')} {item.currency || ''}
-                    </Badge>
-                    <span className={cn(
-                      "text-[9px] font-black uppercase px-2 py-0.5 rounded border",
-                      item.status === 'paid' || item.status === 'waiting_confirmation' ? "text-green-500 border-green-500/20 bg-green-500/5" : 
-                      item.status === 'disputed' ? "text-amber-500 border-amber-500/20 bg-amber-500/5" :
-                      "text-blue-400 border-blue-400/10"
-                    )}>
-                      {item.status?.replace(/_/g, ' ')}
-                    </span>
-                  </div>
+                <div className="flex flex-wrap items-center gap-2 mt-3">
+                  <Badge
+                    variant="outline"
+                    className="text-[10px] font-bold border-0 bg-blue-500/15 text-blue-300 tabular-nums"
+                  >
+                    {formatCurrencyAmount(item.amount || item.totalAmount || 0, item.currency || 'USD')}{' '}
+                    {item.currency || ''}
+                  </Badge>
+                  <span
+                    className={cn(
+                      'text-[9px] font-black uppercase px-2 py-0.5 rounded-md',
+                      getStatusBadgeClass(
+                        item.status,
+                        item.assigned_sub_admin_id || item.assignedSubAdminId
+                      )
+                    )}
+                  >
+                    {item.status?.replace(/_/g, ' ')}
+                  </span>
                 </div>
               </div>
             ))}
@@ -418,80 +646,189 @@ export default function OperatorDashboard() {
         </div>
       )}
 
-      <div className="grid lg:grid-cols-3 gap-8">
-        <div className="lg:col-span-2 space-y-6">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xl font-bold font-display tracking-tight flex items-center gap-3">
-              <FileText className="w-5 h-5 text-blue-500" />
-              {t('recent_assignments')}
+      {/* Recent Assignments + Performance Rank */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 sm:gap-7 min-w-0">
+        {/* Recent Assignments */}
+        <div className="lg:col-span-2 min-w-0 space-y-3 sm:space-y-4">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <h2 className="text-base sm:text-xl font-bold font-display tracking-tight flex items-center gap-2 min-w-0">
+              <FileText className="w-4 h-4 sm:w-5 sm:h-5 text-blue-500 shrink-0" />
+              <span className="truncate">{t('recent_assignments')}</span>
             </h2>
-            <button 
+            <button
               onClick={() => navigate('/operator/history')}
-              className="text-xs font-bold text-blue-500 hover:underline"
+              className="text-xs font-bold text-blue-400 hover:underline shrink-0"
             >
               {t('view_all_orders')}
             </button>
           </div>
 
-          <div className="bg-[#161b22] border border-white/5 rounded-[2rem] overflow-hidden">
+          {/* Mobile Card List (no horizontal overflow!) */}
+          <div className="md:hidden space-y-2.5 min-w-0">
+            {recentOrders.length > 0 ? (
+              recentOrders.map((row, i) => {
+                const assignedId = row.assigned_sub_admin_id || row.assignedSubAdminId;
+                const statusLabel =
+                  row.status === 'pending' && assignedId
+                    ? t('assigned')
+                    : row.status?.replace(/_/g, ' ') || 'N/A';
+                return (
+                  <div
+                    key={row.id || i}
+                    className="min-w-0 bg-[#111827]/95 border border-white/10 rounded-2xl p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <span className="text-blue-400 font-bold font-mono text-xs truncate">
+                        #{row.id?.slice(0, 8) || 'N/A'}
+                      </span>
+                      <span
+                        className={cn(
+                          'px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider shrink-0',
+                          getStatusBadgeClass(row.status, assignedId)
+                        )}
+                      >
+                        {statusLabel}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white truncate">
+                          {row.userName || row.uid?.slice(0, 8) || 'User'}
+                        </p>
+                        <p className="text-[11px] text-slate-400 capitalize truncate">
+                          {row.type?.replace(/_/g, ' ') || 'N/A'}
+                        </p>
+                      </div>
+                      <p className="text-sm font-black text-white tabular-nums shrink-0">
+                        {formatCurrencyAmount(row.totalAmount || row.amount || 0, row.currency || 'USD')}{' '}
+                        <span className="text-[10px] text-slate-400">{row.currency || ''}</span>
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-2 border-t border-white/5">
+                      {(row.status === 'accepted' ||
+                        row.status === 'paid' ||
+                        row.status === 'processing' ||
+                        row.status === 'disputed') && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 px-3 text-[11px] font-bold text-blue-300 bg-blue-500/10 hover:bg-blue-500/20 rounded-xl border border-blue-500/20"
+                          onClick={() => navigate(`/operator/appeal/${row.id}`)}
+                        >
+                          <MessageSquare className="w-3.5 h-3.5 mr-1.5" />
+                          Chat
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-8 px-3 text-[11px] font-bold text-slate-200 bg-white/5 hover:bg-white/10 rounded-xl border border-white/10 ml-auto"
+                        onClick={() => navigate('/operator/history')}
+                      >
+                        {t('view_details')}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="bg-[#111827]/95 border border-white/10 rounded-2xl p-8 text-center text-xs text-slate-500 italic">
+                {t('no_assigned_orders')}
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden md:block bg-[#111827]/95 border border-white/10 rounded-3xl overflow-hidden min-w-0">
             <div className="overflow-x-auto">
-              <table className="w-full text-left min-w-[600px]">
+              <table className="w-full text-left">
                 <thead>
                   <tr className="border-b border-white/5">
-                    <th className="px-6 py-4 text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-widest whitespace-nowrap">{t('order_id')}</th>
-                    <th className="px-6 py-4 text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-widest whitespace-nowrap">{t('type')}</th>
-                    <th className="px-6 py-4 text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-widest whitespace-nowrap">{t('user')}</th>
-                    <th className="px-6 py-4 text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-widest whitespace-nowrap">{t('amount')}</th>
-                    <th className="px-6 py-4 text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-widest whitespace-nowrap">{t('status')}</th>
-                    <th className="px-6 py-4 text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-widest text-right whitespace-nowrap">{t('action')}</th>
+                    <th className="px-5 py-3.5 text-[10px] font-bold text-slate-500 uppercase tracking-widest whitespace-nowrap">
+                      {t('order_id')}
+                    </th>
+                    <th className="px-5 py-3.5 text-[10px] font-bold text-slate-500 uppercase tracking-widest whitespace-nowrap">
+                      {t('type')}
+                    </th>
+                    <th className="px-5 py-3.5 text-[10px] font-bold text-slate-500 uppercase tracking-widest whitespace-nowrap">
+                      {t('user')}
+                    </th>
+                    <th className="px-5 py-3.5 text-[10px] font-bold text-slate-500 uppercase tracking-widest whitespace-nowrap">
+                      {t('amount')}
+                    </th>
+                    <th className="px-5 py-3.5 text-[10px] font-bold text-slate-500 uppercase tracking-widest whitespace-nowrap">
+                      {t('status')}
+                    </th>
+                    <th className="px-5 py-3.5 text-[10px] font-bold text-slate-500 uppercase tracking-widest text-right whitespace-nowrap">
+                      {t('action')}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5 font-medium text-xs sm:text-sm">
-                  {recentOrders.length > 0 ? recentOrders.map((row, i) => (
-                    <tr key={i} className="hover:bg-white/[0.02] transition-colors group">
-                      <td className="px-6 py-4 text-blue-400 font-bold font-mono">#{row.id?.slice(0, 8) || 'N/A'}</td>
-                      <td className="px-6 py-4 capitalize whitespace-nowrap">{row.type?.replace(/_/g, ' ') || row.type?.replace(/-/g, ' ') || 'N/A'}</td>
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-2">
-                           <span className="text-slate-300 font-bold truncate max-w-[120px]">{row.userName || row.uid?.slice(0, 8) || 'User'}</span>
-                           {(row.status === 'accepted' || row.status === 'paid' || row.status === 'processing') && (
-                             <button 
-                               onClick={() => navigate(`/operator/appeal/${row.id}`)}
-                               className="p-1.5 hover:bg-blue-500/20 rounded-md text-blue-500 transition-colors"
-                             >
-                               <MessageSquare className="w-4 h-4" />
-                             </button>
-                           )}
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 text-white font-black whitespace-nowrap">{formatCurrencyAmount(row.totalAmount || row.amount || 0, row.currency || 'USD')} {row.currency || ''}</td>
-                      <td className="px-6 py-4">
-                        <span className={cn(
-                          "px-3 py-1 rounded-full text-[9px] sm:text-[10px] font-bold uppercase tracking-wider inline-block whitespace-nowrap",
-                          (row.status === 'pending' && !row.assigned_sub_admin_id) ? "bg-amber-500/10 text-amber-500 border border-amber-500/20" :
-                          (row.status === 'pending' && row.assigned_sub_admin_id) ? "bg-orange-500/10 text-orange-500 border border-orange-500/20" :
-                          row.status === 'accepted' ? "bg-blue-500/10 text-blue-500 border border-blue-500/20" :
-                          row.status === 'processing' ? "bg-indigo-500/10 text-indigo-500 border border-indigo-500/20" :
-                          (row.status === 'waiting_confirmation' || row.status === 'mark_as_paid') ? "bg-purple-500/10 text-purple-500 border border-purple-500/20" :
-                          "bg-green-500/10 text-green-500 border border-green-500/20"
-                        )}>
-                          {(row.status === 'pending' && row.assigned_sub_admin_id) ? t('assigned') : row.status?.replace(/_/g, ' ') || 'N/A'}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4 text-right">
-                        <Button 
-                          variant="ghost" 
-                          size="sm" 
-                          className="h-8 px-3 text-[10px] font-bold text-blue-500 bg-blue-500/5 hover:bg-blue-500 hover:text-white rounded-xl border border-blue-500/10 transition-all font-display tracking-tight"
-                          onClick={() => navigate('/operator/history')}
-                        >
-                          {t('view_details')}
-                        </Button>
-                      </td>
-                    </tr>
-                  )) : (
+                  {recentOrders.length > 0 ? (
+                    recentOrders.map((row, i) => {
+                      const assignedId = row.assigned_sub_admin_id || row.assignedSubAdminId;
+                      return (
+                        <tr key={row.id || i} className="hover:bg-white/[0.02] transition-colors">
+                          <td className="px-5 py-3.5 text-blue-400 font-bold font-mono whitespace-nowrap">
+                            #{row.id?.slice(0, 8) || 'N/A'}
+                          </td>
+                          <td className="px-5 py-3.5 capitalize whitespace-nowrap">
+                            {row.type?.replace(/_/g, ' ') || 'N/A'}
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <div className="flex items-center gap-2">
+                              <span className="text-slate-200 font-bold truncate max-w-[130px]">
+                                {row.userName || row.uid?.slice(0, 8) || 'User'}
+                              </span>
+                              {(row.status === 'accepted' ||
+                                row.status === 'paid' ||
+                                row.status === 'processing') && (
+                                <button
+                                  onClick={() => navigate(`/operator/appeal/${row.id}`)}
+                                  className="p-1.5 hover:bg-blue-500/20 rounded-md text-blue-400 transition-colors"
+                                >
+                                  <MessageSquare className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-5 py-3.5 text-white font-black whitespace-nowrap tabular-nums">
+                            {formatCurrencyAmount(row.totalAmount || row.amount || 0, row.currency || 'USD')}{' '}
+                            {row.currency || ''}
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <span
+                              className={cn(
+                                'px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider inline-block whitespace-nowrap',
+                                getStatusBadgeClass(row.status, assignedId)
+                              )}
+                            >
+                              {row.status === 'pending' && assignedId
+                                ? t('assigned')
+                                : row.status?.replace(/_/g, ' ') || 'N/A'}
+                            </span>
+                          </td>
+                          <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-8 px-3 text-[11px] font-bold text-blue-400 bg-blue-500/10 hover:bg-blue-500 hover:text-white rounded-xl border border-blue-500/20 transition-all"
+                              onClick={() => navigate('/operator/history')}
+                            >
+                              {t('view_details')}
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  ) : (
                     <tr>
-                      <td colSpan={6} className="px-6 py-12 text-center text-slate-500 italic">{t('no_assigned_orders')}</td>
+                      <td colSpan={6} className="px-6 py-12 text-center text-slate-500 italic">
+                        {t('no_assigned_orders')}
+                      </td>
                     </tr>
                   )}
                 </tbody>
@@ -500,30 +837,38 @@ export default function OperatorDashboard() {
           </div>
         </div>
 
-        <div className="space-y-6">
-           <h2 className="text-xl font-bold font-display tracking-tight flex items-center gap-3">
-            <TrendingUp className="w-5 h-5 text-purple-500" />
-            {t('performance_rank')}
+        {/* Performance Rank Card */}
+        <div className="min-w-0 space-y-3 sm:space-y-4">
+          <h2 className="text-base sm:text-xl font-bold font-display tracking-tight flex items-center gap-2 min-w-0">
+            <TrendingUp className="w-4 h-4 sm:w-5 sm:h-5 text-purple-400 shrink-0" />
+            <span className="truncate">{t('performance_rank')}</span>
           </h2>
-          <div className="p-8 bg-gradient-to-br from-blue-600/20 to-purple-600/20 border border-white/10 rounded-[2.5rem] text-center relative overflow-hidden group">
-            <div className="absolute -top-12 -right-12 w-32 h-32 bg-blue-500/20 blur-3xl rounded-full transition-transform group-hover:scale-150 duration-1000" />
-            
-            <div className="relative z-10 space-y-4">
-              <div className="w-20 h-20 bg-white/10 rounded-full flex items-center justify-center mx-auto border border-white/20 shadow-xl backdrop-blur-md">
-                 <span className="text-3xl font-black text-white">#04</span>
+          <div className="w-full min-w-0 p-5 sm:p-7 bg-gradient-to-br from-blue-600/20 via-[#111827] to-purple-600/20 border border-white/10 rounded-3xl text-center relative overflow-hidden">
+            <div className="absolute -top-12 -right-12 w-32 h-32 bg-blue-500/20 blur-3xl rounded-full pointer-events-none" />
+            <div className="relative z-10 space-y-4 min-w-0">
+              <div className="w-16 h-16 sm:w-20 sm:h-20 bg-white/10 rounded-full flex items-center justify-center mx-auto border border-white/20 shadow-xl backdrop-blur-md">
+                <span className="text-2xl sm:text-3xl font-black text-white">#04</span>
               </div>
-              <div>
-                <h3 className="text-xl font-bold tracking-tight">{t('top_operator_pool')}</h3>
-                <p className="text-xs text-slate-400 font-medium px-4 leading-relaxed mt-2 uppercase tracking-widest">{t('maintain_accuracy_msg')}</p>
+              <div className="min-w-0">
+                <h3 className="text-lg sm:text-xl font-bold tracking-tight text-white break-words">
+                  {t('top_operator_pool')}
+                </h3>
+                <p className="text-xs text-slate-300/80 font-medium leading-relaxed mt-1.5 break-words">
+                  {t('maintain_accuracy_msg')}
+                </p>
               </div>
-              <div className="pt-4 grid grid-cols-2 gap-4">
-                <div className="bg-black/20 p-3 rounded-2xl border border-white/5">
-                   <p className="text-[8px] font-bold text-slate-500 uppercase tracking-widest mb-1">{t('response_time')}</p>
-                   <p className="text-sm font-black text-blue-400">1.2m</p>
+              <div className="pt-2 grid grid-cols-2 gap-2.5 sm:gap-3 min-w-0">
+                <div className="min-w-0 bg-black/30 p-3 rounded-2xl border border-white/10">
+                  <p className="text-[10px] font-bold text-slate-400 truncate mb-1">
+                    {t('response_time')}
+                  </p>
+                  <p className="text-base font-black text-blue-400 tabular-nums">1.2m</p>
                 </div>
-                <div className="bg-black/20 p-3 rounded-2xl border border-white/5">
-                   <p className="text-[8px] font-bold text-slate-500 uppercase tracking-widest mb-1">{t('accuracy')}</p>
-                   <p className="text-sm font-black text-purple-400">99.2%</p>
+                <div className="min-w-0 bg-black/30 p-3 rounded-2xl border border-white/10">
+                  <p className="text-[10px] font-bold text-slate-400 truncate mb-1">
+                    {t('accuracy')}
+                  </p>
+                  <p className="text-base font-black text-purple-400 tabular-nums">99.2%</p>
                 </div>
               </div>
             </div>

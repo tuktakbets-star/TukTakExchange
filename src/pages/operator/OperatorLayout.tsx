@@ -79,9 +79,10 @@ export default function OperatorLayout() {
       setUnreadMessages(data.length);
     });
 
-    // Listen for NEW public orders and count per type
+    // Listen for NEW public orders and count per type (bounded for fast loading)
     const unsubOrders = supabaseService.subscribeToCollection('transactions', [
-      orderBy('created_at', 'desc')
+      orderBy('created_at', 'desc'),
+      limit(80)
     ], (data) => {
       if (!data) return;
       
@@ -379,7 +380,7 @@ export default function OperatorLayout() {
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 lg:ml-72 min-h-screen max-w-full overflow-x-hidden">
+      <main className="flex-1 min-w-0 lg:ml-72 min-h-screen max-w-full overflow-x-hidden">
         {/* Header - Desktop */}
         <header className="sticky top-0 z-30 h-20 bg-[#0d1117]/80 backdrop-blur-xl border-b border-white/5 px-8 hidden lg:flex items-center justify-between">
           <div className="relative w-96">
@@ -444,37 +445,39 @@ export default function OperatorLayout() {
         </header>
 
         {/* Mobile Nav */}
-        <header className="lg:hidden h-16 bg-[#0d1117] border-b border-white/5 px-4 flex items-center justify-between sticky top-0 z-50">
-          <button onClick={() => setIsMobileMenuOpen(true)} className="p-2 -ml-2">
-            <Menu className="w-6 h-6 text-slate-400" />
-          </button>
-          <span className="font-display font-black text-lg sm:text-xl tracking-tighter" onClick={() => navigate('/operator/dashboard')}>
-            Tuktak<span className="text-blue-500">Ex</span>
-          </span>
-          <div className="flex items-center gap-2 sm:gap-4">
+        <header className="lg:hidden h-16 bg-[#0d1117]/95 backdrop-blur-md border-b border-white/5 px-3 flex items-center justify-between gap-2 sticky top-0 z-50 w-full max-w-full overflow-hidden">
+          <div className="flex items-center gap-1.5 min-w-0 shrink">
+            <button onClick={() => setIsMobileMenuOpen(true)} className="p-2 -ml-1 shrink-0 rounded-lg hover:bg-white/5">
+              <Menu className="w-5 h-5 text-slate-300" />
+            </button>
+            <span className="font-display font-black text-base sm:text-lg tracking-tighter truncate cursor-pointer" onClick={() => navigate('/operator/dashboard')}>
+              Tuktak<span className="text-blue-500">Ex</span>
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             {operator && (
-              <div className="flex flex-col items-end">
-                <span className="text-[8px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-1">Wallet</span>
-                <span className="text-xs sm:text-sm font-black text-blue-500">
+              <div className="flex flex-col items-end max-w-[115px] sm:max-w-[150px]">
+                <span className="text-[8px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-0.5">Wallet</span>
+                <span className="text-[11px] sm:text-xs font-black text-blue-400 truncate max-w-full tabular-nums">
                   {formatCurrencyAmount(currentOpBalance, opCurrency)} {opCurrency}
                 </span>
               </div>
             )}
             <PWAInstallButton label="App" compact />
-            <button onClick={() => navigate('/operator/messages')} className="p-1 relative">
-              <Bell className="w-5 h-5 text-slate-400" />
+            <button onClick={() => navigate('/operator/messages')} className="p-1.5 relative shrink-0 rounded-lg hover:bg-white/5">
+              <Bell className="w-4 h-4 sm:w-5 sm:h-5 text-slate-300" />
               {unreadMessages > 0 && (
-                <span className="absolute top-0 right-0 w-2 h-2 bg-red-500 rounded-full border border-slate-900" />
+                <span className="absolute top-1 right-1 w-2 h-2 bg-red-500 rounded-full border border-slate-900" />
               )}
             </button>
-            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-slate-800 border border-white/10 flex items-center justify-center text-[10px] font-black text-blue-500 uppercase">
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-slate-800 border border-white/10 flex items-center justify-center text-[10px] font-black text-blue-400 uppercase shrink-0">
               {operator?.username?.[0] || 'O'}
             </div>
           </div>
         </header>
 
         {/* Content Area */}
-        <div className="p-3 sm:p-8">
+        <div className="p-3 sm:p-6 lg:p-8 min-w-0 max-w-full overflow-x-hidden">
           <Outlet />
         </div>
       </main>
@@ -495,7 +498,7 @@ export default function OperatorLayout() {
               animate={{ x: 0 }}
               exit={{ x: '-100%' }}
               transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-              className="fixed inset-y-0 left-0 w-80 bg-[#0d1117] z-[70] lg:hidden p-6 flex flex-col"
+              className="fixed inset-y-0 left-0 w-[84vw] max-w-80 bg-[#0d1117] z-[70] lg:hidden p-5 flex flex-col border-r border-white/10"
             >
               <div className="flex items-center justify-between mb-10">
                 <span className="text-xl font-display font-black tracking-tighter">

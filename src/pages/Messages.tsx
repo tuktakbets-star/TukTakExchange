@@ -187,10 +187,12 @@ export default function Messages() {
 
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
+        setAiThinking(false);
         toast.error(
           res.status === 401
             ? 'সেশন মেয়াদ শেষ হয়েছে, অনুগ্রহ করে পেজ রিলোড বা পুনরায় লগইন করুন'
-            : json?.error || 'AI সহকারী সাময়িকভাবে ব্যস্ত আছে'
+            : json?.error || 'AI সহকারী সাময়িকভাবে ব্যস্ত আছে',
+          { duration: 6000 }
         );
       } else if (json.ring) {
         setUserRings((prev) => [json.ring, ...prev.filter((r) => r.id !== json.ring.id)]);

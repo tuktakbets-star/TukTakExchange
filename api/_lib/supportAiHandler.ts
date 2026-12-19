@@ -981,11 +981,17 @@ export async function handleSupportAiRequest(req: any, res: any) {
       urgency: "normal" | "high";
     } | null = null;
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+    const apiKey = (
+      process.env.GEMINI_API_KEY ||
+      process.env.GOOGLE_GEMINI_API_KEY ||
+      process.env.GOOGLE_API_KEY ||
+      ""
+    ).trim();
+    if (!apiKey || apiKey === "MY_GEMINI_API_KEY" || apiKey.length < 15) {
       return res.status(503).json({
         success: false,
-        error: "AI service key is not configured on the server.",
+        code: "MISSING_AI_KEY",
+        error: "সার্ভারে GEMINI_API_KEY সেট করা নেই। অনুগ্রহ করে Vercel → Settings → Environment Variables-এ GEMINI_API_KEY যুক্ত করে Redeploy করুন।",
       });
     }
 
