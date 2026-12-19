@@ -243,10 +243,10 @@ class VaultDisasterRecoveryEngine {
       void this.createBackup("anomaly", reason, true);
     });
 
-    // Initial startup backup after 8 seconds, then every 10 minutes
+    // Initial startup backup after 45 seconds so startup stays responsive, then every 10 minutes
     const bootTimer = setTimeout(() => {
       void this.createBackup("scheduled", "Server startup initial vault snapshot", false);
-    }, 8_000);
+    }, 45_000);
     if (typeof bootTimer.unref === "function") bootTimer.unref();
 
     this.schedulerTimer = setInterval(() => {
@@ -1025,6 +1025,13 @@ class VaultDisasterRecoveryEngine {
     }
   }
 
+  private cachedIntegrityId: string | null = null;
+  private cachedIntegrityValid = false;
+
+  public hasHealthyBackup(): boolean {
+    return Boolean(this.latestSnapshot);
+  }
+
   public getBackupStatus() {
     const snap = this.latestSnapshot;
     const diskStorage = snap?.storageLocations || {
@@ -1032,12 +1039,24 @@ class VaultDisasterRecoveryEngine {
       cloudArchive: false,
       offsitePush: false,
     };
+    let latestIntegrityValid = false;
+    if (snap) {
+      if (this.cachedIntegrityId !== snap.id) {
+        this.cachedIntegrityId = snap.id;
+        this.cachedIntegrityValid = this.verifySnapshotIntegrity(snap);
+      }
+      latestIntegrityValid = this.cachedIntegrityValid;
+    }
+    let snapshotCountOnDisk = 0;
+    try {
+      snapshotCountOnDisk = fs.readdirSync(this.snapshotsDir).filter((f) => f.endsWith(".json")).length;
+    } catch {}
     return {
       hasBackup: Boolean(snap),
       latestSnapshotId: snap?.id || null,
       latestBackupAt: snap?.createdAt || null,
       latestReason: snap?.reason || null,
-      latestIntegrityValid: snap ? this.verifySnapshotIntegrity(snap) : false,
+      latestIntegrityValid,
       sha256: snap?.integrity?.sha256 || null,
       stats: snap?.stats || null,
       storageLocations: {
@@ -1048,7 +1067,7 @@ class VaultDisasterRecoveryEngine {
       webhookConfigured: Boolean((process.env.SECONDARY_BACKUP_WEBHOOK_URL || "").trim()),
       lastOffsitePushAt: this.lastOffsitePushAt,
       autoBackupIntervalMinutes: 10,
-      snapshotCountOnDisk: this.listSnapshots().length,
+      snapshotCountOnDisk,
     };
   }
 }

@@ -4,59 +4,78 @@ import { ShieldAlert, RefreshCw } from 'lucide-react';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Toaster } from '@/components/ui/sonner';
-import SplashScreen from './components/SplashScreen';
 import SessionRequestDialog from './components/SessionRequestDialog';
-import './lib/i18n';
-
-import { AnimatePresence } from 'framer-motion';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { hydrateOperatorSession } from './lib/operatorSession';
 import Landing from './pages/Landing';
-import Auth from './pages/Auth';
 
-const Layout = lazy(() => import('./components/Layout'));
-const Dashboard = lazy(() => import('./pages/Dashboard'));
-const Wallet = lazy(() => import('./pages/Wallet'));
-const ExchangeMoney = lazy(() => import('./pages/ExchangeMoney'));
-const SendMoney = lazy(() => import('./pages/SendMoney'));
-const CashIn = lazy(() => import('./pages/CashIn'));
-const ExchangeRates = lazy(() => import('./pages/ExchangeRates'));
-const LiveRates = lazy(() => import('./pages/LiveRates'));
-const Messages = lazy(() => import('./pages/Messages'));
-const Notifications = lazy(() => import('./pages/Notifications'));
-const Profile = lazy(() => import('./pages/Profile'));
-const Settings = lazy(() => import('./pages/Settings'));
-const WaitingPage = lazy(() => import('./pages/WaitingPage'));
-const Recharge = lazy(() => import('./pages/Recharge'));
-const AddMoney = lazy(() => import('./pages/AddMoney'));
-const Appeal = lazy(() => import('./pages/Appeal'));
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    const retryDelays = [250, 700];
+    let lastError: unknown;
+    for (let i = 0; i <= retryDelays.length; i++) {
+      try {
+        return await factory();
+      } catch (err) {
+        lastError = err;
+        if (i < retryDelays.length) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelays[i]));
+        }
+      }
+    }
+    throw lastError;
+  });
+}
 
-const AdminLayout = lazy(() => import('./pages/admin/AdminLayout'));
-const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
-const AdminDeposits = lazy(() => import('./pages/admin/AdminDeposits'));
-const AdminSendMoney = lazy(() => import('./pages/admin/AdminSendMoney'));
-const AdminWithdraw = lazy(() => import('./pages/admin/AdminWithdraw'));
-const AdminExchange = lazy(() => import('./pages/admin/AdminExchange'));
-const AdminRecharge = lazy(() => import('./pages/admin/AdminRecharge'));
-const AdminUsers = lazy(() => import('./pages/admin/AdminUsers'));
-const AdminRates = lazy(() => import('./pages/admin/AdminRates'));
-const AdminNotifications = lazy(() => import('./pages/admin/AdminNotifications'));
-const AdminMessages = lazy(() => import('./pages/admin/AdminMessages'));
-const AdminDisputes = lazy(() => import('./pages/admin/AdminDisputes'));
-const AdminSettings = lazy(() => import('./pages/admin/AdminSettings'));
-const AdminSecurity = lazy(() => import('./pages/admin/AdminSecurity'));
-const AdminSubAdmins = lazy(() => import('./pages/admin/AdminSubAdmins'));
-const AdminSubAdminLogs = lazy(() => import('./pages/admin/AdminSubAdminLogs'));
+const Auth = lazyWithRetry(() => import('./pages/Auth'));
+const OperatorLogin = lazyWithRetry(() => import('./pages/operator/OperatorLogin'));
+const Layout = lazyWithRetry(() => import('./components/Layout'));
+const Dashboard = lazyWithRetry(() => import('./pages/Dashboard'));
+const Wallet = lazyWithRetry(() => import('./pages/Wallet'));
+const ExchangeMoney = lazyWithRetry(() => import('./pages/ExchangeMoney'));
+const SendMoney = lazyWithRetry(() => import('./pages/SendMoney'));
+const CashIn = lazyWithRetry(() => import('./pages/CashIn'));
+const ExchangeRates = lazyWithRetry(() => import('./pages/ExchangeRates'));
+const LiveRates = lazyWithRetry(() => import('./pages/LiveRates'));
+const Messages = lazyWithRetry(() => import('./pages/Messages'));
+const Notifications = lazyWithRetry(() => import('./pages/Notifications'));
+const Profile = lazyWithRetry(() => import('./pages/Profile'));
+const Settings = lazyWithRetry(() => import('./pages/Settings'));
+const WaitingPage = lazyWithRetry(() => import('./pages/WaitingPage'));
+const Recharge = lazyWithRetry(() => import('./pages/Recharge'));
+const AddMoney = lazyWithRetry(() => import('./pages/AddMoney'));
+const Appeal = lazyWithRetry(() => import('./pages/Appeal'));
+const Referrals = lazyWithRetry(() => import('./pages/Referrals'));
+
+const AdminLayout = lazyWithRetry(() => import('./pages/admin/AdminLayout'));
+const AdminDashboard = lazyWithRetry(() => import('./pages/admin/AdminDashboard'));
+const AdminDeposits = lazyWithRetry(() => import('./pages/admin/AdminDeposits'));
+const AdminSendMoney = lazyWithRetry(() => import('./pages/admin/AdminSendMoney'));
+const AdminWithdraw = lazyWithRetry(() => import('./pages/admin/AdminWithdraw'));
+const AdminExchange = lazyWithRetry(() => import('./pages/admin/AdminExchange'));
+const AdminRecharge = lazyWithRetry(() => import('./pages/admin/AdminRecharge'));
+const AdminUsers = lazyWithRetry(() => import('./pages/admin/AdminUsers'));
+const AdminRates = lazyWithRetry(() => import('./pages/admin/AdminRates'));
+const AdminNotifications = lazyWithRetry(() => import('./pages/admin/AdminNotifications'));
+const AdminMessages = lazyWithRetry(() => import('./pages/admin/AdminMessages'));
+const AdminDisputes = lazyWithRetry(() => import('./pages/admin/AdminDisputes'));
+const AdminSettings = lazyWithRetry(() => import('./pages/admin/AdminSettings'));
+const AdminSecurity = lazyWithRetry(() => import('./pages/admin/AdminSecurity'));
+const AdminSubAdmins = lazyWithRetry(() => import('./pages/admin/AdminSubAdmins'));
+const AdminSubAdminLogs = lazyWithRetry(() => import('./pages/admin/AdminSubAdminLogs'));
 
 // Operator Pages
-const OperatorLogin = lazy(() => import('./pages/operator/OperatorLogin'));
-const OperatorLayout = lazy(() => import('./pages/operator/OperatorLayout'));
-const OperatorDashboard = lazy(() => import('./pages/operator/OperatorDashboard'));
-const OperatorAddMoney = lazy(() => import('./pages/operator/OperatorAddMoney'));
-const OperatorExchange = lazy(() => import('./pages/operator/OperatorExchange'));
-const OperatorMessages = lazy(() => import('./pages/operator/OperatorMessages'));
-const OperatorHistory = lazy(() => import('./pages/operator/OperatorHistory'));
-const OperatorWallet = lazy(() => import('./pages/operator/OperatorWallet'));
-const OperatorProfile = lazy(() => import('./pages/operator/OperatorProfile'));
-const OperatorStatus = lazy(() => import('./pages/operator/OperatorStatus'));
+const OperatorLayout = lazyWithRetry(() => import('./pages/operator/OperatorLayout'));
+const OperatorDashboard = lazyWithRetry(() => import('./pages/operator/OperatorDashboard'));
+const OperatorAddMoney = lazyWithRetry(() => import('./pages/operator/OperatorAddMoney'));
+const OperatorExchange = lazyWithRetry(() => import('./pages/operator/OperatorExchange'));
+const OperatorMessages = lazyWithRetry(() => import('./pages/operator/OperatorMessages'));
+const OperatorHistory = lazyWithRetry(() => import('./pages/operator/OperatorHistory'));
+const OperatorWallet = lazyWithRetry(() => import('./pages/operator/OperatorWallet'));
+const OperatorProfile = lazyWithRetry(() => import('./pages/operator/OperatorProfile'));
+const OperatorStatus = lazyWithRetry(() => import('./pages/operator/OperatorStatus'));
 
 const RouteLoader = () => (
   <div className="min-h-screen flex items-center justify-center bg-slate-950 flex-col gap-4">
@@ -66,7 +85,8 @@ const RouteLoader = () => (
 
 const ProtectedRoute = ({ children, adminOnly = false, operatorOnly = false }: { children: React.ReactNode, adminOnly?: boolean, operatorOnly?: boolean }) => {
   const { user, isAdmin, loading } = useAuth();
-  const operatorSession = sessionStorage.getItem('operator_session');
+  const hydratedOp = hydrateOperatorSession();
+  const operatorSession = hydratedOp?.id ? JSON.stringify(hydratedOp) : sessionStorage.getItem('operator_session');
 
   if (loading && !operatorSession) {
     return (
@@ -116,9 +136,12 @@ const SystemMaintenanceGate = ({ children }: { children: React.ReactNode }) => {
   }, []);
 
   React.useEffect(() => {
-    void checkStatus();
+    const startTimer = setTimeout(() => void checkStatus(), 250);
     const timer = setInterval(() => void checkStatus(), 30_000);
-    return () => clearInterval(timer);
+    return () => {
+      clearTimeout(startTimer);
+      clearInterval(timer);
+    };
   }, [checkStatus]);
 
   const isAdminRoute =
@@ -166,24 +189,13 @@ const SystemMaintenanceGate = ({ children }: { children: React.ReactNode }) => {
 };
 
 export default function App() {
-  const [showSplash, setShowSplash] = React.useState(true);
-
-  React.useEffect(() => {
-    const timer = setTimeout(() => {
-      setShowSplash(false);
-    }, 400); // Faster splash to reduce "black screen" feel
-    return () => clearTimeout(timer);
-  }, []);
-
   return (
     <ErrorBoundary>
       <Router>
         <AuthProvider>
           <div className="min-h-screen bg-slate-950 text-white selection:bg-blue-500/30">
-            <AnimatePresence>
-              {showSplash && <SplashScreen />}
-            </AnimatePresence>
             <SessionRequestDialog />
+            <OfflineIndicator />
             <SystemMaintenanceGate>
               <Suspense fallback={<RouteLoader />}>
                 <Routes>
@@ -204,6 +216,7 @@ export default function App() {
                   <Route path="/notifications" element={<Notifications />} />
                   <Route path="/profile" element={<Profile />} />
                   <Route path="/settings" element={<Settings />} />
+                  <Route path="/referrals" element={<Referrals />} />
                   <Route path="/recharge" element={<Recharge />} />
                   <Route path="/add-money" element={<AddMoney />} />
                   <Route path="/appeal/:txId" element={<Appeal />} />

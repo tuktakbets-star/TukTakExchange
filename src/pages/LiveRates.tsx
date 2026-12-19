@@ -41,8 +41,10 @@ export default function LiveRates() {
   const { usdRates, convert, crossRate, usdToLocal } = useUsdRates();
 
   const [search, setSearch] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastUpdatedLabel, setLastUpdatedLabel] = useState<string>('');
+  const searchBoxRef = React.useRef<HTMLDivElement>(null);
 
   const [baseCurrency, setBaseCurrency] = useState<string>(userCurrency || 'VND');
   const [calcAmount, setCalcAmount] = useState<string>(() =>
@@ -57,32 +59,92 @@ export default function LiveRates() {
     }
   }, [userCurrency, usdToLocal]);
 
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, []);
+
+  const BENGALI_KEYWORDS: Record<string, string> = {
+    BDT: 'বাংলাদেশ টাকা বিডিটি ঢাকা bangladesh taka',
+    INR: 'ভারত ইন্ডিয়া রুপি আইএনআর india rupee',
+    PKR: 'পাকিস্তান রুপি পিকেআর pakistan rupee',
+    NPR: 'নেপাল রুপি এনপিআর nepal rupee',
+    USD: 'টুকটাক কয়েন টিসি ডলার ইউএসডি tc tuktak coin dollar',
+    SAR: 'সৌদি আরব রিয়াল এসএআর saudi arabia riyal',
+    AED: 'দুবাই আমিরাত দিরহাম এইডি dubai uae dirham',
+    VND: 'ভিয়েতনাম ডং ভিএনডি vietnam dong',
+    KWD: 'কুয়েত দিনার কেডব্লিউডি kuwait dinar',
+    JOD: 'জর্ডান দিনার জেওডি jordan dinar',
+    BND: 'ব্রুনাই ডলার বিএনডি brunei dollar',
+    AZN: 'আজারবাইজান মানাত এজেডএন azerbaijan manat',
+    MDL: 'মলদোভা লিউ এমডিএল moldova leu',
+    BAM: 'বসনিয়া বিএএম bosnia herzegovina',
+    OMR: 'ওমান রিয়াল ওএমআর oman rial',
+  };
+
   const targetCurrencies = useMemo(() => {
     return [
       ...PAYOUT_CURRENCIES.map((p) => ({
         code: p.code,
         name: p.name,
         flag: p.flag || '🌍',
+        isSender: false,
       })),
-      { code: 'USD', name: 'Tuktak Coin (TC)', flag: '🪙' },
+      { code: 'USD', name: 'Tuktak Coin (TC)', flag: '🪙', isSender: false },
       ...SENDER_COUNTRIES.filter((c) => c.currency !== baseCurrency).map((c) => ({
         code: c.currency,
         name: c.name,
         flag: c.flag,
+        isSender: true,
       })),
     ];
   }, [baseCurrency]);
 
-  const filteredTargets = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return targetCurrencies;
-    return targetCurrencies.filter(
-      (item) =>
-        item.code.toLowerCase().includes(q) ||
-        item.name.toLowerCase().includes(q) ||
-        (item.code === 'USD' && 'tc tuktak coin'.includes(q))
+  const allSearchableCurrencies = useMemo(() => {
+    const senderItems = SENDER_COUNTRIES.map((c) => ({
+      code: c.currency,
+      name: c.name,
+      flag: c.flag,
+      isSender: true,
+    }));
+    const payoutItems = PAYOUT_CURRENCIES.map((p) => ({
+      code: p.code,
+      name: p.name,
+      flag: p.flag || '🌍',
+      isSender: false,
+    }));
+    return [
+      ...payoutItems,
+      { code: 'USD', name: 'Tuktak Coin (TC)', flag: '🪙', isSender: false },
+      ...senderItems,
+    ];
+  }, []);
+
+  const matchesSearchQuery = (item: { code: string; name: string }, rawQuery: string) => {
+    const q = rawQuery.trim().toLowerCase();
+    if (!q) return true;
+    const aliases = (BENGALI_KEYWORDS[item.code] || '').toLowerCase();
+    return (
+      item.code.toLowerCase().includes(q) ||
+      item.name.toLowerCase().includes(q) ||
+      aliases.includes(q)
     );
-  }, [targetCurrencies, search]);
+  };
+
+  const filteredTargets = useMemo(
+    () => targetCurrencies.filter((item) => matchesSearchQuery(item, search)),
+    [targetCurrencies, search]
+  );
+
+  const searchResults = useMemo(
+    () => allSearchableCurrencies.filter((item) => matchesSearchQuery(item, search)),
+    [allSearchableCurrencies, search]
+  );
 
   useEffect(() => {
     if (filteredTargets.length > 0 && !filteredTargets.some((c) => c.code === calcTarget)) {
@@ -256,54 +318,155 @@ export default function LiveRates() {
                 </select>
               </div>
 
-              <div className="flex items-center gap-2.5">
-                <div className="relative flex-1">
-                  <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
-                  <Input
-                    type="text"
-                    aria-label={t('search_currency')}
-                    placeholder={t('search_currency')}
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    className="h-11 rounded-2xl border-white/15 bg-[#070f2e]/90 pl-10 pr-9 text-sm text-white placeholder:text-slate-400 focus-visible:ring-cyan-400/30"
-                  />
-                  {search && (
-                    <button
-                      type="button"
-                      onClick={() => setSearch('')}
-                      aria-label={isBn ? 'সার্চ মুছুন' : 'Clear search'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded-full flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+              <div ref={searchBoxRef} className="relative">
+                <div className="flex items-center gap-2.5">
+                  <div className="relative flex-1">
+                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                    <input
+                      type="text"
+                      aria-label={t('search_currency')}
+                      placeholder={
+                        isBn
+                          ? 'কারেন্সি খুঁজুন (যেমন: BDT, সৌদি, ভারত, TC)...'
+                          : t('search_currency')
+                      }
+                      value={search}
+                      onFocus={() => setSearchOpen(true)}
+                      onChange={(e) => {
+                        setSearch(e.target.value);
+                        setSearchOpen(true);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          setSearchOpen(false);
+                        }
+                      }}
+                      className="w-full h-11 rounded-2xl border border-white/15 focus:border-cyan-400 bg-[#070f2e]/95 pl-10 pr-9 text-sm text-white placeholder:text-slate-400 outline-none transition-colors"
+                    />
+                    {search && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearch('');
+                          setSearchOpen(true);
+                        }}
+                        aria-label={isBn ? 'সার্চ মুছুন' : 'Clear search'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded-full flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    onClick={handleRefresh}
+                    aria-label={isBn ? 'রেট রিফ্রেশ করুন' : 'Refresh rates'}
+                    className="h-11 w-11 rounded-2xl border-white/15 bg-[#070f2e]/90 text-slate-200 hover:text-white hover:bg-white/10 shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={cn('w-4 h-4', isRefreshing && 'animate-spin text-cyan-300')}
+                    />
+                  </Button>
                 </div>
 
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  onClick={handleRefresh}
-                  aria-label={isBn ? 'রেট রিফ্রেশ করুন' : 'Refresh rates'}
-                  className="h-11 w-11 rounded-2xl border-white/15 bg-[#070f2e]/90 text-slate-200 hover:text-white hover:bg-white/10 shrink-0 cursor-pointer"
-                >
-                  <RefreshCw className={cn('w-4 h-4', isRefreshing && 'animate-spin text-cyan-300')} />
-                </Button>
-              </div>
+                {/* Instant Search Results Dropdown */}
+                {searchOpen && (
+                  <div className="absolute left-0 right-14 top-[calc(100%+8px)] z-30 rounded-2xl border border-cyan-400/35 bg-[#060d2a]/98 backdrop-blur-xl shadow-[0_20px_50px_rgba(0,0,0,0.85)] overflow-hidden">
+                    <div className="max-h-64 overflow-y-auto divide-y divide-white/5">
+                      {searchResults.length > 0 ? (
+                        searchResults.map((item) => {
+                          const displayCode = item.code === 'USD' ? 'TC' : item.code;
+                          const itemRate = crossRate(baseCurrency, item.code);
+                          const isSelectedTarget = calcTarget === item.code;
+                          const isSelectedBase = baseCurrency === item.code;
+                          return (
+                            <div
+                              key={item.code}
+                              className={cn(
+                                'px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors',
+                                isSelectedTarget || isSelectedBase
+                                  ? 'bg-cyan-400/10'
+                                  : 'hover:bg-white/[0.05]'
+                              )}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (item.code === baseCurrency && item.isSender) {
+                                    setSearch('');
+                                    setSearchOpen(false);
+                                    return;
+                                  }
+                                  setCalcTarget(item.code);
+                                  setSearch('');
+                                  setSearchOpen(false);
+                                }}
+                                className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+                              >
+                                <span className="text-lg shrink-0">{item.flag}</span>
+                                <div className="min-w-0">
+                                  <div className="text-xs sm:text-sm font-bold text-white truncate">
+                                    {displayCode} · {item.name}
+                                  </div>
+                                  <div className="text-[11px] font-mono tabular-nums text-cyan-300/90">
+                                    1 {baseCurrency} = {formatRateValue(itemRate, item.code)}{' '}
+                                    {displayCode}
+                                  </div>
+                                </div>
+                              </button>
 
-              {search.trim() !== '' && (
-                <p className="text-xs text-cyan-300/90 px-1">
-                  {filteredTargets.length > 0
-                    ? isBn
-                      ? `${filteredTargets.length}টি মিল পাওয়া গেছে — ক্যালকুলেটরে আপডেট হয়েছে`
-                      : `${filteredTargets.length} matching ${
-                          filteredTargets.length === 1 ? 'currency' : 'currencies'
-                        } in calculator`
-                    : isBn
-                      ? 'কোনো মুদ্রা খুঁজে পাওয়া যায়নি'
-                      : 'No currency matched your search'}
-                </p>
-              )}
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {item.isSender && item.code !== baseCurrency && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleBaseChange(item.code);
+                                      setSearch('');
+                                      setSearchOpen(false);
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-slate-200 cursor-pointer whitespace-nowrap"
+                                  >
+                                    {isBn ? 'প্রেরক' : 'Sender'}
+                                  </button>
+                                )}
+                                {item.code !== baseCurrency && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCalcTarget(item.code);
+                                      setSearch('');
+                                      setSearchOpen(false);
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-cyan-400/20 hover:bg-cyan-400/30 border border-cyan-400/35 text-[10px] font-semibold text-cyan-200 cursor-pointer whitespace-nowrap"
+                                  >
+                                    {isBn ? 'নির্বাচন' : 'Select'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div className="px-4 py-5 text-center space-y-2">
+                          <p className="text-xs text-slate-400">
+                            {isBn ? 'কোনো মুদ্রা খুঁজে পাওয়া যায়নি' : 'No matching currency found'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setSearch('')}
+                            className="text-xs font-semibold text-cyan-300 hover:text-white cursor-pointer"
+                          >
+                            {isBn ? 'সব দেখুন' : 'Show all currencies'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Clean Hairline Reference Lines (Unboxed — No Card Clutter) */}

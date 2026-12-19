@@ -1,4 +1,5 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
+import { normalizeReferralCode, findReferrerByCode, deriveReferralCode } from "./referralHandler.js";
 
 const SUPPORTED_SENDER_COUNTRIES = [
   { code: "SA", name: "Saudi Arabia", currency: "SAR" },
@@ -143,7 +144,7 @@ export async function handleRegisterRequest(body: Record<string, any>): Promise<
   const fullName = typeof body.fullName === "string" ? body.fullName.trim() : "";
   const cleanPhone = typeof body.phoneNumber === "string" ? body.phoneNumber.trim() : "";
   const cleanPassport = typeof body.passportNumber === "string" ? body.passportNumber.trim() : "";
-  const referralCode = typeof body.referralCode === "string" ? body.referralCode.trim() : "";
+  const referralCode = normalizeReferralCode(typeof body.referralCode === "string" ? body.referralCode : "");
   const localSessionId = typeof body.localSessionId === "string" ? body.localSessionId.trim() : "";
   const passportUrl = body.passportUrl;
   const selfieUrl = body.selfieUrl;
@@ -440,6 +441,33 @@ export async function handleRegisterRequest(body: Record<string, any>): Promise<
       read: false,
       created_at: nowIso,
     });
+  }
+
+  // Notify referrer when a new user registers using a valid referral code
+  if (createdNewAuthUser && referralCode) {
+    try {
+      const referrer = await findReferrerByCode(adminClient, referralCode, targetUid);
+      if (referrer?.uid) {
+        const canonical = deriveReferralCode(referrer.uid);
+        if (canonical !== referralCode) {
+          await adminClient
+            .from("users")
+            .update({ referral_code: canonical })
+            .eq("uid", targetUid);
+        }
+        const shortName = fullName.split(/\s+/)[0] || "একজন বন্ধু";
+        await schemaSafeInsert(adminClient, "notifications", {
+          uid: referrer.uid,
+          title: "নতুন বন্ধু রেফারে যুক্ত হয়েছে!",
+          message: `${shortName} আপনার রেফারেল কোড (${canonical}) ব্যবহার করে নিবন্ধন করেছেন। তিনি KYC বা প্রথম লেনদেন সম্পন্ন করলে বোনাস দাবি করতে পারবেন।`,
+          type: "system",
+          read: false,
+          created_at: nowIso,
+        });
+      }
+    } catch (refErr) {
+      console.warn("⚠️ Referrer notification warning:", refErr);
+    }
   }
 
   // Sign in cleanly so the client receives a ready-to-use session

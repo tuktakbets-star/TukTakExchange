@@ -504,6 +504,8 @@ export default function Landing() {
                   <img
                     src={heroCosmicRemitImg}
                     alt="TuktakExchange Global Money Transfer"
+                    decoding="async"
+                    fetchPriority="high"
                     referrerPolicy="no-referrer"
                     onError={() => setHeroImgErr(true)}
                     className="w-full h-full object-cover mix-blend-screen brightness-115 contrast-110"
@@ -717,6 +719,8 @@ export default function Landing() {
                         <img
                           src={trophyGoldImg}
                           alt="Award-Winning Service"
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           onError={() => setTrophyImgErr(true)}
                           className="w-full h-full object-cover mix-blend-screen brightness-115 contrast-110"
@@ -750,6 +754,8 @@ export default function Landing() {
                           <img
                             src={shieldLockImg}
                             alt="Encrypted Protection"
+                            loading="lazy"
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             onError={() => setShieldImgErr(true)}
                             className="w-full h-full object-cover mix-blend-screen brightness-115 contrast-110"
@@ -860,6 +866,8 @@ export default function Landing() {
               <img
                 src={footerSkylineImg}
                 alt="Glowing Horizon Skyline"
+                loading="lazy"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 onError={() => setSkylineImgErr(true)}
                 className="w-full h-full object-cover object-[center_45%] mix-blend-screen brightness-125 contrast-115"

@@ -96,6 +96,54 @@ const ADMIN_EMAILS = [
   'shohagrana60@gmail.com',
 ];
 
+const PROFILE_CACHE_PREFIX = 'tuktak_profile_cache_v1_';
+
+function readCachedProfile(uid: string): UserProfile | null {
+  try {
+    const raw = localStorage.getItem(`${PROFILE_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.uid === uid) return parsed as UserProfile;
+  } catch {}
+  return null;
+}
+
+function writeCachedProfile(profile: UserProfile | null) {
+  if (!profile?.uid) return;
+  try {
+    const safeSummary: UserProfile = {
+      uid: profile.uid,
+      email: profile.email,
+      displayName: profile.displayName,
+      photoURL: profile.photoURL && !profile.photoURL.startsWith('data:') ? profile.photoURL : '',
+      phoneNumber: profile.phoneNumber,
+      accountNumber: profile.accountNumber,
+      countryCode: profile.countryCode,
+      country: profile.country,
+      currency: profile.currency,
+      nationalityCurrency: profile.nationalityCurrency,
+      role: profile.role,
+      kycStatus: profile.kycStatus,
+      createdAt: profile.createdAt,
+      notificationsEnabled: profile.notificationsEnabled,
+      twoFactorEnabled: profile.twoFactorEnabled,
+    };
+    localStorage.setItem(`${PROFILE_CACHE_PREFIX}${profile.uid}`, JSON.stringify(safeSummary));
+  } catch {}
+}
+
+function clearCachedProfile(uid?: string) {
+  try {
+    if (uid) {
+      localStorage.removeItem(`${PROFILE_CACHE_PREFIX}${uid}`);
+    } else {
+      Object.keys(localStorage)
+        .filter((k) => k.startsWith(PROFILE_CACHE_PREFIX))
+        .forEach((k) => localStorage.removeItem(k));
+    }
+  } catch {}
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const navigate = useNavigate();
   const [user, setUser] = useState<SupabaseUser | null>(null);
@@ -121,6 +169,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async (soft = false) => {
     try {
       await supabaseService.signOut();
+      clearCachedProfile(user?.id);
       localStorage.removeItem('user');
       localStorage.removeItem('token');
       sessionStorage.removeItem('sessionId');
@@ -251,6 +300,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let unsubscribeRequests: (() => void) | null = null;
     let unsubscribeWallets: (() => void) | null = null;
     let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+    let authInitTimer: ReturnType<typeof setTimeout> | null = null;
 
     let localSessionId = sessionStorage.getItem('sessionId');
     if (!localSessionId) {
@@ -258,9 +308,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       sessionStorage.setItem('sessionId', localSessionId);
     }
 
+    // Guarantee app boot never stalls forever if Supabase session restore/refresh hangs
+    authInitTimer = setTimeout(() => {
+      setIsAuthReady(true);
+      setLoading(false);
+    }, 2200);
+
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (_event, session) => {
+      if (authInitTimer) {
+        clearTimeout(authInitTimer);
+        authInitTimer = null;
+      }
       const sbUser = session?.user || null;
       setUser(sbUser);
       setIsAuthReady(true);
@@ -305,11 +365,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           };
         };
 
-        // Never leave the user stuck on "Securing Connection" if network is slow
-        safetyTimer = setTimeout(() => {
-          setProfile((prev) => prev || buildFallbackProfile());
+        // Hydrate immediately from cached lightweight summary so returning users skip the blocking spinner
+        const cached = readCachedProfile(sbUser.id);
+        if (cached) {
+          setProfile((prev) => prev || cached);
           setLoading(false);
-        }, 4000);
+        } else {
+          // Never leave cold visitors stuck on "Securing Connection" if network is slow
+          safetyTimer = setTimeout(() => {
+            setProfile((prev) => prev || buildFallbackProfile());
+            setLoading(false);
+          }, 1800);
+        }
 
         unsubscribeWallets = supabaseService.subscribeToCollection(
           'wallets',
@@ -336,6 +403,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
 
             setProfile(profileData);
+            writeCachedProfile(profileData);
             setLoading(false);
 
             if (!unsubscribeRequests && !supabaseService.isTableMissing('login_requests')) {
@@ -399,6 +467,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     return () => {
+      if (authInitTimer) clearTimeout(authInitTimer);
       if (safetyTimer) clearTimeout(safetyTimer);
       subscription.unsubscribe();
       if (unsubscribeProfile) unsubscribeProfile();

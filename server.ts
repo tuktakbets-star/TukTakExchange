@@ -13,6 +13,8 @@ import { verifyFaceLocally } from "./api/_lib/localFaceVerify.js";
 import { handleRegisterRequest } from "./api/_lib/registerHandler.js";
 import { securityShield } from "./api/_lib/securityShield.js";
 import { vaultEngine } from "./api/_lib/vaultEngine.js";
+import { handleSupportAiRequest, handleSupportRingRequest, acceptRingForResponder } from "./api/_lib/supportAiHandler.js";
+import { handleReferralRequest } from "./api/_lib/referralHandler.js";
 
 dotenv.config();
 
@@ -189,12 +191,11 @@ async function startServer() {
 
   app.get("/api/system/status", (req, res) => {
     const lockdown = securityShield.getLockdownState();
-    const backup = vaultEngine.getBackupStatus();
     res.json({
       ok: true,
       status: lockdown.emergencyLockdown ? "maintenance" : "online",
       ...lockdown,
-      backupHealthy: backup.hasBackup,
+      backupHealthy: vaultEngine.hasHealthyBackup(),
     });
   });
 
@@ -208,6 +209,18 @@ async function startServer() {
       res.status(500).json({ ok: false, error: err?.message || "Failed to load rates" });
     }
   });
+
+  // AI Support & Real-Time Agent/Operator Ring Routing
+  const supportAiLimiter = securityShield.createRouteLimiter("support-ai", 40, 60_000);
+  app.post("/api/support-ai", supportAiLimiter, (req, res) => void handleSupportAiRequest(req, res));
+  app.all("/api/support-ring", (req, res) => void handleSupportRingRequest(req, res));
+
+  // Referral System Endpoints (Summary, Apply Code, Claim Bonus)
+  const referralLimiter = securityShield.createRouteLimiter("referrals", 40, 60_000);
+  app.all("/api/referrals", referralLimiter, (req, res) => void handleReferralRequest(req, res));
+  app.get("/api/referrals/summary", referralLimiter, (req, res) => void handleReferralRequest(req, res, "summary"));
+  app.post("/api/referrals/apply", referralLimiter, (req, res) => void handleReferralRequest(req, res, "apply"));
+  app.post("/api/referrals/claim", referralLimiter, (req, res) => void handleReferralRequest(req, res, "claim"));
 
   // Admin settings update route (verified Admin OR verified active Operator for add_money_settings only)
   app.post("/api/admin-settings", async (req, res) => {
@@ -2279,6 +2292,48 @@ async function startServer() {
           } else {
             log(`🔥 DB Update Error: ${upError.message}`);
           }
+        } else if (cbData.startsWith("ringclaim_")) {
+          const ringId = cbData.slice("ringclaim_".length).trim();
+          const { data: subAdmin } = await supabase
+            .from('sub_admins')
+            .select('*')
+            .eq('telegram_id', telegramId)
+            .maybeSingle();
+
+          if (!subAdmin || subAdmin.status !== 'active') {
+            await sendMsg(TELEGRAM_BOT_TOKEN, cb.from.id, "❌ আপনি নিবন্ধিত সক্রিয় অপারেটর নন! বটে <code>/start_your_username</code> পাঠিয়ে যুক্ত হোন।");
+            return;
+          }
+
+          const opName = subAdmin.full_name || subAdmin.username;
+          const claimRes = await acceptRingForResponder(supabase, {
+            ringId,
+            responderId: String(subAdmin.id),
+            responderName: opName,
+            responderRole: "sub_admin",
+          });
+
+          if (!claimRes.ok) {
+            await sendMsg(
+              TELEGRAM_BOT_TOKEN,
+              cb.from.id,
+              claimRes.alreadyClaimedBy
+                ? `⏳ দুঃখিত, এই সমস্যাটি ইতিমধ্যে <b>${claimRes.alreadyClaimedBy}</b> রিসিভ করেছেন।`
+                : `❌ ${claimRes.error || "সমস্যাটি ক্লেইম করা যায়নি"}`
+            );
+            return;
+          }
+
+          const appUrl = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
+          const chatPath = `/operator/messages?uid=${encodeURIComponent(claimRes.ring?.userUid || "")}`;
+          const openLine = appUrl && /^https?:\/\//i.test(appUrl)
+            ? `\n🔗 <a href="${appUrl}${chatPath}">সরাসরি Operator App চ্যাটে যান</a>`
+            : "\n📱 Operator App খুলে Messages এ গিয়ে ইউজারের সাথে কথা বলুন।";
+          await sendMsg(
+            TELEGRAM_BOT_TOKEN,
+            cb.from.id,
+            `✅ আপনি সমস্যাটি (<b>${claimRes.ring?.issueTitle || "Support"}</b>) ক্লেইম করেছেন!${openLine}`
+          );
         }
       }
     } catch (e: any) {
@@ -2298,12 +2353,47 @@ async function startServer() {
 
   // Serve Frontend
   if (process.env.NODE_ENV !== "production") {
-    const vite = await createViteServer({ server: { middlewareMode: true }, appType: "spa" });
+    const vite = await createViteServer({
+      server: { middlewareMode: true, allowedHosts: true },
+      appType: "spa",
+    });
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
-    app.get("*", (req, res) => res.sendFile(path.join(distPath, "index.html")));
+    const assetsPath = path.join(distPath, "assets");
+    app.use(
+      "/assets",
+      express.static(assetsPath, {
+        maxAge: "365d",
+        immutable: true,
+      })
+    );
+    app.use("/assets", (_req, res) => {
+      res.status(404).type("text/plain").send("Asset not found");
+    });
+    app.use(
+      express.static(distPath, {
+        index: false,
+        maxAge: "1h",
+        setHeaders: (res, filePath) => {
+          if (
+            filePath.endsWith(".html") ||
+            filePath.endsWith("sw.js") ||
+            filePath.endsWith("registerSW.js") ||
+            filePath.endsWith(".webmanifest")
+          ) {
+            res.setHeader("Cache-Control", "no-cache");
+          }
+        },
+      })
+    );
+    app.get("/api/*", (_req, res) => {
+      res.status(404).json({ ok: false, error: "API route not found" });
+    });
+    app.get("*", (_req, res) => {
+      res.setHeader("Cache-Control", "no-cache");
+      res.sendFile(path.join(distPath, "index.html"));
+    });
   }
 
   const server = app.listen(PORT, "0.0.0.0", () => console.log(`🚀 Server on port ${PORT}`));

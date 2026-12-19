@@ -2,15 +2,114 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#020617" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="TukTak Ex" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="icon" type="image/png" href="/logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link id="tuktak-gfonts" rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" media="print" />
+    <noscript>
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" />
+    </noscript>
     <title>Tuktak Exchange</title>
     <meta name="description" content="Global expat fintech platform for seamless currency exchange and fast international transfers to Bangladesh, India, Pakistan, and Nepal." />
     <meta property="og:title" content="Tuktak Exchange" />
     <meta property="og:description" content="Global expat fintech platform for seamless currency exchange and fast international transfers to Bangladesh, India, Pakistan, and Nepal." />
+    <style>
+      @keyframes tuktak-spin { to { transform: rotate(360deg); } }
+      .tuktak-boot { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #020617; color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; padding: 20px; text-align: center; }
+      .tuktak-boot-spinner { width: 34px; height: 34px; border-radius: 9999px; border: 3px solid rgba(59,130,246,0.22); border-top-color: #3b82f6; animation: tuktak-spin 0.7s linear infinite; }
+      .tuktak-boot-btn { margin-top: 8px; padding: 10px 18px; border-radius: 10px; border: 1px solid rgba(59,130,246,0.45); background: #2563eb; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
+    </style>
   </head>
   <body style="background-color: #020617; color: #f8fafc; margin: 0;">
-    <div id="root"></div>
+    <div id="root">
+      <div class="tuktak-boot" id="tuktak-boot-screen">
+        <div class="tuktak-boot-spinner" id="tuktak-boot-spinner"></div>
+        <div style="font-size: 16px; font-weight: 700; letter-spacing: -0.02em;">TukTak <span style="color: #3b82f6;">Exchange</span></div>
+        <div id="tuktak-boot-msg" style="font-size: 12px; color: #94a3b8; max-width: 300px; display: none;"></div>
+        <button id="tuktak-boot-reload" class="tuktak-boot-btn" style="display: none;" type="button">Reload &amp; Clear Cache</button>
+      </div>
+    </div>
+    <script>
+      (function () {
+        function showBootRecovery(msg, keepSpinner) {
+          var boot = document.getElementById('tuktak-boot-screen');
+          if (!boot) return;
+          var msgEl = document.getElementById('tuktak-boot-msg');
+          var btnEl = document.getElementById('tuktak-boot-reload');
+          var spinEl = document.getElementById('tuktak-boot-spinner');
+          if (spinEl) spinEl.style.display = keepSpinner ? 'block' : 'none';
+          if (msgEl) { msgEl.style.display = 'block'; msgEl.textContent = msg; }
+          if (btnEl && !keepSpinner) {
+            btnEl.style.display = 'inline-block';
+            btnEl.onclick = function () {
+              var clearAndReload = function () { location.replace(location.pathname + '?_=' + Date.now()); };
+              try {
+                if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+                  navigator.serviceWorker.getRegistrations().then(function (regs) {
+                    return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                  }).then(function () {
+                    if (window.caches && caches.keys) {
+                      return caches.keys().then(function (keys) {
+                        return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                      });
+                    }
+                  }).finally(clearAndReload);
+                  return;
+                }
+              } catch (e) {}
+              clearAndReload();
+            };
+          }
+        }
+        window.__tuktakBootStage = function (label) {
+          var msgEl = document.getElementById('tuktak-boot-msg');
+          if (msgEl && label) {
+            msgEl.style.display = 'block';
+            msgEl.textContent = label;
+          }
+        };
+        window.addEventListener('error', function (e) {
+          if (!document.getElementById('tuktak-boot-screen')) return;
+          var target = e && e.target;
+          if (target && target !== window && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+            if (target.id === 'tuktak-gfonts') return;
+            var resUrl = target.src || target.href || '';
+            if (resUrl.indexOf('fonts.googleapis.com') !== -1 || resUrl.indexOf('fonts.gstatic.com') !== -1) return;
+            var shortUrl = resUrl.replace(location.origin, '');
+            showBootRecovery('Failed to load resource: ' + (shortUrl || target.tagName), false);
+            return;
+          }
+          showBootRecovery('Startup error: ' + ((e && e.message) || 'Failed to load app module'), false);
+        }, true);
+        window.addEventListener('unhandledrejection', function (e) {
+          if (document.getElementById('tuktak-boot-screen')) {
+            var r = e && e.reason;
+            showBootRecovery('Startup error: ' + ((r && r.message) || String(r || 'Network error')), false);
+          }
+        });
+        setTimeout(function () {
+          if (document.getElementById('tuktak-boot-screen')) {
+            var btnEl = document.getElementById('tuktak-boot-reload');
+            if (!btnEl || btnEl.style.display === 'none') {
+              showBootRecovery('Still loading app modules on this connection...', true);
+            }
+          }
+        }, 6000);
+        setTimeout(function () {
+          if (document.getElementById('tuktak-boot-screen')) {
+            showBootRecovery('Taking longer than expected. Tap below to clear cached files and reload.', false);
+          }
+        }, 20000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

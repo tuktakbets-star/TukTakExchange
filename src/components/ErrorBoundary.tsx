@@ -9,10 +9,18 @@ function ErrorFallback({ error, resetErrorBoundary }: { error: Error, resetError
 
   try {
     if (error?.message) {
-      const parsed = JSON.parse(error.message);
-      if (parsed.error) {
-        errorMessage = "Database connection error. Please check your permissions.";
-        errorDetail = parsed.error;
+      if (
+        error.message.includes('Failed to fetch dynamically imported module') ||
+        error.message.includes('Importing a module script failed') ||
+        error.message.includes('ChunkLoadError')
+      ) {
+        errorMessage = 'অ্যাপটির নতুন ভার্সন লোড করতে পেজটি রিলোড করুন।';
+      } else {
+        const parsed = JSON.parse(error.message);
+        if (parsed.error) {
+          errorMessage = 'Database connection error. Please check your permissions.';
+          errorDetail = parsed.error;
+        }
       }
     }
   } catch (e) {

@@ -15,11 +15,13 @@ import {
   User, 
   LogOut, 
   Menu,
-  Wallet as WalletIcon,
   Settings,
   Globe,
   MessageSquare,
-  ChevronDown
+  ChevronDown,
+  Eye,
+  EyeOff,
+  Coins
 } from 'lucide-react';
 import { 
   DropdownMenu, 
@@ -47,6 +49,23 @@ export default function Navbar({ onMenuClick }: NavbarProps) {
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
   const [isFirstLoad, setIsFirstLoad] = useState(false);
   const [wallets, setWallets] = useState<any[]>([]);
+  const [hideBalances, setHideBalances] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('tuktak_hide_balance') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleHideBalances = () => {
+    setHideBalances((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('tuktak_hide_balance', String(next));
+      } catch {}
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!profile?.uid) return;
@@ -136,60 +155,89 @@ export default function Navbar({ onMenuClick }: NavbarProps) {
           </Link>
         </div>
 
-        {/* Selected Country Balance + Tuktak Coin + Nationality Currency (Desktop & Tablet) */}
-        <div className="hidden sm:flex items-center gap-3 md:gap-4 px-3 md:px-4 py-1.5 bg-white/5 border border-white/10 rounded-full shrink min-w-0">
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-sm">{userCountry.flag}</span>
-            <span className="text-[8px] md:text-[10px] font-bold text-slate-400 uppercase tracking-widest">{userCurrency}</span>
-            <span className="text-xs md:text-sm font-mono font-bold tabular-nums">
-              {formatCurrencyAmount(localBalance, userCurrency)}
-            </span>
-          </div>
-          <div className="w-px h-3 md:h-4 bg-white/10 shrink-0" />
-          <div className="flex items-center gap-1.5 shrink-0" title="Tuktak Coin (TC)">
-            <span className="text-[8px] md:text-[10px] font-bold text-blue-400 uppercase tracking-widest">TC</span>
-            <span className="text-xs md:text-sm font-mono font-bold tabular-nums text-slate-200">
-              {tuktakCoinEquiv.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </span>
-          </div>
-          <div className="w-px h-3 md:h-4 bg-white/10 shrink-0" />
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              className="flex items-center gap-1.5 shrink-0 rounded-full px-1.5 py-0.5 hover:bg-white/10 transition-colors outline-none cursor-pointer"
-              title="Nationality Currency"
+        {/* Selected Country Balance + Tuktak Coin + Nationality Currency (Desktop & Tablet Crystal Dock) */}
+        <div className="hidden sm:flex items-center rounded-2xl p-[1px] bg-gradient-to-r from-cyan-400/40 via-blue-500/25 to-fuchsia-500/40 shadow-[0_6px_24px_rgba(6,182,212,0.14)] shrink min-w-0">
+          <div className="flex items-center gap-2 md:gap-3 px-2.5 md:px-3.5 py-1.5 rounded-[calc(1rem-1px)] bg-[#060d28]/95 backdrop-blur-xl min-w-0">
+            <Link
+              to="/wallet"
+              title={t('wallet')}
+              className="flex items-center gap-2 px-1.5 py-0.5 rounded-lg hover:bg-white/[0.06] transition-colors shrink-0"
             >
-              <span className="text-sm">{natMeta.flag}</span>
-              <span className="text-[8px] md:text-[10px] font-bold text-emerald-400 uppercase tracking-widest">{natMeta.code}</span>
-              <span className="text-xs md:text-sm font-mono font-bold tabular-nums text-slate-100">
-                {formatCurrencyAmount(nationalityEquiv, natMeta.code)}
+              <span className="text-sm leading-none">{userCountry.flag}</span>
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">{userCurrency}</span>
+              <span className="text-xs md:text-sm font-mono font-bold tabular-nums text-white">
+                {hideBalances ? '••••••' : formatCurrencyAmount(localBalance, userCurrency)}
               </span>
-              <ChevronDown className="w-3 h-3 text-slate-400" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent className="bg-slate-900 border-white/10 text-white z-[60] min-w-[170px]" align="center">
-              <DropdownMenuGroup>
-                <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-slate-400">
-                  {t('nationality_currency', 'Nationality Currency')}
-                </DropdownMenuLabel>
-                <DropdownMenuSeparator className="bg-white/10" />
-                {PAYOUT_CURRENCIES.map((curr) => (
-                  <DropdownMenuItem
-                    key={curr.code}
-                    onClick={() => setNationalityCurrency(curr.code)}
-                    className={cn(
-                      "cursor-pointer focus:bg-white/5 flex items-center justify-between gap-2",
-                      natMeta.code === curr.code && "bg-emerald-500/10 text-emerald-400 font-bold"
-                    )}
-                  >
-                    <span className="flex items-center gap-2">
-                      <span>{curr.flag}</span>
-                      <span>{curr.code}</span>
-                    </span>
-                    <span className="text-xs text-slate-400">{curr.symbol}</span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+            </Link>
+
+            <div className="w-px h-4 bg-white/10 shrink-0" />
+
+            <Link
+              to="/exchange"
+              title="Tuktak Coin (TC)"
+              className="flex items-center gap-1.5 px-1.5 py-0.5 rounded-lg hover:bg-cyan-400/10 transition-colors shrink-0"
+            >
+              <Coins className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+              <span className="text-[10px] font-bold text-cyan-300 uppercase tracking-wider">TC</span>
+              <span className="text-xs md:text-sm font-mono font-bold tabular-nums text-cyan-100">
+                {hideBalances
+                  ? '••••'
+                  : tuktakCoinEquiv.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            </Link>
+
+            <div className="w-px h-4 bg-white/10 shrink-0" />
+
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                className="flex items-center gap-1.5 shrink-0 rounded-lg px-1.5 py-0.5 hover:bg-emerald-400/10 transition-colors outline-none cursor-pointer"
+                title={t('nationality_currency', 'Nationality Currency')}
+              >
+                <span className="text-sm leading-none">{natMeta.flag}</span>
+                <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">{natMeta.code}</span>
+                <span className="text-xs md:text-sm font-mono font-bold tabular-nums text-emerald-100">
+                  {hideBalances ? '••••••' : formatCurrencyAmount(nationalityEquiv, natMeta.code)}
+                </span>
+                <ChevronDown className="w-3 h-3 text-slate-400" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent className="bg-[#070f2e] border-cyan-400/25 text-white z-[60] min-w-[175px]" align="center">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-slate-400">
+                    {t('nationality_currency', 'Nationality Currency')}
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator className="bg-white/10" />
+                  {PAYOUT_CURRENCIES.map((curr) => (
+                    <DropdownMenuItem
+                      key={curr.code}
+                      onClick={() => setNationalityCurrency(curr.code)}
+                      className={cn(
+                        "cursor-pointer focus:bg-white/10 flex items-center justify-between gap-2",
+                        natMeta.code === curr.code && "bg-emerald-500/15 text-emerald-300 font-bold"
+                      )}
+                    >
+                      <span className="flex items-center gap-2">
+                        <span>{curr.flag}</span>
+                        <span>{curr.code}</span>
+                      </span>
+                      <span className="text-xs text-slate-400">{curr.symbol}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            <div className="w-px h-4 bg-white/10 shrink-0" />
+
+            <button
+              type="button"
+              onClick={toggleHideBalances}
+              aria-label={hideBalances ? 'Show balances' : 'Hide balances'}
+              title={hideBalances ? 'Show balances' : 'Hide balances'}
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
+            >
+              {hideBalances ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-1 sm:gap-2 lg:gap-4 shrink-0">
@@ -271,58 +319,101 @@ export default function Navbar({ onMenuClick }: NavbarProps) {
         </div>
         </div>
 
-        {/* Mobile 3-Currency Balance Sub-Bar (no wrapping, no right-side clipping) */}
-        <div className="flex sm:hidden items-center justify-center px-2.5 pb-2.5 pt-0.5">
-          <div className="flex items-center justify-center gap-2.5 px-3 py-1 bg-white/5 border border-white/10 rounded-full max-w-full overflow-x-auto no-scrollbar">
-            <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
-              <span className="text-xs">{userCountry.flag}</span>
-              <span className="text-[9px] font-bold text-slate-400 uppercase">{userCurrency}</span>
-              <span className="text-[11px] font-mono font-bold tabular-nums text-white">
-                {formatCurrencyAmount(localBalance, userCurrency)}
-              </span>
-            </div>
-            <div className="w-px h-3 bg-white/10 shrink-0" />
-            <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
-              <span className="text-[9px] font-bold text-blue-400 uppercase">TC</span>
-              <span className="text-[11px] font-mono font-bold tabular-nums text-slate-200">
-                {tuktakCoinEquiv.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </span>
-            </div>
-            <div className="w-px h-3 bg-white/10 shrink-0" />
-            <DropdownMenu>
-              <DropdownMenuTrigger className="flex items-center gap-1 shrink-0 whitespace-nowrap outline-none cursor-pointer">
-                <span className="text-xs">{natMeta.flag}</span>
-                <span className="text-[9px] font-bold text-emerald-400 uppercase">{natMeta.code}</span>
-                <span className="text-[11px] font-mono font-bold tabular-nums text-slate-100">
-                  {formatCurrencyAmount(nationalityEquiv, natMeta.code)}
-                </span>
-                <ChevronDown className="w-2.5 h-2.5 text-slate-400" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent className="bg-slate-900 border-white/10 text-white z-[60] min-w-[165px]" align="center">
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-slate-400">
-                    {t('nationality_currency', 'Nationality Currency')}
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator className="bg-white/10" />
-                  {PAYOUT_CURRENCIES.map((curr) => (
-                    <DropdownMenuItem
-                      key={curr.code}
-                      onClick={() => setNationalityCurrency(curr.code)}
-                      className={cn(
-                        "cursor-pointer focus:bg-white/5 flex items-center justify-between",
-                        natMeta.code === curr.code && "bg-emerald-500/10 text-emerald-400 font-bold"
-                      )}
-                    >
-                      <span className="flex items-center gap-2">
-                        <span>{curr.flag}</span>
-                        <span>{curr.code}</span>
+        {/* Mobile Crystal-Glass 3-Zone Balance Dock (Zero Horizontal Scrollbar) */}
+        <div className="sm:hidden px-2.5 pb-2.5 pt-0.5">
+          <div className="rounded-2xl p-[1px] bg-gradient-to-r from-cyan-400/45 via-blue-500/30 to-fuchsia-500/45 shadow-[0_8px_24px_rgba(3,7,30,0.65)]">
+            <div className="flex items-stretch rounded-[calc(1rem-1px)] bg-[#060d28]/95 backdrop-blur-xl overflow-hidden">
+              <div className="grid grid-cols-3 flex-1 min-w-0 divide-x divide-white/10">
+                {/* Local Sender Currency */}
+                <Link
+                  to="/wallet"
+                  className="px-2 py-1.5 flex flex-col justify-center min-w-0 hover:bg-white/[0.04] transition-colors"
+                >
+                  <div className="flex items-center gap-1 min-w-0">
+                    <span className="text-[11px] leading-none shrink-0">{userCountry.flag}</span>
+                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate">
+                      {userCurrency}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono font-bold tabular-nums text-white truncate mt-0.5">
+                    {hideBalances ? '••••••' : formatCurrencyAmount(localBalance, userCurrency)}
+                  </div>
+                </Link>
+
+                {/* Universal Tuktak Coin */}
+                <Link
+                  to="/exchange"
+                  className="px-2 py-1.5 flex flex-col justify-center min-w-0 bg-cyan-500/[0.04] hover:bg-cyan-500/10 transition-colors"
+                >
+                  <div className="flex items-center gap-1 min-w-0">
+                    <Coins className="w-3 h-3 text-cyan-300 shrink-0" />
+                    <span className="text-[9px] font-bold text-cyan-300 uppercase tracking-wider truncate">
+                      TC
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono font-bold tabular-nums text-cyan-100 truncate mt-0.5">
+                    {hideBalances
+                      ? '••••'
+                      : tuktakCoinEquiv.toLocaleString(undefined, {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}
+                  </div>
+                </Link>
+
+                {/* Nationality / Payout Currency Dropdown */}
+                <DropdownMenu>
+                  <DropdownMenuTrigger className="px-2 py-1.5 flex flex-col justify-center min-w-0 text-left hover:bg-emerald-500/[0.06] transition-colors outline-none cursor-pointer">
+                    <div className="flex items-center justify-between gap-1 w-full min-w-0">
+                      <span className="flex items-center gap-1 min-w-0">
+                        <span className="text-[11px] leading-none shrink-0">{natMeta.flag}</span>
+                        <span className="text-[9px] font-bold text-emerald-400 uppercase tracking-wider truncate">
+                          {natMeta.code}
+                        </span>
                       </span>
-                      <span className="text-xs text-slate-400">{curr.symbol}</span>
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                      <ChevronDown className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                    </div>
+                    <div className="text-[11px] font-mono font-bold tabular-nums text-emerald-100 truncate mt-0.5">
+                      {hideBalances ? '••••••' : formatCurrencyAmount(nationalityEquiv, natMeta.code)}
+                    </div>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent className="bg-[#070f2e] border-cyan-400/25 text-white z-[60] min-w-[165px]" align="end">
+                    <DropdownMenuGroup>
+                      <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-slate-400">
+                        {t('nationality_currency', 'Nationality Currency')}
+                      </DropdownMenuLabel>
+                      <DropdownMenuSeparator className="bg-white/10" />
+                      {PAYOUT_CURRENCIES.map((curr) => (
+                        <DropdownMenuItem
+                          key={curr.code}
+                          onClick={() => setNationalityCurrency(curr.code)}
+                          className={cn(
+                            "cursor-pointer focus:bg-white/10 flex items-center justify-between",
+                            natMeta.code === curr.code && "bg-emerald-500/15 text-emerald-300 font-bold"
+                          )}
+                        >
+                          <span className="flex items-center gap-2">
+                            <span>{curr.flag}</span>
+                            <span>{curr.code}</span>
+                          </span>
+                          <span className="text-xs text-slate-400">{curr.symbol}</span>
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+
+              {/* Compact Privacy Eye Toggle */}
+              <button
+                type="button"
+                onClick={toggleHideBalances}
+                aria-label={hideBalances ? 'Show balances' : 'Hide balances'}
+                className="w-9 border-l border-white/10 flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
+              >
+                {hideBalances ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
           </div>
         </div>
       </nav>

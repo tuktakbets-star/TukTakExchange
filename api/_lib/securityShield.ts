@@ -358,8 +358,11 @@ class SecurityShieldEngine {
       }
     }
 
-    // 4. Burst DDoS detection (skip light polling/health checks; watch API bursts > 65 reqs in 5s)
-    const isExemptRead = req.path === "/api/health" || req.path === "/api/system/status";
+    // 4. Burst DDoS detection (skip light cached read/health checks; watch API bursts > 65 reqs in 5s)
+    const isExemptRead =
+      req.path === "/api/health" ||
+      req.path === "/api/system/status" ||
+      req.path === "/api/public/rates";
     if (!isExemptRead && ip !== "unknown") {
       let burst = this.burstBuckets.get(ip);
       if (!burst) {

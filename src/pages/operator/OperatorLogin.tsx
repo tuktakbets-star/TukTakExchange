@@ -7,6 +7,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { supabaseService, where, supabase } from '../../lib/supabaseService';
+import { saveOperatorSession } from '../../lib/operatorSession';
+import { PWAInstallButton } from '../../components/PWAInstallButton';
 import bcrypt from 'bcryptjs';
 
 export default function OperatorLogin() {
@@ -95,13 +97,20 @@ export default function OperatorLogin() {
         is_current: true
       });
 
-      // 6. Set session
-      sessionStorage.setItem('operator_session', JSON.stringify({
+      // 6. Set persistent session & mark online
+      await supabase
+        .from('sub_admins')
+        .update({ is_online: true, updated_at: new Date().toISOString() })
+        .eq('id', subAdmin.id);
+
+      saveOperatorSession({
         id: subAdmin.id,
         username: subAdmin.username,
+        fullName: subAdmin.full_name,
         role: 'sub_admin',
+        allowedServices: Array.isArray(subAdmin.allowed_services) ? subAdmin.allowed_services : [],
         at: Date.now()
-      }));
+      });
 
       toast.success('Welcome back, Operator!');
       navigate('/operator/dashboard');
@@ -199,12 +208,19 @@ export default function OperatorLogin() {
           </div>
         </div>
 
-        <button 
-          onClick={() => navigate('/')}
-          className="mt-8 text-slate-500 hover:text-white transition-colors text-sm font-bold flex items-center justify-center gap-2 mx-auto"
-        >
-          ← Back to Marketplace
-        </button>
+        <div className="mt-6 flex flex-col items-center gap-3">
+          <PWAInstallButton
+            label="Operator App হিসেবে ফোনে ইনস্টল করুন"
+            alwaysShowGuide
+            className="w-full h-12 rounded-2xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-emerald-300 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition"
+          />
+          <button
+            onClick={() => navigate('/')}
+            className="mt-2 text-slate-500 hover:text-white transition-colors text-sm font-bold flex items-center justify-center gap-2 mx-auto"
+          >
+            ← Back to Marketplace
+          </button>
+        </div>
       </motion.div>
     </div>
   );

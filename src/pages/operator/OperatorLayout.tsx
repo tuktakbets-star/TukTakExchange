@@ -15,13 +15,23 @@ import {
   ChevronRight,
   Bell,
   Search,
-  MessageCircle
+  MessageCircle,
+  BellRing,
+  Power,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { supabaseService, where, orderBy, limit } from '@/lib/supabaseService';
 import { formatCurrencyAmount } from '@/lib/currencyConfig';
+import SupportRingOverlay from '@/components/SupportRingOverlay';
+import { PWAInstallButton } from '@/components/PWAInstallButton';
+import { clearOperatorSession, hydrateOperatorSession } from '@/lib/operatorSession';
+import {
+  getPhoneNotificationPermission,
+  requestPhoneNotificationPermission,
+  showPhoneAlertNotification,
+} from '@/lib/phoneAlerts';
 
 export default function OperatorLayout() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -33,11 +43,20 @@ export default function OperatorLayout() {
   const [expandedItems, setExpandedItems] = useState<string[]>(['/operator/orders']);
   const location = useLocation();
   const navigate = useNavigate();
-  const operatorSession = JSON.parse(sessionStorage.getItem('operator_session') || '{}');
+  const hydrated = hydrateOperatorSession();
+  const operatorSession = hydrated || JSON.parse(sessionStorage.getItem('operator_session') || '{}');
+  const [notifPerm, setNotifPerm] = useState<string>(() => getPhoneNotificationPermission());
+  const prevPendingCountRef = React.useRef<number | null>(null);
 
   useEffect(() => {
     if (!operatorSession.id) return;
-    
+
+    const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    if (manifestLink) {
+      manifestLink.href = '/operator-manifest.webmanifest';
+    }
+    document.title = 'TukTak Operator';
+
     const unsub = supabaseService.subscribeToDocument('sub_admins', operatorSession.id, (data) => {
       if (data) setOperator(data);
     });
@@ -86,6 +105,16 @@ export default function OperatorLayout() {
       
       const allActive = [...publicOrders, ...myOrders];
       setPendingOrdersCount(allActive.length);
+      if (prevPendingCountRef.current !== null && allActive.length > prevPendingCountRef.current) {
+        void showPhoneAlertNotification({
+          title: 'নতুন অর্ডার এসেছে — TukTak Operator',
+          body: `${publicOrders.length}টি পেন্ডিং অর্ডার অপেক্ষমাণ আছে। অর্ডার গ্রহণ করতে ট্যাপ করুন।`,
+          tag: 'operator_new_order',
+          url: '/operator/dashboard',
+          requireInteraction: false,
+        });
+      }
+      prevPendingCountRef.current = allActive.length;
       
       const counts: Record<string, number> = {};
       allActive.forEach(o => {
@@ -142,8 +171,49 @@ export default function OperatorLayout() {
     return true;
   });
 
-  const handleLogout = () => {
-    sessionStorage.removeItem('operator_session');
+  const isOperatorOnline = operator?.is_online ?? operator?.isOnline ?? true;
+
+  const handleToggleDuty = async () => {
+    if (!operatorSession.id) return;
+    const nextOnline = !isOperatorOnline;
+    try {
+      await supabaseService.updateDocument('sub_admins', operatorSession.id, {
+        is_online: nextOnline,
+        updated_at: new Date().toISOString(),
+      });
+      toast.success(nextOnline ? 'আপনি এখন On Duty (অনলাইন)' : 'আপনি এখন Offline');
+    } catch {
+      toast.error('ডাটা আপডেট করা যায়নি');
+    }
+  };
+
+  const handleEnablePhoneAlerts = async () => {
+    const res = await requestPhoneNotificationPermission();
+    setNotifPerm(res);
+    if (res === 'granted') {
+      toast.success('ফোন নোটিফিকেশন ও রিং অ্যালার্ট চালু হয়েছে!');
+      void showPhoneAlertNotification({
+        title: 'TukTak Operator অ্যালার্ট চালু',
+        body: 'এখন টেলিগ্রাম ছাড়াই নতুন রিং ও অর্ডার সরাসরি আপনার ফোনে আসবে।',
+        tag: 'operator_alert_test',
+        url: '/operator/dashboard',
+        requireInteraction: false,
+      });
+    } else if (res === 'denied') {
+      toast.error('ব্রাউজার সেটিংস থেকে Notification Allow করুন');
+    }
+  };
+
+  const handleLogout = async () => {
+    if (operatorSession?.id) {
+      try {
+        await supabaseService.updateDocument('sub_admins', operatorSession.id, {
+          is_online: false,
+          updated_at: new Date().toISOString(),
+        });
+      } catch {}
+    }
+    clearOperatorSession();
     toast.success('Logged out successfully');
     navigate('/operator/login');
   };
@@ -275,12 +345,21 @@ export default function OperatorLayout() {
               <div className="w-10 h-10 rounded-full bg-slate-800 flex items-center justify-center border border-white/10 uppercase font-black text-blue-500 text-sm">
                 {operator?.username?.[0] || 'OP'}
               </div>
-              <div className="flex flex-col min-w-0">
+              <div className="flex flex-col min-w-0 flex-1">
                 <span className="text-sm font-bold truncate">{operator?.fullName || operator?.username || 'Operator'}</span>
-                <span className="text-[10px] font-bold text-green-500 flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />
-                  Online
-                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleDuty()}
+                  className={cn(
+                    "mt-1 inline-flex items-center gap-1.5 text-[10px] font-bold w-fit px-2 py-0.5 rounded-md border transition",
+                    isOperatorOnline
+                      ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/30"
+                      : "text-slate-400 bg-white/5 border-white/10"
+                  )}
+                >
+                  <span className={cn("w-1.5 h-1.5 rounded-full", isOperatorOnline ? "bg-emerald-400 animate-pulse" : "bg-slate-500")} />
+                  <span>{isOperatorOnline ? 'On Duty (অনলাইন)' : 'Offline'}</span>
+                </button>
               </div>
             </div>
             <div className="pt-3 border-t border-white/5">
@@ -312,7 +391,32 @@ export default function OperatorLayout() {
             />
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => void handleToggleDuty()}
+              className={cn(
+                "h-10 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition",
+                isOperatorOnline
+                  ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                  : "bg-white/5 border-white/10 text-slate-400"
+              )}
+              title="Toggle On Duty / Offline"
+            >
+              <Power className="w-3.5 h-3.5" />
+              <span>{isOperatorOnline ? 'On Duty' : 'Offline'}</span>
+            </button>
+            {notifPerm === 'default' && (
+              <button
+                type="button"
+                onClick={() => void handleEnablePhoneAlerts()}
+                className="h-10 px-3 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-amber-500/25 transition"
+              >
+                <BellRing className="w-3.5 h-3.5 animate-pulse" />
+                <span>ফোন অ্যালার্ট চালু</span>
+              </button>
+            )}
+            <PWAInstallButton label="App ইনস্টল" compact alwaysShowGuide />
             <button 
               onClick={() => navigate('/operator/messages')}
               className="relative w-11 h-11 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center hover:bg-blue-600/10 transition-all group"
@@ -347,16 +451,17 @@ export default function OperatorLayout() {
           <span className="font-display font-black text-lg sm:text-xl tracking-tighter" onClick={() => navigate('/operator/dashboard')}>
             Tuktak<span className="text-blue-500">Ex</span>
           </span>
-          <div className="flex items-center gap-2 sm:gap-6">
+          <div className="flex items-center gap-2 sm:gap-4">
             {operator && (
               <div className="flex flex-col items-end">
-                <span className="text-[8px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-1">Wallet Balance</span>
-                <span className="text-sm font-black text-blue-500">
+                <span className="text-[8px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-1">Wallet</span>
+                <span className="text-xs sm:text-sm font-black text-blue-500">
                   {formatCurrencyAmount(currentOpBalance, opCurrency)} {opCurrency}
                 </span>
               </div>
             )}
-            <button className="p-1 relative">
+            <PWAInstallButton label="App" compact />
+            <button onClick={() => navigate('/operator/messages')} className="p-1 relative">
               <Bell className="w-5 h-5 text-slate-400" />
               {unreadMessages > 0 && (
                 <span className="absolute top-0 right-0 w-2 h-2 bg-red-500 rounded-full border border-slate-900" />
@@ -487,22 +592,63 @@ export default function OperatorLayout() {
                 })}
               </nav>
 
-              <div className="pt-6 border-t border-white/5 space-y-4">
+              <div className="pt-6 border-t border-white/5 space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleDuty()}
+                    className={cn(
+                      "flex-1 py-2.5 px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5",
+                      isOperatorOnline
+                        ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                        : "bg-white/5 border-white/10 text-slate-400"
+                    )}
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                    <span>{isOperatorOnline ? 'On Duty' : 'Offline'}</span>
+                  </button>
+                  {notifPerm !== 'granted' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleEnablePhoneAlerts()}
+                      className="flex-1 py-2.5 px-3 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-300 text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <BellRing className="w-3.5 h-3.5" />
+                      <span>ফোন অ্যালার্ট</span>
+                    </button>
+                  )}
+                </div>
+                <PWAInstallButton
+                  label="Operator App ইনস্টল করুন"
+                  alwaysShowGuide
+                  className="w-full py-2.5 px-3 rounded-xl bg-emerald-600/20 border border-emerald-500/35 text-emerald-300 text-xs font-bold inline-flex items-center justify-center gap-2"
+                />
                 <div className="p-4 bg-white/5 rounded-2xl flex items-center gap-3">
                    <div className="w-10 h-10 rounded-full bg-slate-800 flex items-center justify-center border border-white/10 uppercase font-black text-blue-500 text-sm">
                      {operator?.username?.[0] || 'OP'}
                    </div>
                    <div>
                      <p className="font-bold text-sm">{operator?.username || 'Operator'}</p>
-                     <p className="text-xs text-green-500 font-bold">Online</p>
+                     <p className={cn("text-xs font-bold", isOperatorOnline ? "text-green-500" : "text-slate-400")}>
+                       {isOperatorOnline ? 'On Duty (Online)' : 'Offline'}
+                     </p>
                    </div>
                 </div>
-                <Button onClick={handleLogout} variant="ghost" className="w-full text-red-400 font-bold">Logout</Button>
+                <Button onClick={() => void handleLogout()} variant="ghost" className="w-full text-red-400 font-bold">Logout</Button>
               </div>
             </motion.aside>
           </>
         )}
       </AnimatePresence>
+
+      {operatorSession?.id && (
+        <SupportRingOverlay
+          viewerRole="operator"
+          operatorId={String(operatorSession.id)}
+          operatorUsername={String(operatorSession.username || '')}
+          allowedServices={allowedServices}
+        />
+      )}
     </div>
   );
 }

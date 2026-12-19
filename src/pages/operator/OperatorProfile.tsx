@@ -37,12 +37,15 @@ export default function OperatorProfile() {
   }, []);
 
   const fetchProfile = async () => {
-    const sessionStr = sessionStorage.getItem('operator_session');
+    const sessionStr = sessionStorage.getItem('operator_session') || localStorage.getItem('operator_session');
     if (!sessionStr) return;
     const session = JSON.parse(sessionStr);
 
     const { data } = await supabaseService.getDocument('sub_admins', session.id);
-    if (data) setOperator(data);
+    if (data) {
+      setOperator(data);
+      setIsOnline(data.is_online ?? data.isOnline ?? true);
+    }
     setDataLoading(false);
   };
 
@@ -81,9 +84,22 @@ export default function OperatorProfile() {
     }, 1500);
   };
 
-  const handleToggleOnline = () => {
-    setIsOnline(!isOnline);
-    toast.info(`You are now ${!isOnline ? 'Online' : 'Offline'}`);
+  const handleToggleOnline = async () => {
+    const nextOnline = !isOnline;
+    setIsOnline(nextOnline);
+    try {
+      const sessionStr = sessionStorage.getItem('operator_session') || localStorage.getItem('operator_session');
+      const session = sessionStr ? JSON.parse(sessionStr) : null;
+      if (session?.id) {
+        await supabaseService.updateDocument('sub_admins', session.id, {
+          is_online: nextOnline,
+          updated_at: new Date().toISOString(),
+        });
+      }
+      toast.info(nextOnline ? 'আপনি এখন On Duty (অনলাইন) — রিং ও অর্ডার পাবেন' : 'আপনি এখন Offline — নতুন রিং আসবে না');
+    } catch {
+      toast.error('স্ট্যাটাস আপডেট করা যায়নি');
+    }
   };
 
   return (

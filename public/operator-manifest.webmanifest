@@ -1,0 +1,32 @@
+{
+  "id": "/operator/",
+  "name": "TukTak Operator",
+  "short_name": "TukTak Op",
+  "description": "Standalone Operator & Sub-Agent app for TukTak Exchange with instant order alerts, live support rings, and phone notifications.",
+  "start_url": "/operator/dashboard",
+  "scope": "/operator/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#0d1117",
+  "background_color": "#020617",
+  "icons": [
+    {
+      "src": "/operator-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/operator-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/operator-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

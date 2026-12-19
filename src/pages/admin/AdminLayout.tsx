@@ -30,6 +30,7 @@ import { supabaseService, select, where } from '../../lib/supabaseService';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '@/lib/utils';
 import { useUsdRates } from '@/hooks/useUsdRates';
+import SupportRingOverlay from '@/components/SupportRingOverlay';
 
 export default function AdminLayout() {
   const { t } = useTranslation();
@@ -276,6 +277,8 @@ export default function AdminLayout() {
           </div>
         </div>
       </main>
+
+      <SupportRingOverlay viewerRole="admin" />
     </div>
   );
 }

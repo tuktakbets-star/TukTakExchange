@@ -38,17 +38,30 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
   const navigate = useNavigate();
 
   const registrationInFlightRef = useRef(false);
+  const mfaChallengeRef = useRef(false);
   const { t } = useTranslation();
-  const [isRegister, setIsRegister] = useState(!defaultAdminMode && searchParams.get('mode') === 'register');
+  const urlRefParam = (!defaultAdminMode ? searchParams.get('ref') : null) || '';
+  const [isRegister, setIsRegister] = useState(
+    !defaultAdminMode && (searchParams.get('mode') === 'register' || Boolean(urlRefParam))
+  );
   const [isForgotMode, setIsForgotMode] = useState(!defaultAdminMode && searchParams.get('mode') === 'forgot');
   const [forgotStep, setForgotStep] = useState<'identifier' | 'face' | 'otp'>('identifier');
   const [loading, setLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [mfaState, setMfaState] = useState<{ factorId: string; sbUser: any } | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
 
   useEffect(() => {
-    // If user is already logged in, redirect them based on the entry mode (never interrupt active registration)
+    // If user is already logged in, redirect them based on the entry mode (never interrupt active registration or MFA)
     const mode = searchParams.get('mode');
-    if (user && mode !== 'register' && !isRegister && !registrationInFlightRef.current) {
+    if (
+      user &&
+      mode !== 'register' &&
+      !isRegister &&
+      !registrationInFlightRef.current &&
+      !mfaChallengeRef.current &&
+      !mfaState
+    ) {
       if (defaultAdminMode) {
         if (isAdmin) {
           navigate('/admin-dashboard', { replace: true });
@@ -57,7 +70,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
         navigate('/dashboard', { replace: true });
       }
     }
-  }, [user, isAdmin, navigate, defaultAdminMode, searchParams, isRegister]);
+  }, [user, isAdmin, navigate, defaultAdminMode, searchParams, isRegister, mfaState]);
   
   // Form State
   const [loginIdentifier, setLoginIdentifier] = useState('');
@@ -68,7 +81,20 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
   const [nationalityCurrency, setNationalityCurrency] = useState('BDT');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [passportNumber, setPassportNumber] = useState('');
-  const [referralCode, setReferralCode] = useState('');
+  const [referralCode, setReferralCode] = useState(() => {
+    const clean = urlRefParam.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (clean) {
+      try {
+        localStorage.setItem('tuktak_pending_ref', clean);
+      } catch {}
+      return clean;
+    }
+    try {
+      return localStorage.getItem('tuktak_pending_ref') || '';
+    } catch {
+      return '';
+    }
+  });
   const [passportPhoto, setPassportPhoto] = useState<File | null>(null);
   const [selfie, setSelfie] = useState<File | null>(null);
 
@@ -244,6 +270,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
           if (resp.ok && resJson?.ok && resJson?.session) {
             try {
               sessionStorage.removeItem('tuktak_registering');
+              localStorage.removeItem('tuktak_pending_ref');
             } catch {}
             const { error: sessErr } = await supabase.auth.setSession({
               access_token: resJson.session.access_token,
@@ -434,84 +461,24 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
 
         if (!sbUser) throw new Error("Login failed");
 
-        // Fetch lightweight profile summary (avoids downloading MBs of KYC images during login)
-        const { data: userData } = await supabaseService.getUserProfileSummary(sbUser.id);
-        
-        // --- Multi-device Session Management ---
-        const localSessionId = sessionStorage.getItem('sessionId');
-        
-        if (
-          !supabaseService.isTableMissing('login_requests') &&
-          userData?.sessionStatus === 'active' &&
-          userData?.currentSessionId !== localSessionId
-        ) {
-          // Another session is active. Create a login request.
-          const requestId = await supabaseService.addDocument('login_requests', {
-            uid: sbUser.id,
-            email: sbUser.email,
-            device_info: {
-              userAgent: navigator.userAgent,
-              platform: navigator.platform,
-              timestamp: new Date().toISOString()
-            },
-            status: 'pending'
-          });
-
-          if (!requestId) {
-            supabaseService.updateDocument('users', sbUser.id, {
-              currentSessionId: localSessionId,
-              sessionStatus: 'active',
-              lastActiveAt: new Date().toISOString()
-            }).catch(() => {});
-            toast.success(t('login_success'));
-            finalizeLogin(sbUser, userData);
-            return;
-          }
-
-          // Display "Waiting for approval" state
-          setLoading(true);
-          toast.info("Active session detected. Please approve this login from your other device.");
-          
-          // Poll for approval status
-          const checkApproval = setInterval(async () => {
-            const { data: req } = await supabaseService.getDocument('login_requests', requestId);
-            if (req?.status === 'approved') {
-              clearInterval(checkApproval);
-              
-              await supabaseService.updateDocument('users', sbUser.id, {
-                currentSessionId: localSessionId,
-                sessionStatus: 'active',
-                lastActiveAt: new Date().toISOString()
-              });
-              
-              toast.success(t('login_success'));
-              finalizeLogin(sbUser, userData);
-            } else if (req?.status === 'rejected') {
-              clearInterval(checkApproval);
-              setLoading(false);
-              toast.error("Login request rejected by the other device.");
-              await supabaseService.signOut();
+        // Check if account requires TOTP 2FA verification (aal2)
+        try {
+          const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+          if (aalData?.nextLevel === 'aal2' && aalData?.currentLevel !== 'aal2') {
+            const { data: factors } = await supabase.auth.mfa.listFactors();
+            const totpFactor = factors?.totp?.find((f) => f.status === 'verified');
+            if (totpFactor) {
+              mfaChallengeRef.current = true;
+              setMfaCode('');
+              setMfaState({ factorId: totpFactor.id, sbUser });
+              return;
             }
-          }, 3000);
-
-          // Timeout after 2 minutes
-          setTimeout(() => {
-            clearInterval(checkApproval);
-            setLoading(false);
-          }, 120000);
-
-          return;
+          }
+        } catch {
+          // Proceed normally if MFA check is unavailable
         }
 
-        // Update session metadata in background and navigate immediately
-        supabaseService.updateDocument('users', sbUser.id, {
-          currentSessionId: localSessionId,
-          sessionStatus: 'active',
-          lastActiveAt: new Date().toISOString()
-        }).catch(() => {});
-        
-        toast.success(t('login_success'));
-        finalizeLogin(sbUser, userData);
+        await completeLoginAfterAuth(sbUser);
         return;
       }
     } catch (error: any) {
@@ -680,6 +647,121 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
     }
   };
 
+  const completeLoginAfterAuth = async (sbUser: any) => {
+    const { data: userData } = await supabaseService.getUserProfileSummary(sbUser.id);
+    const localSessionId = sessionStorage.getItem('sessionId');
+
+    if (
+      !supabaseService.isTableMissing('login_requests') &&
+      userData?.sessionStatus === 'active' &&
+      userData?.currentSessionId !== localSessionId
+    ) {
+      const requestId = await supabaseService.addDocument('login_requests', {
+        uid: sbUser.id,
+        email: sbUser.email,
+        device_info: {
+          userAgent: navigator.userAgent,
+          platform: navigator.platform,
+          timestamp: new Date().toISOString()
+        },
+        status: 'pending'
+      });
+
+      if (!requestId) {
+        supabaseService.updateDocument('users', sbUser.id, {
+          currentSessionId: localSessionId,
+          sessionStatus: 'active',
+          lastActiveAt: new Date().toISOString()
+        }).catch(() => {});
+        toast.success(t('login_success'));
+        finalizeLogin(sbUser, userData);
+        return;
+      }
+
+      setLoading(true);
+      toast.info("Active session detected. Please approve this login from your other device.");
+
+      const checkApproval = setInterval(async () => {
+        const { data: req } = await supabaseService.getDocument('login_requests', requestId);
+        if (req?.status === 'approved') {
+          clearInterval(checkApproval);
+          await supabaseService.updateDocument('users', sbUser.id, {
+            currentSessionId: localSessionId,
+            sessionStatus: 'active',
+            lastActiveAt: new Date().toISOString()
+          });
+          toast.success(t('login_success'));
+          finalizeLogin(sbUser, userData);
+        } else if (req?.status === 'rejected') {
+          clearInterval(checkApproval);
+          setLoading(false);
+          toast.error("Login request rejected by the other device.");
+          await supabaseService.signOut();
+        }
+      }, 3000);
+
+      setTimeout(() => {
+        clearInterval(checkApproval);
+        setLoading(false);
+      }, 120000);
+
+      return;
+    }
+
+    supabaseService.updateDocument('users', sbUser.id, {
+      currentSessionId: localSessionId,
+      sessionStatus: 'active',
+      lastActiveAt: new Date().toISOString()
+    }).catch(() => {});
+
+    toast.success(t('login_success'));
+    finalizeLogin(sbUser, userData);
+  };
+
+  const handleVerifyMfaLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaState) return;
+    const cleanCode = mfaCode.replace(/\D/g, '').trim();
+    if (cleanCode.length !== 6) {
+      toast.error('অনুগ্রহ করে ৬ সংখ্যার সঠিক কোড লিখুন।');
+      return;
+    }
+    setLoading(true);
+    setAuthError(null);
+    try {
+      const { data: challengeData, error: challengeErr } = await supabase.auth.mfa.challenge({
+        factorId: mfaState.factorId,
+      });
+      if (challengeErr || !challengeData?.id) throw challengeErr || new Error('Challenge failed');
+
+      const { error: verifyErr } = await supabase.auth.mfa.verify({
+        factorId: mfaState.factorId,
+        challengeId: challengeData.id,
+        code: cleanCode,
+      });
+      if (verifyErr) throw verifyErr;
+
+      const sbUser = mfaState.sbUser;
+      mfaChallengeRef.current = false;
+      setMfaState(null);
+      setMfaCode('');
+      await completeLoginAfterAuth(sbUser);
+    } catch (err: any) {
+      setAuthError('কোডটি সঠিক নয়। আপনার অথেনটিকেটর অ্যাপ থেকে নতুন ৬ সংখ্যার কোড দিন।');
+      toast.error(err?.message || '2FA verification failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCancelMfaLogin = async () => {
+    mfaChallengeRef.current = false;
+    setMfaState(null);
+    setMfaCode('');
+    setAuthError(null);
+    await supabaseService.signOut().catch(() => {});
+  };
+
   const finalizeLogin = (sbUser: any, userData: any) => {
     if (defaultAdminMode) {
       const adminEmails = [
@@ -777,7 +859,55 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
             </div>
           )}
 
-          {isForgotMode ? (
+          {mfaState ? (
+            <form onSubmit={handleVerifyMfaLogin} className="space-y-4">
+              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-200 flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+                <div>
+                  <p className="font-bold">টু-ফ্যাক্টর ভেরিফিকেশন (2FA)</p>
+                  <p className="text-emerald-200/80 mt-0.5">
+                    আপনার Google Authenticator / Authy অ্যাপ থেকে ৬ সংখ্যার কোড দিন।
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="mfaCode" className="text-slate-300 ml-1">
+                  ৬ সংখ্যার কোড
+                </Label>
+                <Input
+                  id="mfaCode"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  placeholder="123456"
+                  required
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  className="bg-white/5 border-white/15 h-12 text-center text-xl font-mono tracking-[0.45em] text-white"
+                />
+              </div>
+              <Button
+                type="submit"
+                disabled={loading || mfaCode.length !== 6}
+                className="w-full h-12 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl font-bold"
+              >
+                {loading ? (
+                  <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                ) : (
+                  'যাচাই করে লগইন করুন'
+                )}
+              </Button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handleCancelMfaLogin}
+                className="w-full text-center text-xs font-bold text-slate-400 hover:text-white py-1"
+              >
+                বাতিল করে ফিরে যান
+              </button>
+            </form>
+          ) : isForgotMode ? (
             <div className="space-y-5">
               {forgotStep === 'identifier' && (
                 <form onSubmit={handleCheckForgotAccount} className="space-y-4">
@@ -1159,16 +1289,24 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
                     <div className="space-y-2">
                       <Label htmlFor="referral" className="text-slate-300 ml-1">{t('referralCode')} (Optional)</Label>
                       <div className="relative">
-                        <Gift className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+                        <Gift className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-emerald-400" />
                         <Input 
                           id="referral" 
                           type="text" 
-                          placeholder="REF123" 
+                          placeholder="TTXA1B2C3" 
                           value={referralCode}
-                          onChange={(e) => setReferralCode(e.target.value)}
-                          className="bg-white/5 border-white/10 h-12 pl-12 rounded-xl focus:ring-brand-blue text-white placeholder:text-slate-600"
+                          onChange={(e) =>
+                            setReferralCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 16))
+                          }
+                          className="bg-white/5 border-white/10 h-12 pl-12 rounded-xl focus:ring-brand-blue text-white font-mono tracking-wider placeholder:text-slate-600 placeholder:font-sans placeholder:tracking-normal"
                         />
                       </div>
+                      {referralCode && (
+                        <p className="text-[11px] text-emerald-400 ml-1 flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>রেফারেল কোড যুক্ত হয়েছে: {referralCode}</span>
+                        </p>
+                      )}
                     </div>
                   </>
                 )}
