@@ -24,6 +24,7 @@ export async function showPhoneAlertNotification(params: {
   body: string;
   tag: string;
   url?: string;
+  icon?: string;
   requireInteraction?: boolean;
 }) {
   if (!isPhoneNotificationSupported() || Notification.permission !== 'granted') return;
@@ -34,10 +35,11 @@ export async function showPhoneAlertNotification(params: {
     }
   } catch {}
 
+  const resolvedIcon = params.icon || '/operator-192x192.png';
   const options: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
     body: params.body,
-    icon: '/operator-192x192.png',
-    badge: '/operator-192x192.png',
+    icon: resolvedIcon,
+    badge: resolvedIcon,
     tag: params.tag,
     renotify: true,
     requireInteraction: params.requireInteraction ?? true,

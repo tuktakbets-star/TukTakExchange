@@ -28,6 +28,20 @@ if (typeof document !== 'undefined' && window.location.pathname.startsWith('/ope
     appTitle.content = 'TukTak Op';
   }
   document.title = 'TukTak Operator';
+} else if (typeof document !== 'undefined' && window.location.pathname.startsWith('/admin-dashboard')) {
+  const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+  if (manifestLink) {
+    manifestLink.href = '/admin-manifest.webmanifest';
+  }
+  const appleIcon = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+  if (appleIcon) {
+    appleIcon.href = '/admin-apple-touch-icon.png';
+  }
+  const appTitle = document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-title"]');
+  if (appTitle) {
+    appTitle.content = 'TukTak Admin';
+  }
+  document.title = 'TukTak Admin';
 }
 
 if (import.meta.env.PROD) {

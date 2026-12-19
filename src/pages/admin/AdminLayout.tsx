@@ -22,15 +22,21 @@ import {
   ShieldCheck,
   ShieldAlert,
   History,
+  BellRing,
   Settings as SettingsIcon
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { supabaseService, select, where } from '../../lib/supabaseService';
+import { supabaseService, select, where, orderBy, limit } from '../../lib/supabaseService';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '@/lib/utils';
 import { useUsdRates } from '@/hooks/useUsdRates';
 import SupportRingOverlay from '@/components/SupportRingOverlay';
+import { PWAInstallButton } from '@/components/PWAInstallButton';
+import { bindAudioUnlockOnce } from '@/lib/ringtone';
+import { getPhoneNotificationPermission, requestPhoneNotificationPermission } from '@/lib/phoneAlerts';
+import { mapOrderServiceType, triggerIncomingOrderAlert } from '@/lib/orderAlerts';
+import { toast } from 'sonner';
 
 export default function AdminLayout() {
   const { t } = useTranslation();
@@ -40,18 +46,81 @@ export default function AdminLayout() {
   const navigate = useNavigate();
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [pendingKYCCount, setPendingKYCCount] = useState(0);
-  const [pendingExchangeCount, setPendingExchangeCount] = useState(0);
+  const [pendingCounts, setPendingCounts] = useState<Record<string, number>>({});
+  const [totalPendingOrders, setTotalPendingOrders] = useState(0);
   const [adminWallets, setAdminWallets] = useState<any[]>([]);
+  const [notifPerm, setNotifPerm] = useState<string>(() => getPhoneNotificationPermission());
+  const seenOrderIdsRef = React.useRef<Set<string> | null>(null);
 
   React.useEffect(() => {
+    bindAudioUnlockOnce();
+
+    const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    if (manifestLink) {
+      manifestLink.href = '/admin-manifest.webmanifest';
+    }
+    const appleIcon = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+    if (appleIcon) {
+      appleIcon.href = '/admin-apple-touch-icon.png';
+    }
+    const appTitle = document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-title"]');
+    if (appTitle) {
+      appTitle.content = 'TukTak Admin';
+    }
+    document.title = 'TukTak Admin';
+
+    const processTransactions = (data: any[]) => {
+      if (!Array.isArray(data)) return;
+      const activeStatuses = new Set(['pending', 'accepted', 'processing', 'waiting_confirmation', 'mark_as_paid']);
+      const counts: Record<string, number> = {};
+      const currentPendingIds = new Set<string>();
+      const newlyArrived: any[] = [];
+
+      data.forEach((tx: any) => {
+        const status = String(tx?.status || '').toLowerCase().trim();
+        const key = mapOrderServiceType(tx?.type);
+        if (activeStatuses.has(status)) {
+          counts[key] = (counts[key] || 0) + 1;
+        }
+        if (status === 'pending' && tx?.id) {
+          const txId = String(tx.id);
+          currentPendingIds.add(txId);
+          if (seenOrderIdsRef.current && !seenOrderIdsRef.current.has(txId)) {
+            newlyArrived.push(tx);
+          }
+        }
+      });
+
+      if (seenOrderIdsRef.current === null) {
+        seenOrderIdsRef.current = currentPendingIds;
+      } else {
+        newlyArrived.slice(0, 3).forEach((order) => {
+          triggerIncomingOrderAlert({
+            order,
+            role: 'admin',
+            onOpen: (targetPath) => navigate(targetPath),
+          });
+        });
+        currentPendingIds.forEach((id) => seenOrderIdsRef.current!.add(id));
+      }
+
+      setPendingCounts(counts);
+      setTotalPendingOrders(currentPendingIds.size);
+    };
+
     const unsubKYC = supabaseService.subscribeToCollection('kyc_submissions', [select('id, status')], (data) => {
       setPendingKYCCount(data.filter((k: any) => k.status === 'pending').length);
     });
 
-    const unsubTX = supabaseService.subscribeToCollection('transactions', [select('id, type, status')], (data) => {
-      const activeStatuses = ['pending', 'accepted', 'processing', 'waiting_confirmation', 'mark_as_paid'];
-      setPendingExchangeCount(data.filter((tx: any) => tx.type === 'exchange' && activeStatuses.includes(tx.status)).length);
-    });
+    const txConstraints = [orderBy('created_at', 'desc'), limit(80)];
+    const unsubTX = supabaseService.subscribeToCollection('transactions', txConstraints, processTransactions);
+
+    // Lightweight polling fallback in case Realtime websocket drops on mobile/Vercel
+    const pollInterval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        supabaseService.getCollection('transactions', txConstraints).then(processTransactions).catch(() => {});
+      }
+    }, 20_000);
 
     let unsubWallets: any = null;
     if (profile?.uid) {
@@ -61,28 +130,42 @@ export default function AdminLayout() {
     }
 
     return () => {
+      window.clearInterval(pollInterval);
       unsubKYC();
       unsubTX();
       if (unsubWallets) unsubWallets();
     };
-  }, [profile?.uid]);
+  }, [profile?.uid, navigate]);
+
+  const handleEnableAdminAlerts = async () => {
+    const res = await requestPhoneNotificationPermission();
+    setNotifPerm(res);
+    if (res === 'granted') {
+      toast.success('অ্যাডমিন অর্ডার নোটিফিকেশন চালু হয়েছে!');
+    } else if (res === 'denied') {
+      toast.error('ব্রাউজার সেটিংস থেকে Notification Allow করুন');
+    }
+  };
 
   const adminBalanceUsd = React.useMemo(() => {
     return adminWallets.reduce((acc, w) => acc + convert(Number(w.balance) || 0, w.currency || 'USD', 'USD'), 0);
   }, [adminWallets, convert]);
 
+  const pendingDepositsCount = (pendingCounts['add_money'] || 0) + (pendingCounts['cash_in'] || 0);
+  const pendingTotalAlerts = totalPendingOrders + pendingKYCCount;
+
   const menuItems = [
     { id: 'dashboard', label: t('dashboard'), icon: LayoutDashboard, path: '/admin-dashboard' },
-    { id: 'deposits', label: t('deposits'), icon: Wallet, path: '/admin-dashboard/deposits' },
-    { id: 'send-money', label: t('sendMoney'), icon: Send, path: '/admin-dashboard/send-money' },
-    { id: 'exchange', label: 'Exchanges', icon: RefreshCw, path: '/admin-dashboard/exchange', badge: pendingExchangeCount > 0 ? pendingExchangeCount : null },
-    { id: 'withdraw', label: t('withdraw'), icon: ArrowUpRight, path: '/admin-dashboard/withdraw' },
-    { id: 'recharge', label: t('recharge'), icon: Zap, path: '/admin-dashboard/recharge' },
+    { id: 'deposits', label: t('deposits'), icon: Wallet, path: '/admin-dashboard/deposits', badge: pendingDepositsCount > 0 ? pendingDepositsCount : null },
+    { id: 'send-money', label: t('sendMoney'), icon: Send, path: '/admin-dashboard/send-money', badge: pendingCounts['send_money'] > 0 ? pendingCounts['send_money'] : null },
+    { id: 'exchange', label: 'Exchanges', icon: RefreshCw, path: '/admin-dashboard/exchange', badge: pendingCounts['exchange'] > 0 ? pendingCounts['exchange'] : null },
+    { id: 'withdraw', label: t('withdraw'), icon: ArrowUpRight, path: '/admin-dashboard/withdraw', badge: pendingCounts['withdraw'] > 0 ? pendingCounts['withdraw'] : null },
+    { id: 'recharge', label: t('recharge'), icon: Zap, path: '/admin-dashboard/recharge', badge: pendingCounts['recharge'] > 0 ? pendingCounts['recharge'] : null },
     { id: 'sub-admins', label: 'Sub Admins', icon: ShieldCheck, path: '/admin-dashboard/sub-admins' },
     { id: 'sub-admin-logs', label: 'Operator Logs', icon: History, path: '/admin-dashboard/sub-admin-logs' },
     { id: 'users', label: t('users'), icon: Users, path: '/admin-dashboard/users', badge: pendingKYCCount > 0 ? pendingKYCCount : null },
     { id: 'rates', label: t('rates'), icon: TrendingUp, path: '/admin-dashboard/rates' },
-    { id: 'notifications', label: t('notifications'), icon: Bell, path: '/admin-dashboard/notifications' },
+    { id: 'notifications', label: t('notifications'), icon: Bell, path: '/admin-dashboard/notifications', badge: totalPendingOrders > 0 ? totalPendingOrders : null },
     { id: 'messages', label: t('messages'), icon: MessageSquare, path: '/admin-dashboard/messages' },
     { id: 'disputes', label: t('disputes'), icon: AlertTriangle, path: '/admin-dashboard/disputes', color: 'text-red-500' },
     { id: 'security', label: 'Security & Vault', icon: ShieldAlert, path: '/admin-dashboard/security', color: 'text-amber-400' },
@@ -108,16 +191,27 @@ export default function AdminLayout() {
           </Button>
           <span className="font-display font-bold text-lg tracking-tight">Tuktak Admin</span>
         </div>
-        <div className="flex items-center gap-3">
-          <div className="flex flex-col items-end mr-2">
-            <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest leading-none mb-1">Wallet Balance</span>
-            <span className="text-sm font-black text-red-500">{adminBalanceUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC</span>
+        <div className="flex items-center gap-2">
+          <div className="flex flex-col items-end mr-1 max-w-[110px]">
+            <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest leading-none mb-0.5">Balance</span>
+            <span className="text-xs font-black text-red-500 truncate max-w-full tabular-nums">{adminBalanceUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC</span>
           </div>
-          <Button variant="ghost" size="icon" className="relative text-slate-400" onClick={() => navigate('/admin-dashboard/notifications')}>
+          <PWAInstallButton
+            label="App"
+            compact
+            alwaysShowGuide
+            guideAppName="TukTak Admin"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold px-2.5 py-1.5 text-[11px] transition shadow-lg shadow-red-600/20 whitespace-nowrap"
+          />
+          <Button variant="ghost" size="icon" className="relative text-slate-400 h-9 w-9" onClick={() => navigate('/admin-dashboard/notifications')}>
             <Bell className="w-5 h-5" />
-            {pendingKYCCount > 0 && <span className="absolute top-2 right-2 w-2 h-2 bg-red-500 rounded-full" />}
+            {pendingTotalAlerts > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 bg-red-500 text-white text-[9px] font-black rounded-full flex items-center justify-center">
+                {pendingTotalAlerts > 9 ? '9+' : pendingTotalAlerts}
+              </span>
+            )}
           </Button>
-          <div className="w-8 h-8 rounded-full bg-slate-800 border border-white/10 flex items-center justify-center text-xs font-bold text-red-500" onClick={() => navigate('/admin-dashboard/settings')}>
+          <div className="w-8 h-8 rounded-full bg-slate-800 border border-white/10 flex items-center justify-center text-xs font-bold text-red-500 shrink-0" onClick={() => navigate('/admin-dashboard/settings')}>
             {profile?.displayName?.[0] || 'A'}
           </div>
         </div>
@@ -190,7 +284,13 @@ export default function AdminLayout() {
                 })}
               </nav>
 
-              <div className="p-4 border-t border-white/5">
+              <div className="p-4 border-t border-white/5 space-y-2.5">
+                <PWAInstallButton
+                  label="Admin App ইনস্টল করুন"
+                  alwaysShowGuide
+                  guideAppName="TukTak Admin"
+                  className="w-full py-2.5 px-3 rounded-2xl bg-red-600/20 hover:bg-red-600/30 border border-red-500/35 text-red-300 text-xs font-bold inline-flex items-center justify-center gap-2 transition"
+                />
                 <Button 
                   variant="ghost" 
                   className="w-full justify-start text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded-2xl h-12"
@@ -225,7 +325,14 @@ export default function AdminLayout() {
             </div>
           </div>
           
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-4">
+            <PWAInstallButton
+              label="Admin App ইনস্টল"
+              compact
+              alwaysShowGuide
+              guideAppName="TukTak Admin"
+              className="inline-flex items-center gap-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold px-3.5 py-2 text-xs transition shadow-lg shadow-red-600/20 whitespace-nowrap"
+            />
             <div className="flex items-center gap-2 px-4 py-2 bg-white/5 border border-white/10 rounded-2xl">
               <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
               <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">{t('system_online', 'System Online')}</span>
@@ -237,6 +344,16 @@ export default function AdminLayout() {
                 <p className="text-lg font-black text-red-500 leading-none">{adminBalanceUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC</p>
               </div>
               <div className="h-8 w-[1px] bg-white/10 mx-2" />
+              {notifPerm !== 'granted' && (
+                <button
+                  type="button"
+                  onClick={() => void handleEnableAdminAlerts()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold px-3 py-2 text-xs hover:bg-amber-500/25 transition whitespace-nowrap"
+                >
+                  <BellRing className="w-3.5 h-3.5" />
+                  <span>অ্যালার্ট চালু</span>
+                </button>
+              )}
               <Button 
                 variant="ghost" 
                 size="icon" 
@@ -244,7 +361,11 @@ export default function AdminLayout() {
                 onClick={() => navigate('/admin-dashboard/notifications')}
               >
                 <Bell className="w-5 h-5" />
-                <span className="absolute top-3 right-3 w-2 h-2 bg-red-500 rounded-full border-2 border-slate-950" />
+                {pendingTotalAlerts > 0 && (
+                  <span className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] px-1 bg-red-500 text-white text-[10px] font-black rounded-full flex items-center justify-center border-2 border-slate-950">
+                    {pendingTotalAlerts > 9 ? '9+' : pendingTotalAlerts}
+                  </span>
+                )}
               </Button>
               <Button 
                 variant="ghost" 

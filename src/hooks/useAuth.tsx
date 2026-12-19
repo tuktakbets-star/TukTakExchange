@@ -3,6 +3,13 @@ import { useNavigate } from 'react-router-dom';
 import { supabaseService, where } from '../lib/supabaseService';
 import { supabase } from '../lib/supabase';
 import { User as SupabaseUser } from '@supabase/supabase-js';
+import { toast } from 'sonner';
+import {
+  getOrCreateSessionId,
+  registerUserDevice,
+  heartbeatUserDevice,
+  manageUserDevice,
+} from '../lib/deviceTracker';
 import {
   getCountryByCodeOrName,
   hasExplicitCountry,
@@ -166,8 +173,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return 'BDT';
   });
 
-  const logout = async (soft = false) => {
+  const logout = async (soft = false, skipDeviceLogout = false) => {
     try {
+      if (!skipDeviceLogout) {
+        const { data: sessData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+        const accessToken = sessData?.session?.access_token;
+        if (accessToken) {
+          await manageUserDevice(accessToken, 'logout').catch(() => {});
+        }
+      }
       await supabaseService.signOut();
       clearCachedProfile(user?.id);
       localStorage.removeItem('user');
@@ -301,12 +315,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let unsubscribeWallets: (() => void) | null = null;
     let safetyTimer: ReturnType<typeof setTimeout> | null = null;
     let authInitTimer: ReturnType<typeof setTimeout> | null = null;
+    let deviceHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let registeredForToken: string | null = null;
+    let handleDeviceFocus: (() => void) | null = null;
 
-    let localSessionId = sessionStorage.getItem('sessionId');
-    if (!localSessionId) {
-      localSessionId = Math.random().toString(36).substring(2, 15);
-      sessionStorage.setItem('sessionId', localSessionId);
-    }
+    getOrCreateSessionId();
 
     // Guarantee app boot never stalls forever if Supabase session restore/refresh hangs
     authInitTimer = setTimeout(() => {
@@ -334,6 +347,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (unsubscribeProfile) unsubscribeProfile();
         if (unsubscribeRequests) unsubscribeRequests();
         if (unsubscribeWallets) unsubscribeWallets();
+        if (deviceHeartbeatTimer) clearInterval(deviceHeartbeatTimer);
+        if (handleDeviceFocus) window.removeEventListener('focus', handleDeviceFocus);
+
+        const accessToken = session?.access_token || '';
+        if (accessToken) {
+          const checkDeviceAccess = async (isInitial: boolean) => {
+            const res = isInitial
+              ? await registerUserDevice(accessToken)
+              : await heartbeatUserDevice(accessToken);
+            if (res.status === 403 && res.data?.code === 'DEVICE_BLOCKED') {
+              toast.error('এই ডিভাইসটি ব্লক করা আছে। অন্য ডিভাইস থেকে আনব্লক করুন।');
+              await logout(true, true);
+              return false;
+            }
+            if (res.status === 401 && res.data?.code === 'SESSION_REVOKED') {
+              toast.error('অন্য একটি ডিভাইস থেকে আপনাকে লগআউট করা হয়েছে।');
+              await logout(true, true);
+              return false;
+            }
+            return true;
+          };
+
+          if (registeredForToken !== accessToken) {
+            registeredForToken = accessToken;
+            void checkDeviceAccess(true);
+          }
+
+          deviceHeartbeatTimer = setInterval(() => {
+            if (document.visibilityState === 'visible') {
+              void checkDeviceAccess(false);
+            }
+          }, 45_000);
+          handleDeviceFocus = () => {
+            void checkDeviceAccess(false);
+          };
+          window.addEventListener('focus', handleDeviceFocus);
+        }
 
         const buildFallbackProfile = (): UserProfile => {
           const metaCountryCode = sbUser.user_metadata?.country_code || sbUser.user_metadata?.country;
@@ -457,6 +507,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (unsubscribeProfile) unsubscribeProfile();
         if (unsubscribeRequests) unsubscribeRequests();
         if (unsubscribeWallets) unsubscribeWallets();
+        if (deviceHeartbeatTimer) clearInterval(deviceHeartbeatTimer);
+        if (handleDeviceFocus) window.removeEventListener('focus', handleDeviceFocus);
+        deviceHeartbeatTimer = null;
+        handleDeviceFocus = null;
+        registeredForToken = null;
         unsubscribeProfile = null;
         unsubscribeRequests = null;
         unsubscribeWallets = null;
@@ -469,6 +524,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       if (authInitTimer) clearTimeout(authInitTimer);
       if (safetyTimer) clearTimeout(safetyTimer);
+      if (deviceHeartbeatTimer) clearInterval(deviceHeartbeatTimer);
+      if (handleDeviceFocus) window.removeEventListener('focus', handleDeviceFocus);
       subscription.unsubscribe();
       if (unsubscribeProfile) unsubscribeProfile();
       if (unsubscribeRequests) unsubscribeRequests();

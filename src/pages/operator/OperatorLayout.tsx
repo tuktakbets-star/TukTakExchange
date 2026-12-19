@@ -32,6 +32,9 @@ import {
   requestPhoneNotificationPermission,
   showPhoneAlertNotification,
 } from '@/lib/phoneAlerts';
+import { bindAudioUnlockOnce } from '@/lib/ringtone';
+import { mapOrderServiceType, triggerIncomingOrderAlert } from '@/lib/orderAlerts';
+import { heartbeatOperatorDevice, manageOperatorDevice } from '@/lib/deviceTracker';
 
 export default function OperatorLayout() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -46,16 +49,52 @@ export default function OperatorLayout() {
   const hydrated = hydrateOperatorSession();
   const operatorSession = hydrated || JSON.parse(sessionStorage.getItem('operator_session') || '{}');
   const [notifPerm, setNotifPerm] = useState<string>(() => getPhoneNotificationPermission());
-  const prevPendingCountRef = React.useRef<number | null>(null);
+  const seenPendingOrderIdsRef = React.useRef<Set<string> | null>(null);
+  const operatorAllowedRef = React.useRef<string[]>([]);
+
+  useEffect(() => {
+    operatorAllowedRef.current = Array.isArray(operator?.allowedServices)
+      ? operator.allowedServices
+      : Array.isArray(operator?.allowed_services)
+        ? operator.allowed_services
+        : Array.isArray(operatorSession?.allowedServices)
+          ? operatorSession.allowedServices
+          : [];
+  }, [operator, operatorSession?.allowedServices]);
 
   useEffect(() => {
     if (!operatorSession.id) return;
+    bindAudioUnlockOnce();
 
     const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
     if (manifestLink) {
       manifestLink.href = '/operator-manifest.webmanifest';
     }
     document.title = 'TukTak Operator';
+
+    // Real-time check & heartbeat for operator device session (kicks out if revoked/blocked remotely)
+    const runDeviceHeartbeat = async () => {
+      if (!operatorSession.sessionToken) return;
+      const res = await heartbeatOperatorDevice(operatorSession.id, operatorSession.sessionToken);
+      if (res.status === 401 || res.status === 403) {
+        const msg =
+          res.data?.code === 'DEVICE_BLOCKED'
+            ? 'এই ডিভাইসটি ব্লক করা হয়েছে।'
+            : res.data?.error || 'অন্য ডিভাইস থেকে এই সেশনটি লগআউট করা হয়েছে।';
+        clearOperatorSession();
+        toast.error(msg);
+        navigate('/operator/login');
+      }
+    };
+
+    void runDeviceHeartbeat();
+    const hbInterval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void runDeviceHeartbeat();
+      }
+    }, 35_000);
+    const onFocus = () => void runDeviceHeartbeat();
+    window.addEventListener('focus', onFocus);
 
     const unsub = supabaseService.subscribeToDocument('sub_admins', operatorSession.id, (data) => {
       if (data) setOperator(data);
@@ -71,7 +110,6 @@ export default function OperatorLayout() {
       setLedgerBalance(credit - debit);
     });
 
-    // ... unsub notifications ...
     const unsubNotifications = supabaseService.subscribeToCollection('notifications', [
       where('sub_admin_id', '==', operatorSession.id),
       where('read', '==', false)
@@ -79,71 +117,83 @@ export default function OperatorLayout() {
       setUnreadMessages(data.length);
     });
 
-    // Listen for NEW public orders and count per type (bounded for fast loading)
-    const unsubOrders = supabaseService.subscribeToCollection('transactions', [
-      orderBy('created_at', 'desc'),
-      limit(80)
-    ], (data) => {
-      if (!data) return;
-      
-      const sessionStr = sessionStorage.getItem('operator_session');
-      if (!sessionStr) return;
-      const session = JSON.parse(sessionStr);
+    const processOrders = (data: any[]) => {
+      if (!Array.isArray(data)) return;
+      const session = hydrateOperatorSession() || operatorSession;
+      const allowed = operatorAllowedRef.current;
 
       const publicOrders = data.filter(o => {
         const s = (o.status || '').toLowerCase().trim();
         const saId = o.assigned_sub_admin_id || o.assignedSubAdminId;
-        return s === 'pending' && !saId;
+        if (s !== 'pending' || saId) return false;
+        const mapped = mapOrderServiceType(o.type);
+        return !allowed.length || allowed.includes(mapped);
       });
 
       const myOrders = data.filter(o => {
         const s = (o.status || '').toLowerCase().trim();
         const saId = o.assigned_sub_admin_id || o.assignedSubAdminId;
-        // Include any active status specifically for the claimed orders too
         const isActiveStatus = ['accepted', 'processing', 'holding', 'waiting_confirmation', 'mark_as_paid', 'disputed'].includes(s);
-        return isActiveStatus && saId === session.id;
+        return isActiveStatus && String(saId) === String(session.id);
       });
-      
+
+      const currentPendingIds = new Set<string>();
+      const newlyArrived: any[] = [];
+      publicOrders.forEach((o) => {
+        if (!o?.id) return;
+        const idStr = String(o.id);
+        currentPendingIds.add(idStr);
+        if (seenPendingOrderIdsRef.current && !seenPendingOrderIdsRef.current.has(idStr)) {
+          newlyArrived.push(o);
+        }
+      });
+
+      if (seenPendingOrderIdsRef.current === null) {
+        seenPendingOrderIdsRef.current = currentPendingIds;
+      } else {
+        newlyArrived.slice(0, 3).forEach((order) => {
+          triggerIncomingOrderAlert({
+            order,
+            role: 'operator',
+            onOpen: (targetPath) => navigate(targetPath),
+          });
+        });
+        currentPendingIds.forEach((id) => seenPendingOrderIdsRef.current!.add(id));
+      }
+
       const allActive = [...publicOrders, ...myOrders];
       setPendingOrdersCount(allActive.length);
-      if (prevPendingCountRef.current !== null && allActive.length > prevPendingCountRef.current) {
-        void showPhoneAlertNotification({
-          title: 'নতুন অর্ডার এসেছে — TukTak Operator',
-          body: `${publicOrders.length}টি পেন্ডিং অর্ডার অপেক্ষমাণ আছে। অর্ডার গ্রহণ করতে ট্যাপ করুন।`,
-          tag: 'operator_new_order',
-          url: '/operator/dashboard',
-          requireInteraction: false,
-        });
-      }
-      prevPendingCountRef.current = allActive.length;
-      
+
       const counts: Record<string, number> = {};
       allActive.forEach(o => {
-        let rawType = (o.type || 'unknown').toLowerCase().trim();
-        
-        // Match against menu collection types
-        let mappedType = '';
-        if (rawType.includes('add') || rawType.includes('money')) mappedType = 'add_money';
-        else if (rawType.includes('cash_in') || rawType.includes('cashin')) mappedType = 'cash_in';
-        else if (rawType.includes('exchange') || rawType.includes('swap')) mappedType = 'exchange';
-        else if (rawType.includes('withdraw')) mappedType = 'withdraw';
-        else if (rawType.includes('recharge') || rawType.includes('mobile')) mappedType = 'recharge';
-        else mappedType = rawType.replace(/\s+/g, '_');
-
+        const mappedType = mapOrderServiceType(o.type);
         if (mappedType) {
           counts[mappedType] = (counts[mappedType] || 0) + 1;
         }
       });
       setCountsByType(counts);
-    });
+    };
+
+    const orderConstraints = [orderBy('created_at', 'desc'), limit(80)];
+    const unsubOrders = supabaseService.subscribeToCollection('transactions', orderConstraints, processOrders);
+
+    // Lightweight polling fallback in case Realtime websocket drops on mobile/Vercel
+    const pollOrdersInterval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        supabaseService.getCollection('transactions', orderConstraints).then(processOrders).catch(() => {});
+      }
+    }, 20_000);
 
     return () => {
+      window.clearInterval(hbInterval);
+      window.clearInterval(pollOrdersInterval);
+      window.removeEventListener('focus', onFocus);
       unsub();
       unsubLedger();
       unsubNotifications();
       unsubOrders();
     };
-  }, [operatorSession.id]);
+  }, [operatorSession.id, operatorSession.sessionToken, navigate]);
 
   const allowedServices = operator?.allowedServices || [];
 
@@ -207,6 +257,9 @@ export default function OperatorLayout() {
 
   const handleLogout = async () => {
     if (operatorSession?.id) {
+      if (operatorSession.sessionToken) {
+        await manageOperatorDevice(operatorSession.id, operatorSession.sessionToken, 'logout').catch(() => {});
+      }
       try {
         await supabaseService.updateDocument('sub_admins', operatorSession.id, {
           is_online: false,

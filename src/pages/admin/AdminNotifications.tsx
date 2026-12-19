@@ -22,10 +22,16 @@ import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
+import { useNavigate } from 'react-router-dom';
+import { orderBy, limit } from '../../lib/supabaseService';
+import { formatOrderSummary, getAdminOrderPath, getOrderServiceLabel, mapOrderServiceType } from '@/lib/orderAlerts';
+import { ArrowRight } from 'lucide-react';
 
 export default function AdminNotifications() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [notifications, setNotifications] = useState<any[]>([]);
+  const [pendingOrders, setPendingOrders] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
   const [targetType, setTargetType] = useState<'all' | 'specific'>('all');
   const [selectedUser, setSelectedUser] = useState('');
@@ -35,10 +41,19 @@ export default function AdminNotifications() {
     const unsubNotifs = supabaseService.subscribeToCollection('notifications', [], (data) => {
       setNotifications(data.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()));
     });
+    const unsubOrders = supabaseService.subscribeToCollection(
+      'transactions',
+      [orderBy('created_at', 'desc'), limit(50)],
+      (data) => {
+        const pending = (data || []).filter((tx: any) => String(tx?.status || '').toLowerCase().trim() === 'pending');
+        setPendingOrders(pending);
+      }
+    );
     const unsubUsers = supabaseService.subscribeToCollection('users', [], (data) => setUsers(data));
     setLoading(false);
     return () => {
       unsubNotifs();
+      unsubOrders();
       unsubUsers();
     };
   }, []);
@@ -86,6 +101,62 @@ export default function AdminNotifications() {
           <p className="text-slate-400 mt-1">{t('realTimeStats')}</p>
         </div>
       </div>
+
+      {/* Live Incoming Pending Orders */}
+      <Card className="glass-dark border-amber-500/20 rounded-[2rem] p-5 sm:p-6">
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 bg-amber-500/15 rounded-xl flex items-center justify-center text-amber-400 shrink-0">
+              <Bell className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-base sm:text-lg font-bold text-white truncate">
+                নতুন / অপেক্ষমাণ অর্ডার অ্যালার্ট
+              </h3>
+              <p className="text-xs text-slate-400">
+                ইউজার অর্ডার দিলে রিয়েলটাইমে এখানে চলে আসবে
+              </p>
+            </div>
+          </div>
+          <Badge className="bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
+            {pendingOrders.length} পেন্ডিং
+          </Badge>
+        </div>
+
+        {pendingOrders.length === 0 ? (
+          <div className="py-6 text-center text-xs text-slate-500 border border-white/5 rounded-2xl bg-white/[0.02]">
+            এই মুহূর্তে কোনো অপেক্ষমাণ অর্ডার নেই।
+          </div>
+        ) : (
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-72 overflow-y-auto pr-1">
+            {pendingOrders.slice(0, 18).map((order) => {
+              const serviceKey = mapOrderServiceType(order.type);
+              const targetPath = getAdminOrderPath(serviceKey);
+              return (
+                <button
+                  key={order.id}
+                  type="button"
+                  onClick={() => navigate(targetPath)}
+                  className="p-3.5 rounded-2xl bg-white/[0.03] hover:bg-amber-500/10 border border-white/10 hover:border-amber-500/30 text-left transition flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-amber-300 truncate">
+                      {getOrderServiceLabel(serviceKey)}
+                    </p>
+                    <p className="text-xs font-semibold text-white truncate mt-0.5">
+                      {formatOrderSummary(order)}
+                    </p>
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      {order.createdAt ? new Date(order.createdAt).toLocaleString('bn-BD') : ''}
+                    </p>
+                  </div>
+                  <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </Card>
 
       <div className="grid lg:grid-cols-3 gap-8">
         {/* Composer */}

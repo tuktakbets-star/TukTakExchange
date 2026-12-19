@@ -76,6 +76,39 @@ export function stopSupportRingtone() {
   }
 }
 
+export function playNewOrderChime() {
+  bindAudioUnlockOnce();
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === "suspended") {
+    ctx.resume().catch(() => {});
+  }
+  if (ctx.state !== "running") return;
+
+  const now = ctx.currentTime;
+  const tones = [
+    { freq: 587.33, start: 0, dur: 0.14 },
+    { freq: 880.0, start: 0.14, dur: 0.22 },
+    { freq: 1174.66, start: 0.32, dur: 0.28 },
+  ];
+
+  tones.forEach(({ freq, start, dur }) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(freq, now + start);
+
+    gain.gain.setValueAtTime(0.0001, now + start);
+    gain.gain.exponentialRampToValueAtTime(0.16, now + start + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now + start);
+    osc.stop(now + start + dur + 0.03);
+  });
+}
+
 export function isAudioUnlocked(): boolean {
   const ctx = getAudioContext();
   return Boolean(ctx && ctx.state === "running");

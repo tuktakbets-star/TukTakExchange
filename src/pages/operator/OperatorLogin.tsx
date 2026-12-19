@@ -8,6 +8,7 @@ import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { supabaseService, where, supabase } from '../../lib/supabaseService';
 import { saveOperatorSession } from '../../lib/operatorSession';
+import { registerOperatorDevice } from '../../lib/deviceTracker';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
 import bcrypt from 'bcryptjs';
 
@@ -87,15 +88,24 @@ export default function OperatorLogin() {
         locked_until: null
       });
 
-      // 5. Save device info
+      // 5. Register device with server (captures real IP, blocks banned devices, issues verified sessionToken)
+      const regRes = await registerOperatorDevice(username, password);
+      if (regRes.status === 403 && regRes.data?.code === 'DEVICE_BLOCKED') {
+        throw new Error(regRes.data?.error || 'এই ডিভাইসটি ব্লক করা আছে। অন্য ডিভাইস থেকে আনব্লক করুন।');
+      }
+
+      const issuedSessionToken = regRes.data?.ok ? regRes.data.sessionToken : undefined;
+      const detectedIp = regRes.data?.device?.ip || 'Unknown';
+
+      // Best-effort legacy log insert for admin sub_admin_logs
       await supabaseService.addDocument('sub_admin_devices', {
         sub_admin_id: subAdmin.id,
-        device_name: navigator.platform,
-        ip_address: '127.0.0.1', // Real IP usually comes from server
+        device_name: regRes.data?.device?.label || navigator.platform,
+        ip_address: detectedIp,
         browser: navigator.userAgent,
         logged_in_at: new Date().toISOString(),
         is_current: true
-      });
+      }).catch(() => {});
 
       // 6. Set persistent session & mark online
       await supabase
@@ -109,6 +119,7 @@ export default function OperatorLogin() {
         fullName: subAdmin.full_name,
         role: 'sub_admin',
         allowedServices: Array.isArray(subAdmin.allowed_services) ? subAdmin.allowed_services : [],
+        sessionToken: issuedSessionToken,
         at: Date.now()
       });
 

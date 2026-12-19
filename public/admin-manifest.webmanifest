@@ -1,0 +1,32 @@
+{
+  "id": "/admin-dashboard/",
+  "name": "TukTak Admin",
+  "short_name": "TukTak Admin",
+  "description": "Standalone Admin & Control Center app for TukTak Exchange with real-time order alerts, KYC reviews, live support rings, and vault monitoring.",
+  "start_url": "/admin-dashboard",
+  "scope": "/admin-dashboard",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#0f172a",
+  "background_color": "#020617",
+  "icons": [
+    {
+      "src": "/admin-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/admin-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/admin-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

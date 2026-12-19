@@ -14,7 +14,13 @@ import {
   Camera,
   ToggleLeft as Toggle,
   Monitor,
-  BadgeDollarSign
+  BadgeDollarSign,
+  Laptop,
+  RefreshCw,
+  Ban,
+  ShieldOff,
+  Trash2,
+  Loader2
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -22,6 +28,14 @@ import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { supabaseService } from '@/lib/supabaseService';
+import { hydrateOperatorSession } from '@/lib/operatorSession';
+import {
+  TrackedDeviceRecord,
+  detectClientDeviceInfo,
+  formatRelativeDeviceTime,
+  listOperatorDevices,
+  manageOperatorDevice,
+} from '@/lib/deviceTracker';
 
 export default function OperatorProfile() {
   const [operator, setOperator] = useState<any>(null);
@@ -31,22 +45,75 @@ export default function OperatorProfile() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [dataLoading, setDataLoading] = useState(true);
+  const [devices, setDevices] = useState<TrackedDeviceRecord[]>([]);
+  const [devicesLoading, setDevicesLoading] = useState(false);
+  const [deviceActionId, setDeviceActionId] = useState<string | null>(null);
+  const [sessionTokenMissing, setSessionTokenMissing] = useState(false);
+  const currentClientInfo = React.useMemo(() => detectClientDeviceInfo(), []);
+
+  const fetchDevices = React.useCallback(async () => {
+    const session = hydrateOperatorSession();
+    if (!session?.id) return;
+    if (!session.sessionToken) {
+      setSessionTokenMissing(true);
+      setDevices([]);
+      return;
+    }
+    setSessionTokenMissing(false);
+    setDevicesLoading(true);
+    try {
+      const res = await listOperatorDevices(session.id, session.sessionToken);
+      if (res.data?.ok && Array.isArray(res.data.devices)) {
+        setDevices(res.data.devices);
+      }
+    } finally {
+      setDevicesLoading(false);
+    }
+  }, []);
 
   React.useEffect(() => {
     fetchProfile();
-  }, []);
+    void fetchDevices();
+  }, [fetchDevices]);
 
   const fetchProfile = async () => {
-    const sessionStr = sessionStorage.getItem('operator_session') || localStorage.getItem('operator_session');
-    if (!sessionStr) return;
-    const session = JSON.parse(sessionStr);
+    const session = hydrateOperatorSession();
+    if (!session?.id) return;
 
-    const { data } = await supabaseService.getDocument('sub_admins', session.id);
+    const { data } = await supabaseService.getDocument('sub_admins', String(session.id));
     if (data) {
       setOperator(data);
       setIsOnline(data.is_online ?? data.isOnline ?? true);
     }
     setDataLoading(false);
+  };
+
+  const handleOperatorDeviceAction = async (
+    targetDeviceId: string | undefined,
+    action: 'logout' | 'logout_others' | 'block' | 'unblock' | 'remove'
+  ) => {
+    const session = hydrateOperatorSession();
+    if (!session?.id || !session.sessionToken) {
+      toast.error('ডিভাইস নিয়ন্ত্রণের জন্য একবার পুনরায় লগইন করুন।');
+      return;
+    }
+    setDeviceActionId(`${targetDeviceId || 'all'}:${action}`);
+    try {
+      const res = await manageOperatorDevice(session.id, session.sessionToken, action, targetDeviceId);
+      if (!res.data?.ok) throw new Error(res.data?.error || 'অপারেশন ব্যর্থ হয়েছে');
+      if (Array.isArray(res.data.devices)) {
+        setDevices(res.data.devices);
+      }
+      if (action === 'logout') toast.success('ডিভাইসটি লগআউট করা হয়েছে।');
+      else if (action === 'logout_others') toast.success('অন্য সব ডিভাইস থেকে লগআউট করা হয়েছে।');
+      else if (action === 'block') toast.success('ডিভাইসটি ব্লক করা হয়েছে।');
+      else if (action === 'unblock') toast.success('ডিভাইসটি আনব্লক করা হয়েছে।');
+      else toast.success('ডিভাইসের তথ্য মুছে ফেলা হয়েছে।');
+    } catch (err: any) {
+      toast.error(err?.message || 'অপারেশন ব্যর্থ হয়েছে।');
+    } finally {
+      setDeviceActionId(null);
+    }
   };
 
   const profile = {
@@ -58,11 +125,6 @@ export default function OperatorProfile() {
     balanceType: operator?.balance_type || 'VND',
     avatar: null
   };
-
-  const devices = [
-    { id: 1, name: 'Chrome on Windows', ip: '103.114.172.95', browser: 'Chrome 123.0', time: 'Active Now', isCurrent: true },
-    { id: 2, name: 'Safari on iPhone', ip: '202.4.32.11', browser: 'Safari Mobile', time: 'Last active 2 hrs ago', isCurrent: false }
-  ];
 
   const handleUpdatePassword = (e: React.FormEvent) => {
     e.preventDefault();
@@ -273,33 +335,196 @@ export default function OperatorProfile() {
              </span>
           </section>
 
-          {/* Section 4: Device Manager */}
-          <section className="bg-[#161b22] border border-white/5 rounded-[2rem] sm:rounded-[3rem] p-6 sm:p-10">
-             <div className="flex items-center gap-3 mb-6 sm:mb-8">
-                <div className="w-8 h-8 sm:w-10 sm:h-10 bg-blue-600/10 rounded-xl flex items-center justify-center">
-                   <Monitor className="w-4 h-4 sm:w-5 sm:h-5 text-blue-500" />
+          {/* Section 4: Live Device Manager */}
+          <section className="bg-[#161b22] border border-white/5 rounded-[2rem] sm:rounded-[3rem] p-5 sm:p-8 min-w-0">
+             <div className="flex items-center justify-between gap-2 mb-5">
+                <div className="flex items-center gap-3 min-w-0">
+                   <div className="w-9 h-9 bg-blue-600/10 rounded-xl flex items-center justify-center shrink-0">
+                      <Monitor className="w-4 h-4 sm:w-5 sm:h-5 text-blue-400" />
+                   </div>
+                   <div className="min-w-0">
+                      <h3 className="text-base font-bold font-display tracking-tight truncate">Login Devices</h3>
+                      <p className="text-[11px] text-slate-400 truncate">সব লগইন ডিভাইস নিয়ন্ত্রণ করুন</p>
+                   </div>
                 </div>
-                <h3 className="text-base sm:text-lg font-bold font-display tracking-tight">Access History</h3>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  disabled={devicesLoading}
+                  onClick={() => void fetchDevices()}
+                  className="h-8 w-8 text-slate-400 hover:text-white shrink-0"
+                  title="Refresh"
+                >
+                  <RefreshCw className={cn("w-4 h-4", devicesLoading && "animate-spin")} />
+                </Button>
              </div>
 
-             <div className="space-y-4 sm:space-y-6">
-                {devices.map((device) => (
-                   <div key={device.id} className="relative p-4 sm:p-6 bg-white/5 border border-white/5 rounded-2xl sm:rounded-3xl group overflow-hidden">
-                      {device.isCurrent && (
-                        <div className="absolute top-0 right-0 px-3 py-1 bg-blue-600 text-white text-[8px] font-black uppercase italic rounded-bl-xl tracking-tighter">Current Session</div>
-                      )}
-                      
-                      <div className="flex gap-4">
-                         <Smartphone className={cn("w-5 h-5 sm:w-6 sm:h-6", device.isCurrent ? "text-blue-500" : "text-slate-700")} />
-                         <div className="flex-1 min-w-0 text-left">
-                            <p className="font-bold text-xs sm:text-sm tracking-tight truncate">{device.name}</p>
-                            <p className="text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-widest mt-1 truncate">{device.ip}</p>
-                            <p className="text-[9px] sm:text-[10px] font-black text-blue-500 mt-2 uppercase italic">{device.time}</p>
-                         </div>
+             {sessionTokenMissing && (
+               <div className="p-3.5 mb-4 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200 leading-relaxed">
+                 নতুন ডিভাইস ডিটেকশন ও ব্লক সিস্টেম চালু করতে অনুগ্রহ করে একবার লগআউট করে পুনরায় লগইন করুন।
+               </div>
+             )}
+
+             <div className="space-y-3">
+                {devicesLoading && devices.length === 0 ? (
+                  <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-400">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    ডিভাইস লোড হচ্ছে...
+                  </div>
+                ) : devices.length === 0 ? (
+                  <div className="p-4 bg-white/5 border border-white/10 rounded-2xl flex items-center gap-3">
+                    {currentClientInfo.isMobile ? (
+                      <Smartphone className="w-5 h-5 text-blue-400 shrink-0" />
+                    ) : (
+                      <Laptop className="w-5 h-5 text-blue-400 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-white truncate">{currentClientInfo.label}</p>
+                      <p className="text-[10px] text-emerald-400 font-bold mt-0.5">বর্তমান সেশন • সক্রিয়</p>
+                    </div>
+                  </div>
+                ) : (
+                  devices.map((device) => {
+                    const isActive = device.status === 'active';
+                    const isBlocked = device.status === 'blocked';
+                    const isBusyLogout = deviceActionId === `${device.deviceId}:logout`;
+                    const isBusyBlock =
+                      deviceActionId === `${device.deviceId}:block` ||
+                      deviceActionId === `${device.deviceId}:unblock`;
+                    const isBusyRemove = deviceActionId === `${device.deviceId}:remove`;
+
+                    return (
+                      <div
+                        key={device.deviceId}
+                        className={cn(
+                          "relative p-4 border rounded-2xl space-y-3 overflow-hidden",
+                          device.isCurrent
+                            ? "bg-blue-500/10 border-blue-500/30"
+                            : isBlocked
+                              ? "bg-red-500/10 border-red-500/25"
+                              : isActive
+                                ? "bg-white/5 border-emerald-500/25"
+                                : "bg-white/[0.03] border-white/10"
+                        )}
+                      >
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className={cn(
+                              "w-9 h-9 rounded-xl flex items-center justify-center shrink-0",
+                              device.isCurrent
+                                ? "bg-blue-500/20 text-blue-300"
+                                : isBlocked
+                                  ? "bg-red-500/20 text-red-300"
+                                  : isActive
+                                    ? "bg-emerald-500/20 text-emerald-300"
+                                    : "bg-white/5 text-slate-400"
+                            )}>
+                              {device.isMobile ? (
+                                <Smartphone className="w-4 h-4" />
+                              ) : (
+                                <Laptop className="w-4 h-4" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-bold text-xs sm:text-sm text-white truncate">{device.label}</p>
+                              <p className="text-[10px] text-slate-400 truncate mt-0.5">
+                                IP: {device.ip || 'Unknown'}
+                              </p>
+                              <p className="text-[10px] text-slate-500 mt-0.5">
+                                {formatRelativeDeviceTime(device.lastActiveAt)}
+                              </p>
+                            </div>
+                          </div>
+
+                          <span className={cn(
+                            "text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 whitespace-nowrap",
+                            device.isCurrent
+                              ? "bg-blue-500/20 text-blue-200 border-blue-500/35"
+                              : isBlocked
+                                ? "bg-red-500/15 text-red-300 border-red-500/35"
+                                : isActive
+                                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                                  : "bg-white/5 text-slate-400 border-white/15"
+                          )}>
+                            {device.isCurrent ? 'এই ডিভাইস' : isBlocked ? 'ব্লকড' : isActive ? 'সক্রিয়' : 'লগআউট'}
+                          </span>
+                        </div>
+
+                        {!device.isCurrent && (
+                          <div className="flex flex-wrap gap-2">
+                            {isActive && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={Boolean(deviceActionId)}
+                                onClick={() => void handleOperatorDeviceAction(device.deviceId, 'logout')}
+                                className="h-8 flex-1 min-w-[90px] text-[11px] font-bold border-amber-500/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
+                              >
+                                {isBusyLogout ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" /> : <LogOut className="w-3.5 h-3.5 mr-1" />}
+                                লগআউট
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={Boolean(deviceActionId)}
+                              onClick={() => void handleOperatorDeviceAction(device.deviceId, isBlocked ? 'unblock' : 'block')}
+                              className={cn(
+                                "h-8 flex-1 min-w-[90px] text-[11px] font-bold",
+                                isBlocked
+                                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20"
+                                  : "border-red-500/35 bg-red-500/10 text-red-200 hover:bg-red-500/20"
+                              )}
+                            >
+                              {isBusyBlock ? (
+                                <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                              ) : isBlocked ? (
+                                <ShieldOff className="w-3.5 h-3.5 mr-1" />
+                              ) : (
+                                <Ban className="w-3.5 h-3.5 mr-1" />
+                              )}
+                              {isBlocked ? 'আনব্লক' : 'ব্লক'}
+                            </Button>
+                            {!isActive && (
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                disabled={Boolean(deviceActionId)}
+                                onClick={() => void handleOperatorDeviceAction(device.deviceId, 'remove')}
+                                className="h-8 w-8 text-slate-400 hover:text-red-300 hover:bg-red-500/10 shrink-0"
+                                title="মুছুন"
+                              >
+                                {isBusyRemove ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                              </Button>
+                            )}
+                          </div>
+                        )}
                       </div>
-                   </div>
-                ))}
+                    );
+                  })
+                )}
              </div>
+
+             {!sessionTokenMissing && devices.some((d) => !d.isCurrent && d.status === 'active') && (
+               <Button
+                 type="button"
+                 variant="outline"
+                 disabled={Boolean(deviceActionId)}
+                 onClick={() => void handleOperatorDeviceAction(undefined, 'logout_others')}
+                 className="w-full mt-4 h-10 rounded-xl border-red-500/30 bg-red-500/10 text-red-200 hover:bg-red-500/20 text-xs font-bold"
+               >
+                 {deviceActionId === 'all:logout_others' ? (
+                   <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" />
+                 ) : (
+                   <LogOut className="w-3.5 h-3.5 mr-2" />
+                 )}
+                 অন্য সব ডিভাইস লগআউট
+               </Button>
+             )}
           </section>
         </div>
       </div>

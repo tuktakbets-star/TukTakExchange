@@ -19,6 +19,10 @@
       "destination": "/api/support-ai?__route=referrals"
     },
     {
+      "source": "/api/devices",
+      "destination": "/api/support-ai?__route=devices"
+    },
+    {
       "source": "/api/telegram-status",
       "destination": "/api/telegram-notifier?__route=status"
     },

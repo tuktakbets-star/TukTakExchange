@@ -15,6 +15,7 @@ import { securityShield } from "./api/_lib/securityShield.js";
 import { vaultEngine } from "./api/_lib/vaultEngine.js";
 import { handleSupportAiRequest, handleSupportRingRequest, acceptRingForResponder } from "./api/_lib/supportAiHandler.js";
 import { handleReferralRequest } from "./api/_lib/referralHandler.js";
+import { handleDeviceRequest } from "./api/_lib/deviceHandler.js";
 
 dotenv.config();
 
@@ -221,6 +222,10 @@ async function startServer() {
   app.get("/api/referrals/summary", referralLimiter, (req, res) => void handleReferralRequest(req, res, "summary"));
   app.post("/api/referrals/apply", referralLimiter, (req, res) => void handleReferralRequest(req, res, "apply"));
   app.post("/api/referrals/claim", referralLimiter, (req, res) => void handleReferralRequest(req, res, "claim"));
+
+  // Multi-Device Tracking, Logout & Block Endpoint (User & Operator)
+  const deviceLimiter = securityShield.createRouteLimiter("devices", 80, 60_000);
+  app.all("/api/devices", deviceLimiter, (req, res) => void handleDeviceRequest(req, res));
 
   // Admin settings update route (verified Admin OR verified active Operator for add_money_settings only)
   app.post("/api/admin-settings", async (req, res) => {

@@ -16,9 +16,12 @@ export default defineConfig(({ mode }) => {
           'logo.png',
           'icon.svg',
           'operator-icon.svg',
+          'admin-icon.svg',
           'apple-touch-icon.png',
           'operator-apple-touch-icon.png',
+          'admin-apple-touch-icon.png',
           'operator-manifest.webmanifest',
+          'admin-manifest.webmanifest',
           'sw-notifications.js',
         ],
         manifest: {

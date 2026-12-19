@@ -7,6 +7,7 @@ interface PWAInstallButtonProps {
   compact?: boolean;
   className?: string;
   alwaysShowGuide?: boolean;
+  guideAppName?: string;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
@@ -14,6 +15,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   compact = false,
   className = '',
   alwaysShowGuide = false,
+  guideAppName = 'TukTak Op',
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
@@ -78,7 +80,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               <div className="text-xs sm:text-sm text-slate-300 space-y-2 leading-relaxed">
                 <p>১. ফোনের Chrome ব্রাউজারে এই লিঙ্কটি সরাসরি ওপেন করুন (প্রিভিউ ফ্রেমের ভেতর নয়)।</p>
                 <p>২. উপরের ডানদিকে <strong className="text-white">⋮ মেনু</strong> থেকে <strong className="text-emerald-400">Install app / Add to Home screen</strong> ট্যাপ করুন।</p>
-                <p className="text-[11px] text-slate-400 pt-1">একবার ইনস্টল করলে আলাদা <strong className="text-white">TukTak Op</strong> অ্যাপ আইকন তৈরি হবে এবং রিং/নোটিফিকেশন ফোনে সরাসরি আসবে।</p>
+                <p className="text-[11px] text-slate-400 pt-1">একবার ইনস্টল করলে আলাদা <strong className="text-white">{guideAppName}</strong> অ্যাপ আইকন তৈরি হবে এবং রিং/নোটিফিকেশন ফোনে সরাসরি আসবে।</p>
               </div>
             )}
 

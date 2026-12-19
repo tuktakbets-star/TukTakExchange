@@ -8,6 +8,7 @@ export interface StoredOperatorSession {
   fullName?: string;
   role?: string;
   allowedServices?: string[];
+  sessionToken?: string;
   at?: number;
 }
 

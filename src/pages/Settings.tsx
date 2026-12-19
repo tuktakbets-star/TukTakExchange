@@ -26,7 +26,9 @@ import {
   RefreshCw,
   Plus,
   Trash2,
-  KeyRound
+  KeyRound,
+  Ban,
+  ShieldOff
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -53,6 +55,14 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SENDER_COUNTRIES } from '../lib/currencyConfig';
+import {
+  TrackedDeviceRecord,
+  formatRelativeDeviceTime,
+  getOrCreateSessionId,
+  listUserDevices,
+  manageUserDevice,
+  registerUserDevice,
+} from '../lib/deviceTracker';
 
 interface ParsedDevice {
   browser: string;
@@ -135,6 +145,8 @@ export default function Settings() {
   // Device Management Modal State
   const [showDevicesModal, setShowDevicesModal] = useState(false);
   const [loginRequests, setLoginRequests] = useState<any[]>([]);
+  const [trackedDevices, setTrackedDevices] = useState<TrackedDeviceRecord[]>([]);
+  const [deviceActionId, setDeviceActionId] = useState<string | null>(null);
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [signingOutOthers, setSigningOutOthers] = useState(false);
   const [signingOutAll, setSigningOutAll] = useState(false);
@@ -220,18 +232,33 @@ export default function Settings() {
   }, [refreshMfaStatus]);
 
   const fetchLoginRequests = useCallback(async () => {
-    if (!profile?.uid || supabaseService.isTableMissing('login_requests')) {
-      setLoginRequests([]);
-      return;
-    }
     setLoadingDevices(true);
     try {
-      const rows = await supabaseService.getCollection('login_requests', [
-        where('uid', '==', profile.uid),
-        orderBy('created_at', 'desc'),
-        limit(15),
-      ]);
-      setLoginRequests(Array.isArray(rows) ? rows : []);
+      const { data: sessData } = await supabase.auth.getSession();
+      const accessToken = sessData?.session?.access_token;
+      if (accessToken) {
+        // Ensure current device is registered with latest IP & PWA state, then list all tracked devices
+        const regRes = await registerUserDevice(accessToken);
+        if (regRes.data?.ok && Array.isArray(regRes.data.devices)) {
+          setTrackedDevices(regRes.data.devices);
+        } else {
+          const listRes = await listUserDevices(accessToken);
+          if (listRes.data?.ok && Array.isArray(listRes.data.devices)) {
+            setTrackedDevices(listRes.data.devices);
+          }
+        }
+      }
+
+      if (profile?.uid && !supabaseService.isTableMissing('login_requests')) {
+        const rows = await supabaseService.getCollection('login_requests', [
+          where('uid', '==', profile.uid),
+          orderBy('created_at', 'desc'),
+          limit(15),
+        ]);
+        setLoginRequests(Array.isArray(rows) ? rows : []);
+      } else {
+        setLoginRequests([]);
+      }
     } catch {
       setLoginRequests([]);
     } finally {
@@ -505,24 +532,53 @@ export default function Settings() {
     }
   };
 
+  const handleDeviceAction = async (
+    targetDeviceId: string,
+    action: 'logout' | 'block' | 'unblock' | 'remove'
+  ) => {
+    setDeviceActionId(`${targetDeviceId}:${action}`);
+    try {
+      const { data: sessData } = await supabase.auth.getSession();
+      const accessToken = sessData?.session?.access_token;
+      if (!accessToken) throw new Error('সেশন পাওয়া যায়নি');
+      const res = await manageUserDevice(accessToken, action, targetDeviceId);
+      if (!res.data?.ok) throw new Error(res.data?.error || 'অপারেশন ব্যর্থ হয়েছে');
+      if (Array.isArray(res.data.devices)) {
+        setTrackedDevices(res.data.devices);
+      }
+      if (action === 'logout') toast.success('ডিভাইসটি সফলভাবে লগআউট করা হয়েছে।');
+      else if (action === 'block') toast.success('ডিভাইসটি ব্লক করা হয়েছে। এটি আর লগইন করতে পারবে না।');
+      else if (action === 'unblock') toast.success('ডিভাইসটি আনব্লক করা হয়েছে।');
+      else toast.success('ডিভাইসের তথ্য মুছে ফেলা হয়েছে।');
+    } catch (err: any) {
+      toast.error(err?.message || 'অপারেশন সম্পন্ন করা যায়নি।');
+    } finally {
+      setDeviceActionId(null);
+    }
+  };
+
   const handleSignOutOtherDevices = async () => {
     if (!profile?.uid) return;
     setSigningOutOthers(true);
     try {
-      let activeSessionId = localSessionId;
-      if (!activeSessionId) {
-        activeSessionId = Math.random().toString(36).substring(2, 15);
-        try {
-          sessionStorage.setItem('sessionId', activeSessionId);
-        } catch {}
+      const activeSessionId = localSessionId || getOrCreateSessionId();
+      const { data: sessData } = await supabase.auth.getSession();
+      const accessToken = sessData?.session?.access_token;
+
+      if (accessToken) {
+        const res = await manageUserDevice(accessToken, 'logout_others');
+        if (res.data?.ok && Array.isArray(res.data.devices)) {
+          setTrackedDevices(res.data.devices);
+        }
       }
 
-      const res = await supabaseService.updateDocument('users', profile.uid, {
+      await supabase.auth.signOut({ scope: 'others' }).catch(() => {});
+
+      await supabaseService.updateDocument('users', profile.uid, {
         currentSessionId: activeSessionId,
         sessionStatus: 'active',
         lastActiveAt: new Date().toISOString(),
       });
-      if (!res?.success) throw new Error('Failed to update session');
 
       if (!supabaseService.isTableMissing('login_requests') && pendingRequests.length > 0) {
         await Promise.all(
@@ -535,7 +591,7 @@ export default function Settings() {
       }
 
       await fetchLoginRequests();
-      toast.success('অন্য সকল ডিভাইস থেকে সেশন বিচ্ছিন্ন করা হয়েছে।');
+      toast.success('অন্য সকল ডিভাইস থেকে লগআউট সম্পন্ন হয়েছে।');
     } catch {
       toast.error('অন্য ডিভাইস থেকে লগআউট করা যায়নি।');
     } finally {
@@ -546,6 +602,11 @@ export default function Settings() {
   const handleLogoutAllDevices = async () => {
     setSigningOutAll(true);
     try {
+      const { data: sessData } = await supabase.auth.getSession();
+      const accessToken = sessData?.session?.access_token;
+      if (accessToken) {
+        await manageUserDevice(accessToken, 'logout_all').catch(() => {});
+      }
       await supabase.auth.signOut({ scope: 'global' });
       localStorage.removeItem('user');
       localStorage.removeItem('token');
@@ -1282,61 +1343,152 @@ export default function Settings() {
               </div>
             )}
 
-            {/* Recent Login Activity */}
+            {/* All Detected & Recent Devices */}
             <div className="space-y-2">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                সাম্প্রতিক লগইন ইতিহাস
-              </p>
-              {loadingDevices ? (
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  সব লগইন ডিভাইস ({trackedDevices.filter((d) => !d.isCurrent).length})
+                </p>
+              </div>
+              {loadingDevices && trackedDevices.length === 0 ? (
                 <div className="py-6 flex items-center justify-center text-slate-400 text-xs gap-2">
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  তথ্য লোড হচ্ছে...
+                  ডিভাইস তালিকা লোড হচ্ছে...
                 </div>
-              ) : loginRequests.filter((r) => r.status !== 'pending').length === 0 ? (
+              ) : trackedDevices.filter((d) => !d.isCurrent).length === 0 ? (
                 <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 text-center text-xs text-slate-400">
-                  অন্য কোনো ডিভাইসের সাম্প্রতিক লগইন অনুরোধ নেই।
+                  এখনো অন্য কোনো ডিভাইস শনাক্ত হয়নি। অন্য ফোন বা ব্রাউজার থেকে লগইন করলে এখানে দেখা যাবে এবং লগআউট বা ব্লক করতে পারবেন।
                 </div>
               ) : (
-                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                  {loginRequests
-                    .filter((r) => r.status !== 'pending')
-                    .map((req) => {
-                      const info = parseUserAgent(
-                        req.device_info?.userAgent,
-                        req.device_info?.platform
-                      );
-                      const isApproved = req.status === 'approved';
+                <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+                  {trackedDevices
+                    .filter((d) => !d.isCurrent)
+                    .map((dev) => {
+                      const isActive = dev.status === 'active';
+                      const isBlocked = dev.status === 'blocked';
+                      const isBusyLogout = deviceActionId === `${dev.deviceId}:logout`;
+                      const isBusyBlock =
+                        deviceActionId === `${dev.deviceId}:block` ||
+                        deviceActionId === `${dev.deviceId}:unblock`;
+                      const isBusyRemove = deviceActionId === `${dev.deviceId}:remove`;
+
                       return (
                         <div
-                          key={req.id}
-                          className="p-3 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-2"
+                          key={dev.deviceId}
+                          className={cn(
+                            'p-3.5 rounded-2xl border space-y-3',
+                            isBlocked
+                              ? 'bg-red-500/10 border-red-500/25'
+                              : isActive
+                                ? 'bg-white/[0.04] border-emerald-500/25'
+                                : 'bg-white/[0.02] border-white/10'
+                          )}
                         >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            {info.isMobile ? (
-                              <Smartphone className="w-4 h-4 text-slate-400 shrink-0" />
-                            ) : (
-                              <Laptop className="w-4 h-4 text-slate-400 shrink-0" />
-                            )}
-                            <div className="min-w-0">
-                              <p className="text-xs font-semibold text-white truncate">
-                                {info.label}
-                              </p>
-                              <p className="text-[11px] text-slate-500">
-                                {formatDateTime(req.created_at || req.device_info?.timestamp)}
-                              </p>
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div
+                                className={cn(
+                                  'w-9 h-9 rounded-xl flex items-center justify-center shrink-0',
+                                  isBlocked
+                                    ? 'bg-red-500/20 text-red-300'
+                                    : isActive
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-white/5 text-slate-400'
+                                )}
+                              >
+                                {dev.isMobile ? (
+                                  <Smartphone className="w-4 h-4" />
+                                ) : (
+                                  <Laptop className="w-4 h-4" />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-white truncate">
+                                  {dev.label}
+                                </p>
+                                <p className="text-[11px] text-slate-400 truncate">
+                                  IP: {dev.ip || 'Unknown'} • {formatRelativeDeviceTime(dev.lastActiveAt)}
+                                </p>
+                              </div>
                             </div>
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'text-[10px] shrink-0 whitespace-nowrap',
+                                isBlocked
+                                  ? 'border-red-500/35 bg-red-500/15 text-red-300'
+                                  : isActive
+                                    ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                                    : 'border-white/15 bg-white/5 text-slate-400'
+                              )}
+                            >
+                              {isBlocked ? 'ব্লকড' : isActive ? 'সক্রিয়' : 'লগআউট'}
+                            </Badge>
                           </div>
-                          <Badge
-                            variant="outline"
-                            className={cn(
-                              'text-[10px] shrink-0 whitespace-nowrap',
-                              isApproved
-                                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                                : 'border-red-500/30 bg-red-500/10 text-red-300'
+
+                          <div className="flex flex-wrap gap-2">
+                            {isActive && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={Boolean(deviceActionId)}
+                                onClick={() => void handleDeviceAction(dev.deviceId, 'logout')}
+                                className="h-8 flex-1 min-w-[100px] text-[11px] font-bold border-amber-500/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
+                              >
+                                {isBusyLogout ? (
+                                  <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                                ) : (
+                                  <LogOut className="w-3.5 h-3.5 mr-1" />
+                                )}
+                                লগআউট
+                              </Button>
                             )}
-                          >
-                            {isApproved ? 'অনুমোদিত' : 'বাতিল'}
-                          </Badge>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={Boolean(deviceActionId)}
+                              onClick={() =>
+                                void handleDeviceAction(
+                                  dev.deviceId,
+                                  isBlocked ? 'unblock' : 'block'
+                                )
+                              }
+                              className={cn(
+                                'h-8 flex-1 min-w-[100px] text-[11px] font-bold',
+                                isBlocked
+                                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+                                  : 'border-red-500/35 bg-red-500/10 text-red-200 hover:bg-red-500/20'
+                              )}
+                            >
+                              {isBusyBlock ? (
+                                <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                              ) : isBlocked ? (
+                                <ShieldOff className="w-3.5 h-3.5 mr-1" />
+                              ) : (
+                                <Ban className="w-3.5 h-3.5 mr-1" />
+                              )}
+                              {isBlocked ? 'আনব্লক' : 'ব্লক'}
+                            </Button>
+                            {!isActive && (
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                disabled={Boolean(deviceActionId)}
+                                onClick={() => void handleDeviceAction(dev.deviceId, 'remove')}
+                                className="h-8 w-8 text-slate-400 hover:text-red-300 hover:bg-red-500/10 shrink-0"
+                                title="তালিকা থেকে মুছুন"
+                              >
+                                {isBusyRemove ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                )}
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
