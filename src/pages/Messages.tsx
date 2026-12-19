@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { emitTableChanged } from '../lib/liveBus';
 import {
   Send,
   Mic,
@@ -201,6 +202,10 @@ export default function Messages() {
             ? 'সাব-এজেন্টকে রিং পাঠানো হয়েছে!'
             : 'অ্যাডমিন এজেন্টকে রিং পাঠানো হয়েছে!'
         );
+      }
+      emitTableChanged('messages');
+      if (json?.ring) {
+        emitTableChanged('admin_settings');
       }
       await refreshMessagesNow();
       await fetchUserRings();

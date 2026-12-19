@@ -5,11 +5,13 @@ import { supabase } from '../lib/supabase';
 import { User as SupabaseUser } from '@supabase/supabase-js';
 import { toast } from 'sonner';
 import {
+  getOrCreateDeviceId,
   getOrCreateSessionId,
   registerUserDevice,
   heartbeatUserDevice,
   manageUserDevice,
 } from '../lib/deviceTracker';
+import { onDeviceControlSignal } from '../lib/liveBus';
 import {
   getCountryByCodeOrName,
   hasExplicitCountry,
@@ -316,10 +318,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let safetyTimer: ReturnType<typeof setTimeout> | null = null;
     let authInitTimer: ReturnType<typeof setTimeout> | null = null;
     let deviceHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let unsubscribeDeviceBus: (() => void) | null = null;
     let registeredForToken: string | null = null;
     let handleDeviceFocus: (() => void) | null = null;
 
     getOrCreateSessionId();
+    const myDeviceId = getOrCreateDeviceId();
 
     // Guarantee app boot never stalls forever if Supabase session restore/refresh hangs
     authInitTimer = setTimeout(() => {
@@ -348,6 +352,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (unsubscribeRequests) unsubscribeRequests();
         if (unsubscribeWallets) unsubscribeWallets();
         if (deviceHeartbeatTimer) clearInterval(deviceHeartbeatTimer);
+        if (unsubscribeDeviceBus) unsubscribeDeviceBus();
         if (handleDeviceFocus) window.removeEventListener('focus', handleDeviceFocus);
 
         const accessToken = session?.access_token || '';
@@ -374,11 +379,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             void checkDeviceAccess(true);
           }
 
+          // Instant < 500ms remote logout/block trigger (always server-verified before kicking out)
+          unsubscribeDeviceBus = onDeviceControlSignal((signal) => {
+            if (signal.scope !== 'user' || signal.ownerId !== sbUser.id) return;
+            const targetsMe =
+              signal.action === 'logout_all' ||
+              (signal.action === 'logout_others' && signal.actorDeviceId !== myDeviceId) ||
+              signal.targetDeviceId === myDeviceId;
+            if (targetsMe) {
+              void checkDeviceAccess(false);
+            }
+          });
+
+          // Fast 12s safety heartbeat fallback while tab is visible (server skips DB write if < 45s old)
           deviceHeartbeatTimer = setInterval(() => {
             if (document.visibilityState === 'visible') {
               void checkDeviceAccess(false);
             }
-          }, 45_000);
+          }, 12_000);
           handleDeviceFocus = () => {
             void checkDeviceAccess(false);
           };
@@ -508,8 +526,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (unsubscribeRequests) unsubscribeRequests();
         if (unsubscribeWallets) unsubscribeWallets();
         if (deviceHeartbeatTimer) clearInterval(deviceHeartbeatTimer);
+        if (unsubscribeDeviceBus) unsubscribeDeviceBus();
         if (handleDeviceFocus) window.removeEventListener('focus', handleDeviceFocus);
         deviceHeartbeatTimer = null;
+        unsubscribeDeviceBus = null;
         handleDeviceFocus = null;
         registeredForToken = null;
         unsubscribeProfile = null;
@@ -525,6 +545,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (authInitTimer) clearTimeout(authInitTimer);
       if (safetyTimer) clearTimeout(safetyTimer);
       if (deviceHeartbeatTimer) clearInterval(deviceHeartbeatTimer);
+      if (unsubscribeDeviceBus) unsubscribeDeviceBus();
       if (handleDeviceFocus) window.removeEventListener('focus', handleDeviceFocus);
       subscription.unsubscribe();
       if (unsubscribeProfile) unsubscribeProfile();

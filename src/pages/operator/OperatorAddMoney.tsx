@@ -36,6 +36,7 @@ import { toast } from 'sonner';
 import { supabaseService, where, orderBy } from '@/lib/supabaseService';
 import { useUsdRates } from '@/hooks/useUsdRates';
 import { formatCurrencyAmount, roundByCurrency } from '@/lib/currencyConfig';
+import { hydrateOperatorSession } from '@/lib/operatorSession';
 
 export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_money' | 'cash_in' }) {
   const { usdRates, convert } = useUsdRates();
@@ -169,11 +170,12 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
   };
 
   useEffect(() => {
-    fetchData();
+    const session = hydrateOperatorSession();
+    if (!session?.id) return;
 
-    const sessionStr = sessionStorage.getItem('operator_session');
-    if (!sessionStr) return;
-    const session = JSON.parse(sessionStr);
+    supabaseService.getDocument('sub_admins', String(session.id)).then(({ data: opData }) => {
+      if (opData) setOperator(opData);
+    });
 
     const constraints = [
       where('type', '==', type),
@@ -185,21 +187,35 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
       constraints.push(where('status', '==', statusFilter));
     }
 
+    setLoading(true);
     const unsubTransactions = supabaseService.subscribeToCollection('transactions', constraints, (data) => {
       setOrders(data || []);
+      setLoading(false);
     });
 
+    // Fast polling fallback (6s while visible) + window focus refresh in case mobile websocket sleeps
+    const refreshSilently = () => {
+      if (document.visibilityState === 'visible') {
+        supabaseService.getCollection('transactions', constraints).then((data) => {
+          if (Array.isArray(data)) setOrders(data);
+        }).catch(() => {});
+      }
+    };
+    const pollTimer = window.setInterval(refreshSilently, 6_000);
+    window.addEventListener('focus', refreshSilently);
+
     return () => {
+      window.clearInterval(pollTimer);
+      window.removeEventListener('focus', refreshSilently);
       unsubTransactions();
     };
   }, [statusFilter, type]);
 
   const fetchData = async () => {
-    const sessionStr = sessionStorage.getItem('operator_session');
-    if (!sessionStr) return;
-    const session = JSON.parse(sessionStr);
+    const session = hydrateOperatorSession();
+    if (!session?.id) return;
 
-    const { data: opData } = await supabaseService.getDocument('sub_admins', session.id);
+    const { data: opData } = await supabaseService.getDocument('sub_admins', String(session.id));
     if (opData) setOperator(opData);
 
     const constraints = [
@@ -207,13 +223,11 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
       orderBy('created_at', 'desc')
     ];
     if (statusFilter === 'pending') {
-      // Fetch pending, accepted, processing, and waiting confirmation
       constraints.push(where('status', 'in', ['pending', 'accepted', 'processing', 'waiting_confirmation', 'mark_as_paid', 'waiting_payment_info', 'waiting_user_payment']));
     } else if (statusFilter !== 'all') {
       constraints.push(where('status', '==', statusFilter));
     }
-    
-    // Custom filter logic
+
     const data = await supabaseService.getCollection('transactions', constraints);
     setOrders(data || []);
     setLoading(false);

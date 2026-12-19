@@ -1857,21 +1857,28 @@ async function startServer() {
       const currentBaseUrl = `${protocol}://${host}`;
       const appUrl = process.env.APP_URL || currentBaseUrl;
 
-      let message = `🚀 <b>New ${orderType} Received!</b>\n\n` +
-                      `👤 <b>User:</b> ${userName}\n` +
-                      `🌍 <b>Country:</b> ${country}\n` +
-                      `💰 <b>Amount:</b> ${Number(amount).toLocaleString()} ${currency}\n`;
+      const escHtml = (val: unknown) =>
+        String(val ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+      const safeCb = `claim_${String(txId).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 56) || Date.now()}`;
+
+      let message = `🚀 <b>New ${escHtml(orderType)} Received!</b>\n\n` +
+                      `👤 <b>User:</b> ${escHtml(userName)}\n` +
+                      `🌍 <b>Country:</b> ${escHtml(country)}\n` +
+                      `💰 <b>Amount:</b> ${escHtml(Number(amount).toLocaleString())} ${escHtml(currency)}\n`;
       
       if (record.target_currency && record.target_amount) {
-        message += `🎯 <b>Target:</b> ${Number(record.target_amount).toLocaleString()} ${record.target_currency}\n`;
+        message += `🎯 <b>Target:</b> ${escHtml(Number(record.target_amount).toLocaleString())} ${escHtml(record.target_currency)}\n`;
       }
 
-      message += `💳 <b>Method:</b> ${bankName}\n` +
-                 `🔢 <b>Number:</b> <code>${accNumber}</code>\n` +
-                 `👤 <b>Holder:</b> ${holderName}\n` +
-                 `🆔 <b>ID:</b> <code>${txId}</code>\n` +
-                 `⏰ <b>Time:</b> ${timeStr}\n\n` +
-                 `<a href="${appUrl}/admin-dashboard">📥 ক্লেইম করুন (View Admin)</a>`;
+      message += `💳 <b>Method:</b> ${escHtml(bankName)}\n` +
+                 `🔢 <b>Number:</b> <code>${escHtml(accNumber)}</code>\n` +
+                 `👤 <b>Holder:</b> ${escHtml(holderName)}\n` +
+                 `🆔 <b>ID:</b> <code>${escHtml(txId)}</code>\n` +
+                 `⏰ <b>Time:</b> ${escHtml(timeStr)}\n\n` +
+                 `<a href="${escHtml(appUrl)}/admin-dashboard">📥 ক্লেইম করুন (View Admin)</a>`;
 
       if (!TELEGRAM_BOT_TOKEN) {
         log("⚠️ NOTIFIER: TELEGRAM_BOT_TOKEN is not configured in Environment Variables.");
@@ -1879,8 +1886,8 @@ async function startServer() {
       }
 
       log(`📤 NOTIFIER: Attempting to send to Telegram chat ${TELEGRAM_CHAT_ID}...`);
-      
-      const response = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      const tgUrl = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
+      const response = await fetch(tgUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1889,12 +1896,24 @@ async function startServer() {
           parse_mode: "HTML",
           disable_web_page_preview: true,
           reply_markup: {
-            inline_keyboard: [[{ text: "📥 ক্লেইম করুন (Claim Now)", callback_data: `claim_${txId}` }]]
+            inline_keyboard: [[{ text: "📥 ক্লেইম করুন (Claim Now)", callback_data: safeCb }]]
           }
         }),
       });
 
-      const data: any = await response.json();
+      let data: any = await response.json();
+      if (!data.ok && /parse|entity|button|callback|markup/i.test(String(data.description || ""))) {
+        const retryRes = await fetch(tgUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: TELEGRAM_CHAT_ID,
+            text: `New ${orderType} Received!\nUser: ${userName}\nCountry: ${country}\nAmount: ${Number(amount).toLocaleString()} ${currency}\nMethod: ${bankName}\nNumber: ${accNumber}\nHolder: ${holderName}\nID: ${txId}\nTime: ${timeStr}\n${appUrl}/admin-dashboard`,
+            disable_web_page_preview: true,
+          }),
+        });
+        data = await retryRes.json();
+      }
       if (!data.ok) {
         log(`❌ NOTIFIER: Telegram Send Failed: ${data.description}`);
       } else {

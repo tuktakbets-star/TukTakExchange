@@ -82,7 +82,7 @@ export default function AdminLayout() {
         if (activeStatuses.has(status)) {
           counts[key] = (counts[key] || 0) + 1;
         }
-        if (status === 'pending' && tx?.id) {
+        if ((status === 'pending' || status === 'waiting_payment_info') && tx?.id) {
           const txId = String(tx.id);
           currentPendingIds.add(txId);
           if (seenOrderIdsRef.current && !seenOrderIdsRef.current.has(txId)) {
@@ -112,15 +112,15 @@ export default function AdminLayout() {
       setPendingKYCCount(data.filter((k: any) => k.status === 'pending').length);
     });
 
-    const txConstraints = [orderBy('created_at', 'desc'), limit(80)];
+    const txConstraints = [orderBy('created_at', 'desc'), limit(60)];
     const unsubTX = supabaseService.subscribeToCollection('transactions', txConstraints, processTransactions);
 
-    // Lightweight polling fallback in case Realtime websocket drops on mobile/Vercel
+    // Fast polling fallback (8s while visible) in case Realtime websocket drops on mobile/Vercel
     const pollInterval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         supabaseService.getCollection('transactions', txConstraints).then(processTransactions).catch(() => {});
       }
-    }, 20_000);
+    }, 8_000);
 
     let unsubWallets: any = null;
     if (profile?.uid) {

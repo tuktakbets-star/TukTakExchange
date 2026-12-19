@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { toast } from 'sonner';
 import { convertViaUsd, DEFAULT_USD_RATES, roundByCurrency } from './currencyConfig';
+import { emitTableChanged, onTableChanged } from './liveBus';
 
 export { supabase };
 
@@ -454,6 +455,7 @@ export const supabaseService = {
         );
         if (!error) {
           invalidateCollectionCache(table);
+          emitTableChanged(table);
           return true;
         }
         if (isTableMissingError(error)) {
@@ -522,6 +524,7 @@ export const supabaseService = {
         }
 
         invalidateCollectionCache(table);
+        emitTableChanged(table);
         return { success: true, error: null };
       }
 
@@ -542,6 +545,7 @@ export const supabaseService = {
 
         if (!error) {
           invalidateCollectionCache(table);
+          emitTableChanged(table);
           return { success: true, error: null };
         }
 
@@ -630,6 +634,7 @@ export const supabaseService = {
         }
 
         invalidateCollectionCache(table);
+        emitTableChanged(table);
         return resJson.data?.id || 'admin_settings_success';
       }
 
@@ -680,6 +685,7 @@ export const supabaseService = {
       }
       
       invalidateCollectionCache(table);
+      emitTableChanged(table);
       if (!result || result.length === 0) {
         return null;
       }
@@ -722,6 +728,7 @@ export const supabaseService = {
         throw error;
       }
       invalidateCollectionCache(table);
+      emitTableChanged(table);
     } catch (error) {
       console.error(`Supabase Error [DELETE] ${path}/${id}:`, error);
     }
@@ -851,21 +858,40 @@ export const supabaseService = {
       return () => {};
     }
 
+    let isDisposed = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const refetch = () => {
+      if (isDisposed || missingTables.has(table)) return;
+      this.getDocument(path, id).then(({ data }: any) => {
+        if (!isDisposed) callback(data);
+      });
+    };
+
     const channel = (supabase as any)
       .channel(`${table}:${id}:${Math.random().toString(36).slice(2)}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table, filter: `${pkName}=eq.${id}` },
         (payload: any) => {
-          if (payload.new) {
+          if (payload.new && !isDisposed) {
             callback(wrapData(snakeToCamel(payload.new)));
           }
         }
       )
       .subscribe();
 
-    this.getDocument(path, id).then(({ data }: any) => callback(data));
-    return () => (supabase as any).removeChannel(channel);
+    const unsubBus = onTableChanged(table, () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(refetch, 120);
+    });
+
+    refetch();
+    return () => {
+      isDisposed = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsubBus();
+      (supabase as any).removeChannel(channel);
+    };
   },
 
   subscribeToCollection(path: string, constraints: any[], callback: (data: any[]) => void) {
@@ -886,17 +912,46 @@ export const supabaseService = {
       });
     };
 
+    const scheduleRefresh = (delayMs = 120) => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(refresh, delayMs);
+    };
+
+    // 1. Database-level postgres_changes trigger (when replication is enabled)
     const channel = (supabase as any)
       .channel(`${table}:list:${Math.random()}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table },
-        () => {
-          if (debounceTimer) clearTimeout(debounceTimer);
-          debounceTimer = setTimeout(refresh, 350);
-        }
+        () => scheduleRefresh(220)
       )
       .subscribe();
+
+    // 2. Instant shared Broadcast bus (0ms same-tab + ~100ms cross-device, zero SQL replication needed)
+    const unsubBus = onTableChanged(table, () => scheduleRefresh(60));
+
+    // 3. Adaptive visibility-aware safety poll in case WebSocket sleeps on mobile/background tab
+    const pollMs =
+      table === 'messages'
+        ? 3_500
+        : table === 'chats' || table === 'transactions' || table === 'notifications'
+          ? 10_000
+          : 0;
+    const pollTimer =
+      pollMs > 0
+        ? window.setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+              refresh();
+            }
+          }, pollMs)
+        : null;
+
+    const onFocus = () => {
+      if (pollMs > 0) refresh();
+    };
+    if (typeof window !== 'undefined' && pollMs > 0) {
+      window.addEventListener('focus', onFocus);
+    }
 
     this.getCollection(path, constraints).then((rows) => {
       if (!isDisposed) callback(rows);
@@ -905,6 +960,11 @@ export const supabaseService = {
     return () => {
       isDisposed = true;
       if (debounceTimer) clearTimeout(debounceTimer);
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (typeof window !== 'undefined' && pollMs > 0) {
+        window.removeEventListener('focus', onFocus);
+      }
+      unsubBus();
       (supabase as any).removeChannel(channel);
     };
   },
@@ -1120,26 +1180,44 @@ export const supabaseService = {
 
   async sendTelegramNotification(payload: any) {
     try {
+      // Strip heavy media/base64 fields so Vercel's 4.5MB limit or slow mobile networks never drop the notification
+      const compactPayload: Record<string, any> = {};
+      if (payload && typeof payload === 'object') {
+        Object.entries(payload).forEach(([k, v]) => {
+          if (/proof|receipt|selfie|passport|screenshot|qr|image|video|avatar/i.test(k)) return;
+          if (typeof v === 'string' && (v.startsWith('data:') || v.length > 500)) return;
+          compactPayload[k] = v;
+        });
+      }
+
       console.log('[Telegram] Attempting notification via /api/telegram-notifier...');
       const res = await fetch('/api/telegram-notifier', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(compactPayload),
+        keepalive: true,
       });
-      
-      const data = await res.json();
+
+      const rawText = await res.text().catch(() => '');
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { error: rawText || `HTTP ${res.status}` };
+      }
+
       if (res.ok && (data.success || data.ok)) {
         console.log('[Telegram] Success ✅');
         return { success: true, data };
       }
-      
+
       console.error('[Telegram] API Error ❌:', data);
-      
+
       // Try Edge Function Fallback
       console.log('[Telegram] Falling back to Edge Function...');
-      const edge = await supabase.functions.invoke('telegram-notifier', { body: payload });
+      const edge = await supabase.functions.invoke('telegram-notifier', { body: compactPayload });
       if (!edge.error) return { success: true, data: edge.data };
-      
+
       return { success: false, error: data.error || 'Failed to send notification' };
     } catch (e: any) {
       console.error('[Telegram] Network/Critical Error:', e);

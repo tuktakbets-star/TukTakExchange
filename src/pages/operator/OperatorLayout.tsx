@@ -34,7 +34,12 @@ import {
 } from '@/lib/phoneAlerts';
 import { bindAudioUnlockOnce } from '@/lib/ringtone';
 import { mapOrderServiceType, triggerIncomingOrderAlert } from '@/lib/orderAlerts';
-import { heartbeatOperatorDevice, manageOperatorDevice } from '@/lib/deviceTracker';
+import {
+  getOrCreateDeviceId,
+  heartbeatOperatorDevice,
+  manageOperatorDevice,
+} from '@/lib/deviceTracker';
+import { onDeviceControlSignal } from '@/lib/liveBus';
 
 export default function OperatorLayout() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -72,7 +77,9 @@ export default function OperatorLayout() {
     }
     document.title = 'TukTak Operator';
 
-    // Real-time check & heartbeat for operator device session (kicks out if revoked/blocked remotely)
+    const myDeviceId = getOrCreateDeviceId();
+
+    // Real-time check & heartbeat for operator device session (kicks out instantaneously if revoked/blocked remotely)
     const runDeviceHeartbeat = async () => {
       if (!operatorSession.sessionToken) return;
       const res = await heartbeatOperatorDevice(operatorSession.id, operatorSession.sessionToken);
@@ -88,11 +95,22 @@ export default function OperatorLayout() {
     };
 
     void runDeviceHeartbeat();
+    const unsubDeviceBus = onDeviceControlSignal((signal) => {
+      if (signal.scope !== 'operator' || String(signal.ownerId) !== String(operatorSession.id)) return;
+      const targetsMe =
+        signal.action === 'logout_all' ||
+        (signal.action === 'logout_others' && signal.actorDeviceId !== myDeviceId) ||
+        signal.targetDeviceId === myDeviceId;
+      if (targetsMe) {
+        void runDeviceHeartbeat();
+      }
+    });
+
     const hbInterval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void runDeviceHeartbeat();
       }
-    }, 35_000);
+    }, 12_000);
     const onFocus = () => void runDeviceHeartbeat();
     window.addEventListener('focus', onFocus);
 
@@ -125,7 +143,7 @@ export default function OperatorLayout() {
       const publicOrders = data.filter(o => {
         const s = (o.status || '').toLowerCase().trim();
         const saId = o.assigned_sub_admin_id || o.assignedSubAdminId;
-        if (s !== 'pending' || saId) return false;
+        if ((s !== 'pending' && s !== 'waiting_payment_info') || saId) return false;
         const mapped = mapOrderServiceType(o.type);
         return !allowed.length || allowed.includes(mapped);
       });
@@ -133,7 +151,7 @@ export default function OperatorLayout() {
       const myOrders = data.filter(o => {
         const s = (o.status || '').toLowerCase().trim();
         const saId = o.assigned_sub_admin_id || o.assignedSubAdminId;
-        const isActiveStatus = ['accepted', 'processing', 'holding', 'waiting_confirmation', 'mark_as_paid', 'disputed'].includes(s);
+        const isActiveStatus = ['accepted', 'processing', 'holding', 'waiting_confirmation', 'mark_as_paid', 'disputed', 'waiting_user_payment'].includes(s);
         return isActiveStatus && String(saId) === String(session.id);
       });
 
@@ -174,20 +192,24 @@ export default function OperatorLayout() {
       setCountsByType(counts);
     };
 
-    const orderConstraints = [orderBy('created_at', 'desc'), limit(80)];
+    const orderConstraints = [orderBy('created_at', 'desc'), limit(60)];
     const unsubOrders = supabaseService.subscribeToCollection('transactions', orderConstraints, processOrders);
 
-    // Lightweight polling fallback in case Realtime websocket drops on mobile/Vercel
-    const pollOrdersInterval = window.setInterval(() => {
+    // Fast polling fallback (6s while visible) + focus refresh so orders show instantly even if Realtime drops
+    const pollOrdersNow = () => {
       if (document.visibilityState === 'visible') {
         supabaseService.getCollection('transactions', orderConstraints).then(processOrders).catch(() => {});
       }
-    }, 20_000);
+    };
+    const pollOrdersInterval = window.setInterval(pollOrdersNow, 6_000);
+    window.addEventListener('focus', pollOrdersNow);
 
     return () => {
       window.clearInterval(hbInterval);
       window.clearInterval(pollOrdersInterval);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focus', pollOrdersNow);
+      unsubDeviceBus();
       unsub();
       unsubLedger();
       unsubNotifications();

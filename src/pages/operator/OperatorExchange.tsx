@@ -39,6 +39,7 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { supabaseService, where, orderBy } from '@/lib/supabaseService';
 import { formatCurrencyAmount } from '@/lib/currencyConfig';
+import { hydrateOperatorSession } from '@/lib/operatorSession';
 
 export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchange' | 'withdraw' | 'recharge' }) {
   const { t } = useTranslation();
@@ -63,29 +64,62 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
     setShowWarning(true);
   }, []);
 
+  const buildOrderConstraints = (targetMode: string, filter: string) => {
+    const constraints = [
+      where('type', '==', targetMode),
+      orderBy('created_at', 'desc')
+    ];
+    if (filter === 'pending') {
+      constraints.push(where('status', 'in', ['pending', 'accepted', 'processing', 'waiting_confirmation', 'mark_as_paid']));
+    } else if (filter !== 'all') {
+      constraints.push(where('status', '==', filter));
+    }
+    return constraints;
+  };
+
   useEffect(() => {
-    fetchData();
+    const session = hydrateOperatorSession();
+    if (!session?.id) return;
+
+    supabaseService.getDocument('sub_admins', String(session.id)).then(({ data: opData }) => {
+      if (opData) setOperator(opData);
+    });
+
+    const constraints = buildOrderConstraints(mode, statusFilter);
+    setLoading(true);
+
+    // Live realtime subscription (fixes needing manual page refresh on Exchange, Withdraw, Recharge)
+    const unsubOrders = supabaseService.subscribeToCollection('transactions', constraints, (data) => {
+      setOrders(data || []);
+      setLoading(false);
+    });
+
+    // Fast polling fallback (6s while visible) + window focus refresh in case mobile websocket sleeps
+    const refreshSilently = () => {
+      if (document.visibilityState === 'visible') {
+        supabaseService.getCollection('transactions', constraints).then((data) => {
+          if (Array.isArray(data)) setOrders(data);
+        }).catch(() => {});
+      }
+    };
+    const pollTimer = window.setInterval(refreshSilently, 6_000);
+    window.addEventListener('focus', refreshSilently);
+
+    return () => {
+      window.clearInterval(pollTimer);
+      window.removeEventListener('focus', refreshSilently);
+      unsubOrders();
+    };
   }, [mode, statusFilter]);
 
   const fetchData = async () => {
-    const sessionStr = sessionStorage.getItem('operator_session');
-    if (!sessionStr) return;
-    const session = JSON.parse(sessionStr);
+    const session = hydrateOperatorSession();
+    if (!session?.id) return;
 
-    const { data: opData } = await supabaseService.getDocument('sub_admins', session.id);
+    const { data: opData } = await supabaseService.getDocument('sub_admins', String(session.id));
     if (opData) setOperator(opData);
 
-    const constraints = [
-      where('type', '==', mode),
-      orderBy('created_at', 'desc')
-    ];
-    if (statusFilter === 'pending') {
-      // Fetch pending, accepted, processing, and waiting confirmation
-      constraints.push(where('status', 'in', ['pending', 'accepted', 'processing', 'waiting_confirmation', 'mark_as_paid']));
-    } else if (statusFilter !== 'all') {
-      constraints.push(where('status', '==', statusFilter));
-    }
-
+    const constraints = buildOrderConstraints(mode, statusFilter);
     const data = await supabaseService.getCollection('transactions', constraints);
     setOrders(data || []);
     setLoading(false);

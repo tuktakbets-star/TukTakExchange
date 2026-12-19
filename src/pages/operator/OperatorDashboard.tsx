@@ -271,7 +271,8 @@ export default function OperatorDashboard() {
 
         const pendingPublic = allOrders.filter((order) => {
           const saId = order.assigned_sub_admin_id || order.assignedSubAdminId;
-          return order.status === 'pending' && !saId && isAllowed(order.type);
+          const st = String(order.status || '').toLowerCase().trim();
+          return (st === 'pending' || st === 'waiting_payment_info') && !saId && isAllowed(order.type);
         });
 
         setCounts((prev) => ({
@@ -308,7 +309,19 @@ export default function OperatorDashboard() {
       }
     );
 
-    return () => unsubscribe();
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchData(true);
+      }
+    };
+    const pollTimer = window.setInterval(refreshIfVisible, 8_000);
+    window.addEventListener('focus', refreshIfVisible);
+
+    return () => {
+      window.clearInterval(pollTimer);
+      window.removeEventListener('focus', refreshIfVisible);
+      unsubscribe();
+    };
   }, [operator?.id, fetchData, navigate]);
 
   const opCurrency = operator?.balanceType || operator?.balance_type || 'VND';

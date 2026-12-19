@@ -541,7 +541,7 @@ export default function Settings() {
       const { data: sessData } = await supabase.auth.getSession();
       const accessToken = sessData?.session?.access_token;
       if (!accessToken) throw new Error('সেশন পাওয়া যায়নি');
-      const res = await manageUserDevice(accessToken, action, targetDeviceId);
+      const res = await manageUserDevice(accessToken, action, targetDeviceId, profile?.uid);
       if (!res.data?.ok) throw new Error(res.data?.error || 'অপারেশন ব্যর্থ হয়েছে');
       if (Array.isArray(res.data.devices)) {
         setTrackedDevices(res.data.devices);
@@ -566,7 +566,7 @@ export default function Settings() {
       const accessToken = sessData?.session?.access_token;
 
       if (accessToken) {
-        const res = await manageUserDevice(accessToken, 'logout_others');
+        const res = await manageUserDevice(accessToken, 'logout_others', undefined, profile?.uid);
         if (res.data?.ok && Array.isArray(res.data.devices)) {
           setTrackedDevices(res.data.devices);
         }
@@ -605,7 +605,7 @@ export default function Settings() {
       const { data: sessData } = await supabase.auth.getSession();
       const accessToken = sessData?.session?.access_token;
       if (accessToken) {
-        await manageUserDevice(accessToken, 'logout_all').catch(() => {});
+        await manageUserDevice(accessToken, 'logout_all', undefined, profile?.uid).catch(() => {});
       }
       await supabase.auth.signOut({ scope: 'global' });
       localStorage.removeItem('user');

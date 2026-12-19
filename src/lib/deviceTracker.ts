@@ -1,3 +1,5 @@
+import { emitDeviceControlSignal } from './liveBus';
+
 const DEVICE_ID_KEY = 'tuktak_device_id_v1';
 const SESSION_ID_KEY = 'tuktak_session_id_v1';
 
@@ -223,10 +225,11 @@ export async function listUserDevices(accessToken: string) {
 export async function manageUserDevice(
   accessToken: string,
   action: 'logout' | 'logout_others' | 'logout_all' | 'block' | 'unblock' | 'remove',
-  targetDeviceId?: string
+  targetDeviceId?: string,
+  ownerId?: string
 ) {
   const info = detectClientDeviceInfo();
-  return postDeviceApi(
+  const res = await postDeviceApi(
     {
       scope: 'user',
       action,
@@ -235,6 +238,20 @@ export async function manageUserDevice(
     },
     { Authorization: `Bearer ${accessToken}` }
   );
+  if (
+    res.data?.ok &&
+    ownerId &&
+    (action === 'logout' || action === 'logout_others' || action === 'logout_all' || action === 'block')
+  ) {
+    emitDeviceControlSignal({
+      scope: 'user',
+      ownerId,
+      action,
+      targetDeviceId,
+      actorDeviceId: info.deviceId,
+    });
+  }
+  return res;
 }
 
 // --- Operator Panel Helpers (Server-verified Operator Session Token) ---
@@ -289,7 +306,7 @@ export async function manageOperatorDevice(
   targetDeviceId?: string
 ) {
   const info = detectClientDeviceInfo();
-  return postDeviceApi(
+  const res = await postDeviceApi(
     {
       scope: 'operator',
       action,
@@ -298,4 +315,17 @@ export async function manageOperatorDevice(
     },
     buildOperatorHeaders(operatorId, sessionToken, info.deviceId)
   );
+  if (
+    res.data?.ok &&
+    (action === 'logout' || action === 'logout_others' || action === 'logout_all' || action === 'block')
+  ) {
+    emitDeviceControlSignal({
+      scope: 'operator',
+      ownerId: String(operatorId),
+      action,
+      targetDeviceId,
+      actorDeviceId: info.deviceId,
+    });
+  }
+  return res;
 }
