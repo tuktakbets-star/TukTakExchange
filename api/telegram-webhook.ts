@@ -166,7 +166,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               const fallbackUsdRates: Record<string, number> = {
                 USD: 1, USDT: 1,
                 SAR: 3.75, AED: 3.6725, VND: 25400, KWD: 0.307, JOD: 0.709,
-                BND: 1.34, AZN: 1.7, MDL: 17.85, BAM: 1.8, OMR: 0.385,
+                BND: 1.34, AZN: 1.7, MDL: 17.85, BAM: 1.8, OMR: 0.385, KGS: 87.5,
                 BDT: 120, INR: 84, PKR: 278, NPR: 134,
                 ...(globalCfg?.value?.usdRates || {})
               };

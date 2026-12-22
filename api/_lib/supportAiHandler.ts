@@ -673,13 +673,14 @@ const DEFAULT_USD_RATES_MAP: Record<string, number> = {
   MDL: 17.85,
   BAM: 1.8,
   OMR: 0.385,
+  KGS: 87.5,
   BDT: 120,
   INR: 84,
   PKR: 278,
   NPR: 134,
 };
 
-const SENDER_CURRENCY_ORDER = ["SAR", "AED", "VND", "KWD", "JOD", "BND", "AZN", "MDL", "BAM", "OMR", "USD"];
+const SENDER_CURRENCY_ORDER = ["SAR", "AED", "VND", "KWD", "JOD", "BND", "AZN", "MDL", "BAM", "OMR", "KGS", "USD"];
 const PAYOUT_CURRENCY_ORDER = ["BDT", "INR", "PKR", "NPR"];
 
 function mergeLiveUsdRates(rateDocs: any[], globalSettings: any): Record<string, number> {
@@ -792,6 +793,7 @@ function extractActiveMethodNames(gs: any): Record<string, string[]> {
     moldovaBanks: "MD",
     bosniaBanks: "BA",
     omanBanks: "OM",
+    kyrgyzstanBanks: "KG",
   };
   const out: Record<string, string[]> = {};
   for (const [field, code] of Object.entries(map)) {

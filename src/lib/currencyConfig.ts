@@ -130,6 +130,17 @@ export const SENDER_COUNTRIES: SupportedCountry[] = [
     flag: '🇴🇲',
     defaultUsdRate: 0.385,
   },
+  {
+    code: 'KG',
+    name: 'Kyrgyzstan',
+    currency: 'KGS',
+    symbol: 'сом',
+    decimals: 2,
+    dialCode: '+996',
+    phonePlaceholder: '+996 5XX XXX XXX',
+    flag: '🇰🇬',
+    defaultUsdRate: 87.5,
+  },
 ];
 
 export const PAYOUT_CURRENCIES: CurrencyMeta[] = [
@@ -176,7 +187,8 @@ export function getCountryByCodeOrName(input?: string | null): SupportedCountry 
       (norm === 'UAE' && c.code === 'AE') ||
       (norm === 'SAUDI' && c.code === 'SA') ||
       (norm === 'BOSNIA' && c.code === 'BA') ||
-      (norm === 'BRUNAI' && c.code === 'BN')
+      (norm === 'BRUNAI' && c.code === 'BN') ||
+      ((norm === 'KYRGYZ' || norm === 'KYRGYZ REPUBLIC') && c.code === 'KG')
   );
 }
 

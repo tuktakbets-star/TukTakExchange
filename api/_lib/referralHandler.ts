@@ -18,6 +18,7 @@ const DEFAULT_USD_RATES: Record<string, number> = {
   MDL: 17.8,
   BAM: 1.8,
   OMR: 0.385,
+  KGS: 87.5,
   MYR: 4.45,
   QAR: 3.64,
 };

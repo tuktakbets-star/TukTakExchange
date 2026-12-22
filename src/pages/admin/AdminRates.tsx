@@ -238,7 +238,7 @@ export default function AdminRates() {
 
         <div className="space-y-6">
           <div>
-            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-3">10 Sender Countries (1 TC = ?)</p>
+            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-3">{SENDER_COUNTRIES.length} Sender Countries (1 TC = ?)</p>
             <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
               {SENDER_COUNTRIES.map((c) => (
                 <div key={c.code} className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-2">

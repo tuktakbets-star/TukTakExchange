@@ -139,6 +139,7 @@ export default function AddMoney() {
       MDL: 'moldovaBanks',
       BAM: 'bosniaBanks',
       OMR: 'omanBanks',
+      KGS: 'kyrgyzstanBanks',
     };
     const gsKey = countryBankMap[userCurrency];
     const fromAddMoneyCountry = (addMoneySettings?.countries?.[userCurrency]?.banks || []).filter((b: any) => b.active);

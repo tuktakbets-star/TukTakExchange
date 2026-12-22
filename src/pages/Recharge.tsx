@@ -42,6 +42,7 @@ const COUNTRY_OPERATORS: Record<string, string[]> = {
   MD: ['Orange Moldova', 'Moldcell'],
   BA: ['BH Telecom', 'm:tel', 'HT Eronet'],
   OM: ['Omantel', 'Ooredoo Oman', 'Vodafone Oman', 'Friendi'],
+  KG: ['Beeline KG', 'MegaCom', 'O!'],
 };
 
 export default function Recharge() {

@@ -85,6 +85,7 @@ export default function LiveRates() {
     MDL: 'মলদোভা লিউ এমডিএল moldova leu',
     BAM: 'বসনিয়া বিএএম bosnia herzegovina',
     OMR: 'ওমান রিয়াল ওএমআর oman rial',
+    KGS: 'কিরগিজস্তান কিগিস্তান সোম কেজিএস kyrgyzstan som',
   };
 
   const targetCurrencies = useMemo(() => {
@@ -290,8 +291,8 @@ export default function LiveRates() {
               </h1>
               <p className="text-sm sm:text-base text-slate-300/90 leading-relaxed max-w-md">
                 {isBn
-                  ? '১০টি প্রেরণকারী দেশের মধ্যে ১ TC (টুকটাক কয়েন) ইউনিভার্সাল কনভার্সন রেট'
-                  : '1 TC (Tuktak Coin) universal conversion across all 10 sender countries'}
+                  ? '১১টি প্রেরণকারী দেশের মধ্যে ১ TC (টুকটাক কয়েন) ইউনিভার্সাল কনভার্সন রেট'
+                  : '1 TC (Tuktak Coin) universal conversion across all 11 sender countries'}
               </p>
             </div>
 

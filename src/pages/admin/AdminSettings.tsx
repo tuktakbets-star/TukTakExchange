@@ -78,6 +78,7 @@ export default function AdminSettings() {
     moldovaBanks: any[];
     bosniaBanks: any[];
     omanBanks: any[];
+    kyrgyzstanBanks: any[];
   }>({
     bangladeshBanks: [],
     indiaBanks: [],
@@ -92,7 +93,8 @@ export default function AdminSettings() {
     azerbaijanBanks: [],
     moldovaBanks: [],
     bosniaBanks: [],
-    omanBanks: []
+    omanBanks: [],
+    kyrgyzstanBanks: []
   });
   const [serviceFees, setServiceFees] = useState<{
     exchange: any[];
@@ -147,7 +149,8 @@ export default function AdminSettings() {
           azerbaijanBanks: mergedVal.azerbaijanBanks || [],
           moldovaBanks: mergedVal.moldovaBanks || [],
           bosniaBanks: mergedVal.bosniaBanks || [],
-          omanBanks: mergedVal.omanBanks || []
+          omanBanks: mergedVal.omanBanks || [],
+          kyrgyzstanBanks: mergedVal.kyrgyzstanBanks || []
         });
         if (mergedVal.telegramMode) {
           setTelegramMode(mergedVal.telegramMode);
@@ -755,6 +758,7 @@ export default function AdminSettings() {
         {renderBankList('moldovaBanks', '🇲🇩 Moldova Banks / MAIB / MICB (MDL Deposit)', 'orange')}
         {renderBankList('bosniaBanks', '🇧🇦 Bosnia & Herzegovina Banks (BAM Deposit)', 'blue')}
         {renderBankList('omanBanks', '🇴🇲 Oman Banks / Bank Muscat / Thawani (OMR Deposit)', 'green')}
+        {renderBankList('kyrgyzstanBanks', '🇰🇬 Kyrgyzstan Banks / DemirBank / MBank / Optima (KGS Deposit)', 'orange')}
         {renderBankList('bangladeshBanks', '🇧🇩 Bangladesh Bank Details (BDT Cash In)', 'green')}
         {renderBankList('indiaBanks', '🇮🇳 India Bank Details (INR Cash In)', 'orange')}
         {renderBankList('pakistanBanks', '🇵🇰 Pakistan Bank Details (PKR Cash In)', 'green')}

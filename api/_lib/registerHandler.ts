@@ -12,6 +12,7 @@ const SUPPORTED_SENDER_COUNTRIES = [
   { code: "MD", name: "Moldova", currency: "MDL" },
   { code: "BA", name: "Bosnia & Herzegovina", currency: "BAM" },
   { code: "OM", name: "Oman", currency: "OMR" },
+  { code: "KG", name: "Kyrgyzstan", currency: "KGS" },
 ];
 const SUPPORTED_PAYOUT_CURRENCIES = new Set(["BDT", "INR", "PKR", "NPR"]);
 
