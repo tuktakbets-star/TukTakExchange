@@ -38,10 +38,12 @@ import {
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { supabaseService, where, orderBy } from '@/lib/supabaseService';
-import { formatCurrencyAmount } from '@/lib/currencyConfig';
+import { formatCurrencyAmount, formatOrderTcValue } from '@/lib/currencyConfig';
+import { useUsdRates } from '@/hooks/useUsdRates';
 import { hydrateOperatorSession } from '@/lib/operatorSession';
 
 export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchange' | 'withdraw' | 'recharge' }) {
+  const { usdRates } = useUsdRates();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [searchTerm, setSearchTerm] = useState('');
@@ -395,6 +397,9 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                       <span className="font-black text-white text-lg">
                         {formatCurrencyAmount(order.amount, order.currency || 'USD')} {order.currency || ''}
                       </span>
+                      <span className="text-[11px] font-bold text-amber-400 tabular-nums">
+                        = {formatOrderTcValue(order, usdRates)}
+                      </span>
                       {mode === 'exchange' && (
                         <span className="text-xs font-bold text-blue-400">
                            → {formatCurrencyAmount(order.targetAmount || order.target_amount, order.targetCurrency || order.target_currency || 'USD')} {order.targetCurrency || order.target_currency}
@@ -529,6 +534,7 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                     <div>
                       <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Amount</p>
                       <p className="font-black text-white text-base">{formatCurrencyAmount(order.amount, order.currency || 'USD')} {order.currency || ''}</p>
+                      <p className="text-[11px] font-bold text-amber-400 tabular-nums">= {formatOrderTcValue(order, usdRates)}</p>
                       {(order.commission_amount || order.commissionAmount) && (
                         <p className="text-[10px] text-green-500 font-bold mt-1">
                           Comm: {formatCurrencyAmount(order.commission_amount || order.commissionAmount, order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'VND')}
@@ -693,7 +699,12 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                 <div className="p-4 bg-white/5 rounded-2xl border border-white/5 space-y-3">
                   <div className="flex justify-between items-center group">
                     <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Amount to Pay</span>
-                    <span className="text-lg font-black text-white">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
+                    <div className="text-right">
+                      <span className="text-lg font-black text-white block">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
+                      {selectedOrder && (
+                        <span className="text-[11px] font-bold text-amber-400 tabular-nums">= {formatOrderTcValue(selectedOrder, usdRates)}</span>
+                      )}
+                    </div>
                   </div>
                   {selectedOrder && (() => {
                     const info = (selectedOrder?.bankInfo && (selectedOrder.bankInfo.bankName || selectedOrder.bankInfo.accountNumber || selectedOrder.bankInfo.accountName)) ? selectedOrder.bankInfo : 
@@ -787,7 +798,12 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                  <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-3">
                     <div className="flex justify-between items-center text-sm">
                       <span className="text-slate-500 font-bold uppercase tracking-widest text-[10px]">Paying User:</span>
-                      <span className="text-white font-black">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
+                      <div className="text-right">
+                        <span className="text-white font-black block">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
+                        {selectedOrder && (
+                          <span className="text-[11px] font-bold text-amber-400 tabular-nums">= {formatOrderTcValue(selectedOrder, usdRates)}</span>
+                        )}
+                      </div>
                     </div>
                  </div>
               </div>

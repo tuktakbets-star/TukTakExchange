@@ -144,3 +144,54 @@ export function triggerIncomingOrderAlert(params: {
     requireInteraction: true,
   });
 }
+
+export function getOrderCreatedMs(order: any): number {
+  const raw =
+    order?.created_at ??
+    order?.createdAt ??
+    order?.timestamp ??
+    order?.updated_at ??
+    order?.updatedAt;
+  if (!raw) return 0;
+  if (typeof raw === 'number') return raw > 1e12 ? raw : raw * 1000;
+  const parsed = new Date(raw).getTime();
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function triggerUnclaimedOrderReminder(params: {
+  order: any;
+  role: 'admin' | 'operator';
+  waitingMinutes: number;
+  onOpen: (path: string) => void;
+}) {
+  const serviceKey = mapOrderServiceType(params.order?.type);
+  const serviceLabel = getOrderServiceLabel(serviceKey);
+  const summary = formatOrderSummary(params.order);
+  const targetPath =
+    params.role === 'admin'
+      ? getAdminOrderPath(serviceKey)
+      : getOperatorOrderPath(serviceKey);
+  const mins = Math.max(5, Math.floor(params.waitingMinutes || 5));
+  const title = `⏰ ${mins} মিনিট ধরে পেন্ডিং: ${serviceLabel}`;
+  const body = `${summary} — এখনো কেউ অ্যাক্সেপ্ট করেননি!`;
+
+  playNewOrderChime();
+
+  toast.warning(title, {
+    description: body,
+    duration: 10000,
+    action: {
+      label: 'দেখুন',
+      onClick: () => params.onOpen(targetPath),
+    },
+  });
+
+  void showPhoneAlertNotification({
+    title: `${title} — TukTak ${params.role === 'admin' ? 'Admin' : 'Operator'}`,
+    body,
+    tag: `remind_order_${params.role}_${String(params.order?.id || Date.now())}_${Math.floor(Date.now() / 60000)}`,
+    url: targetPath,
+    icon: params.role === 'admin' ? '/admin-192x192.png' : '/operator-192x192.png',
+    requireInteraction: true,
+  });
+}

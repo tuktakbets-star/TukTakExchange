@@ -1,5 +1,6 @@
 import { VercelRequest, VercelResponse } from '@vercel/node';
-import { dispatchTelegramEvent, getTelegramConfig } from './_lib/telegramHelper.js';
+import { createClient } from '@supabase/supabase-js';
+import { dispatchTelegramEvent, getTelegramConfig, sendUnclaimedOrderReminders } from './_lib/telegramHelper.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -16,9 +17,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const { token: TELEGRAM_BOT_TOKEN, chatId: TELEGRAM_CHAT_ID } = getTelegramConfig();
 
-  // --- Merged /api/telegram-status route ---
+  // --- Merged /api/telegram-status & /api/telegram-remind routes ---
   const routeParam = String(req.query?.__route || '').toLowerCase();
   const pathname = String(req.url || '').split('?')[0];
+  if (routeParam === 'remind-unclaimed' || pathname === '/api/telegram-remind') {
+    const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
+    const supabaseKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      '';
+    if (!supabaseUrl || !supabaseKey) {
+      return res.status(503).json({ ok: false, error: 'Supabase configuration missing' });
+    }
+    const supabase = createClient(supabaseUrl, supabaseKey);
+    const protocol = req.headers['x-forwarded-proto'] || 'https';
+    const host = req.headers.host;
+    const currentBaseUrl = `${protocol}://${host}`;
+    const result = await sendUnclaimedOrderReminders(supabase, { baseUrl: currentBaseUrl });
+    return res.status(200).json(result);
+  }
   if (routeParam === 'status' || pathname === '/api/telegram-status') {
     if (!TELEGRAM_BOT_TOKEN) {
       return res.status(500).json({ error: 'TELEGRAM_BOT_TOKEN environment variable is not defined.' });

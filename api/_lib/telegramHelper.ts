@@ -625,3 +625,193 @@ export async function checkOperatorCountryMatchForTx(
     userCountry: userNorm.label,
   };
 }
+
+let reminderInFlight = false;
+
+export async function sendUnclaimedOrderReminders(
+  supabase: any,
+  options?: { baseUrl?: string; intervalMs?: number; maxAgeMs?: number; maxPerRun?: number }
+): Promise<{ ok: boolean; checked: number; reminded: number; skipped?: string; error?: string }> {
+  if (!supabase) return { ok: false, checked: 0, reminded: 0, error: "Supabase client unavailable" };
+  if (reminderInFlight) return { ok: true, checked: 0, reminded: 0, skipped: "in_flight" };
+
+  const candidates = getTelegramTokenCandidates();
+  const { chatId } = getTelegramConfig();
+  if (candidates.length === 0 || !chatId) {
+    return { ok: false, checked: 0, reminded: 0, skipped: "telegram_not_configured" };
+  }
+
+  reminderInFlight = true;
+  try {
+    const nowMs = Date.now();
+    const intervalMs = options?.intervalMs ?? 5 * 60 * 1000;
+    const maxAgeMs = options?.maxAgeMs ?? 24 * 60 * 60 * 1000;
+    const maxPerRun = options?.maxPerRun ?? 5;
+    const olderThanIso = new Date(nowMs - intervalMs).toISOString();
+    const newestBoundIso = new Date(nowMs - maxAgeMs).toISOString();
+
+    const { data: openOrders, error: qErr } = await supabase
+      .from("transactions")
+      .select("id, type, status, amount, currency, usd_amount, country, method, user_name, created_at, assigned_sub_admin_id")
+      .in("status", ["pending", "waiting_payment_info"])
+      .is("assigned_sub_admin_id", null)
+      .lte("created_at", olderThanIso)
+      .gte("created_at", newestBoundIso)
+      .order("created_at", { ascending: true })
+      .limit(40);
+
+    if (qErr) {
+      return { ok: false, checked: 0, reminded: 0, error: qErr.message };
+    }
+
+    const orders = openOrders || [];
+    if (orders.length === 0) {
+      return { ok: true, checked: 0, reminded: 0 };
+    }
+
+    const [{ data: remRow }, { data: globalCfg }] = await Promise.all([
+      supabase.from("admin_settings").select("id, value").eq("key", "unclaimed_order_reminders").maybeSingle(),
+      supabase.from("admin_settings").select("value").eq("key", "global_settings").maybeSingle(),
+    ]);
+
+    const usdRates: Record<string, number> = {
+      ...DEFAULT_RATES_USD,
+      ...(globalCfg?.value?.usdRates && typeof globalCfg.value.usdRates === "object"
+        ? globalCfg.value.usdRates
+        : {}),
+    };
+
+    const prevMap: Record<string, number> =
+      remRow?.value && typeof remRow.value === "object" ? { ...remRow.value } : {};
+
+    // Prune stale entries older than 48 hours
+    const nextMap: Record<string, number> = {};
+    for (const [k, ts] of Object.entries(prevMap)) {
+      const n = Number(ts);
+      if (Number.isFinite(n) && nowMs - n < 48 * 60 * 60 * 1000) {
+        nextMap[k] = n;
+      }
+    }
+
+    const dueOrders = orders.filter((tx: any) => {
+      const id = String(tx.id);
+      const lastTs = Number(nextMap[id] || 0);
+      if (!lastTs) {
+        // First reminder triggers once the order has already waited >= 5 minutes
+        return true;
+      }
+      return nowMs - lastTs >= intervalMs;
+    });
+
+    if (dueOrders.length === 0) {
+      return { ok: true, checked: orders.length, reminded: 0 };
+    }
+
+    const toSend = dueOrders.slice(0, maxPerRun);
+    // Reserve timestamps in DB BEFORE sending so concurrent invocations don't duplicate
+    for (const tx of toSend) {
+      nextMap[String(tx.id)] = nowMs;
+    }
+
+    if (remRow?.id) {
+      await supabase
+        .from("admin_settings")
+        .update({ value: nextMap, updated_at: new Date().toISOString() })
+        .eq("id", remRow.id);
+    } else {
+      await supabase
+        .from("admin_settings")
+        .insert({ key: "unclaimed_order_reminders", value: nextMap, updated_at: new Date().toISOString() });
+    }
+
+    const appUrl = resolveAppUrl(options?.baseUrl);
+    let reminded = 0;
+
+    for (const tx of toSend) {
+      const createdMs = new Date(tx.created_at).getTime();
+      const waitMins = Math.max(5, Math.floor((nowMs - createdMs) / 60000));
+      const amount = Number(tx.amount || 0);
+      const currency = String(tx.currency || "USD").toUpperCase();
+      const savedUsd = Number(tx.usd_amount || 0);
+      const tcVal =
+        savedUsd > 0
+          ? savedUsd
+          : currency === "USD" || currency === "TC" || currency === "USDT"
+            ? amount
+            : convertAmountViaUsd(amount, currency, "USD", usdRates);
+      const tcText = `${tcVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC`;
+      const txType = String(tx.type || "order").replace(/_/g, " ").toUpperCase();
+      const country = String(tx.country || "Global");
+      const userName = String(tx.user_name || "Customer");
+
+      const html =
+        `⏰ <b>পেন্ডিং অর্ডার রিমাইন্ডার (${waitMins} মিনিট)</b>\n` +
+        `━━━━━━━━━━━━━━━━━━\n` +
+        `👤 <b>User:</b> ${escapeHtml(userName)}\n` +
+        `🛠 <b>Type:</b> ${escapeHtml(txType)}\n` +
+        `🌍 <b>Country:</b> ${escapeHtml(country)}\n` +
+        `💰 <b>Amount:</b> ${escapeHtml(amount.toLocaleString())} ${escapeHtml(currency === "USD" ? "TC" : currency)}\n` +
+        `🪙 <b>TC Value:</b> = ${escapeHtml(tcText)}\n` +
+        `🆔 <b>ID:</b> <code>${escapeHtml(tx.id)}</code>\n` +
+        `━━━━━━━━━━━━━━━━━━\n` +
+        `⚠️ এখনো কেউ এই অর্ডারটি অ্যাক্সেপ্ট করেননি! দ্রুত ক্লেইম করে প্রসেস করুন।`;
+
+      const plain =
+        `Pending Order Reminder (${waitMins} min)\n` +
+        `User: ${userName}\nType: ${txType}\nCountry: ${country}\n` +
+        `Amount: ${amount.toLocaleString()} ${currency === "USD" ? "TC" : currency} (= ${tcText})\n` +
+        `ID: ${tx.id}\n${appUrl}/operator/dashboard`;
+
+      const replyMarkup = {
+        inline_keyboard: [
+          [
+            { text: "📥 ক্লেইম করুন", callback_data: safeCallbackData(String(tx.id)) },
+            { text: "🔗 ওপেন করুন", url: `${appUrl}/operator/dashboard` },
+          ],
+        ],
+      };
+
+      let sent = false;
+      for (const candidate of candidates) {
+        const tgUrl = `https://api.telegram.org/bot${candidate.token}/sendMessage`;
+        const res = await fetch(tgUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: html,
+            parse_mode: "HTML",
+            disable_web_page_preview: true,
+            reply_markup: replyMarkup,
+          }),
+        });
+        let data: any = await res.json().catch(() => null);
+        if (!data?.ok && /parse|entity|button|callback|markup/i.test(String(data?.description || ""))) {
+          const retryRes = await fetch(tgUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ chat_id: chatId, text: plain, disable_web_page_preview: true }),
+          });
+          data = await retryRes.json().catch(() => null);
+        }
+        if (data?.ok) {
+          sent = true;
+          break;
+        }
+        if (res.status === 401 || /unauthorized/i.test(String(data?.description || ""))) {
+          continue;
+        }
+        break;
+      }
+
+      if (sent) reminded += 1;
+    }
+
+    return { ok: true, checked: orders.length, reminded };
+  } catch (err: any) {
+    console.error("sendUnclaimedOrderReminders error:", err);
+    return { ok: false, checked: 0, reminded: 0, error: err?.message || "Unknown error" };
+  } finally {
+    reminderInFlight = false;
+  }
+}

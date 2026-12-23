@@ -33,7 +33,12 @@ import {
   showPhoneAlertNotification,
 } from '@/lib/phoneAlerts';
 import { bindAudioUnlockOnce } from '@/lib/ringtone';
-import { mapOrderServiceType, triggerIncomingOrderAlert } from '@/lib/orderAlerts';
+import {
+  getOrderCreatedMs,
+  mapOrderServiceType,
+  triggerIncomingOrderAlert,
+  triggerUnclaimedOrderReminder,
+} from '@/lib/orderAlerts';
 import {
   getOrCreateDeviceId,
   heartbeatOperatorDevice,
@@ -55,6 +60,8 @@ export default function OperatorLayout() {
   const operatorSession = hydrated || JSON.parse(sessionStorage.getItem('operator_session') || '{}');
   const [notifPerm, setNotifPerm] = useState<string>(() => getPhoneNotificationPermission());
   const seenPendingOrderIdsRef = React.useRef<Set<string> | null>(null);
+  const publicOrdersRef = React.useRef<any[]>([]);
+  const lastRemindedMapRef = React.useRef<Record<string, number>>({});
   const operatorAllowedRef = React.useRef<string[]>([]);
 
   useEffect(() => {
@@ -210,6 +217,15 @@ export default function OperatorLayout() {
         currentPendingIds.forEach((id) => seenPendingOrderIdsRef.current!.add(id));
       }
 
+      publicOrdersRef.current = publicOrders;
+
+      // Prune reminder timestamps for orders that were accepted or closed
+      Object.keys(lastRemindedMapRef.current).forEach((id) => {
+        if (!currentPendingIds.has(id)) {
+          delete lastRemindedMapRef.current[id];
+        }
+      });
+
       const allActive = [...publicOrders, ...myOrders];
       setPendingOrdersCount(allActive.length);
 
@@ -223,12 +239,51 @@ export default function OperatorLayout() {
       setCountsByType(counts);
     };
 
+    const REMINDER_INTERVAL_MS = 5 * 60 * 1000;
+    const MAX_REMINDER_AGE_MS = 24 * 60 * 60 * 1000;
+    let lastTelegramPing = 0;
+
+    const checkUnclaimedReminders = () => {
+      if (cancelled) return;
+      const now = Date.now();
+      let sentMobile = 0;
+
+      for (const order of publicOrdersRef.current) {
+        if (!order?.id || sentMobile >= 2) continue;
+        const idStr = String(order.id);
+        const createdMs = getOrderCreatedMs(order);
+        if (!createdMs) continue;
+        const ageMs = now - createdMs;
+        if (ageMs < REMINDER_INTERVAL_MS || ageMs > MAX_REMINDER_AGE_MS) continue;
+        const lastReminded = lastRemindedMapRef.current[idStr] || 0;
+        if (now - lastReminded >= REMINDER_INTERVAL_MS) {
+          lastRemindedMapRef.current[idStr] = now;
+          sentMobile += 1;
+          triggerUnclaimedOrderReminder({
+            order,
+            role: 'operator',
+            waitingMinutes: Math.floor(ageMs / 60000),
+            onOpen: (targetPath) => navigate(targetPath),
+          });
+        }
+      }
+
+      // Ping backend reminder route every 60s when tab is active so Vercel serverless also sends 5-min Telegram alerts
+      if (document.visibilityState === 'visible' && publicOrdersRef.current.length > 0 && now - lastTelegramPing >= 60_000) {
+        lastTelegramPing = now;
+        void fetch('/api/telegram-remind', { method: 'POST' }).catch(() => {});
+      }
+    };
+
+    const remindInterval = window.setInterval(checkUnclaimedReminders, 30_000);
+
     const orderConstraints = [orderBy('created_at', 'desc'), limit(60)];
     const unsubOrders = supabaseService.subscribeToCollection('transactions', orderConstraints, processOrders);
 
     return () => {
       cancelled = true;
       window.clearInterval(hbInterval);
+      window.clearInterval(remindInterval);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pageshow', onPageShow);

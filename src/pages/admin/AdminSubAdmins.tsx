@@ -15,7 +15,9 @@ import {
   Key,
   Mail,
   Phone,
-  Calculator
+  Calculator,
+  Trash2,
+  Save
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -35,6 +37,7 @@ import { useUsdRates } from '@/hooks/useUsdRates';
 import {
   SENDER_COUNTRIES,
   PAYOUT_CURRENCIES,
+  OPERATOR_COUNTRY_OPTIONS,
   formatCurrencyAmount,
   roundByCurrency,
 } from '@/lib/currencyConfig';
@@ -49,8 +52,11 @@ export default function AdminSubAdmins() {
   const [isRequestDetailsModalOpen, setIsRequestDetailsModalOpen] = useState(false);
   const [isAdminBankModalOpen, setIsAdminBankModalOpen] = useState(false);
   const [isCommissionModalOpen, setIsCommissionModalOpen] = useState(false);
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [subAdminToDelete, setSubAdminToDelete] = useState<any>(null);
   const [selectedSubAdmin, setSelectedSubAdmin] = useState<any>(null);
   const [editingCommissions, setEditingCommissions] = useState<any>({});
+  const [editingCountry, setEditingCountry] = useState<string>('');
   const [selectedRequest, setSelectedRequest] = useState<any>(null);
   const [editingServices, setEditingServices] = useState<string[] | null>(null);
   const [adminBankSettings, setAdminBankSettings] = useState<any>({
@@ -221,6 +227,58 @@ export default function AdminSubAdmins() {
       setSelectedSubAdmin((prev: any) => ({ ...prev, allowed_services: services, allowedServices: services }));
     } catch (error) {
       toast.error('Failed to update services');
+    }
+  };
+
+  const handleUpdateCountry = async (subId: string, country: string) => {
+    const cleanCountry = String(country || '').trim();
+    if (!cleanCountry) {
+      toast.error('Please select a Current Country first.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await supabaseService.updateDocument('sub_admins', subId, {
+        current_country: cleanCountry,
+        updated_at: new Date().toISOString(),
+      });
+      if (res.success === false) {
+        toast.error('Failed to update Current Country');
+        return;
+      }
+      setSelectedSubAdmin((prev: any) =>
+        prev ? { ...prev, current_country: cleanCountry, currentCountry: cleanCountry } : prev
+      );
+      setSubAdmins((prev) =>
+        prev.map((s) =>
+          s.id === subId ? { ...s, current_country: cleanCountry, currentCountry: cleanCountry } : s
+        )
+      );
+      toast.success(`Current Country updated to ${cleanCountry}`);
+    } catch (error) {
+      toast.error('Failed to update Current Country');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDeleteSubAdmin = async () => {
+    if (!subAdminToDelete?.id) return;
+    setLoading(true);
+    try {
+      await supabaseService.deleteDocument('sub_admins', String(subAdminToDelete.id));
+      setSubAdmins((prev) => prev.filter((s) => String(s.id) !== String(subAdminToDelete.id)));
+      toast.success(`Sub Admin @${subAdminToDelete.username} deleted`);
+      setIsDeleteModalOpen(false);
+      if (selectedSubAdmin?.id === subAdminToDelete.id) {
+        setIsDetailsModalOpen(false);
+        setSelectedSubAdmin(null);
+      }
+      setSubAdminToDelete(null);
+    } catch (error) {
+      toast.error('Failed to delete Sub Admin');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -600,10 +658,12 @@ export default function AdminSubAdmins() {
                                     onClick={() => {
                                       setSelectedSubAdmin(sub);
                                       setEditingServices(null);
+                                      setEditingCountry(sub.current_country || sub.currentCountry || '');
                                       setIsDetailsModalOpen(true);
                                     }}
                                     variant="dark" 
                                     className="h-9 w-9 p-0 rounded-xl hover:bg-blue-600/10 hover:text-blue-500 group-hover:ring-1 ring-blue-500/20"
+                                    title="View / Edit Sub Admin"
                                  >
                                     <Eye className="w-4 h-4" />
                                  </Button>
@@ -667,8 +727,20 @@ export default function AdminSubAdmins() {
                                     }}
                                     variant="dark" 
                                     className="h-9 w-9 p-0 rounded-xl hover:bg-amber-600/10 hover:text-amber-500 group-hover:ring-1 ring-amber-500/20"
+                                    title="Wallet History"
                                  >
                                     <History className="w-4 h-4" />
+                                 </Button>
+                                 <Button 
+                                    onClick={() => {
+                                      setSubAdminToDelete(sub);
+                                      setIsDeleteModalOpen(true);
+                                    }}
+                                    variant="dark" 
+                                    className="h-9 w-9 p-0 rounded-xl hover:bg-red-600/15 hover:text-red-500 group-hover:ring-1 ring-red-500/20"
+                                    title="Delete Sub Admin"
+                                 >
+                                    <Trash2 className="w-4 h-4" />
                                  </Button>
                               </div>
                            </td>
@@ -857,12 +929,18 @@ export default function AdminSubAdmins() {
                  </div>
                  <div className="space-y-2">
                     <Label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Current Country</Label>
-                    <Input 
-                      placeholder="e.g. Bangladesh"
+                    <select
                       value={newSubAdmin.currentCountry}
-                      onChange={(e) => setNewSubAdmin({...newSubAdmin, currentCountry: e.target.value})}
-                      className="bg-white/5 border-white/10 h-12 rounded-2xl px-5 text-sm font-medium focus:ring-red-500 transition-all"
-                    />
+                      onChange={(e) => setNewSubAdmin({ ...newSubAdmin, currentCountry: e.target.value })}
+                      className="w-full bg-slate-900 border border-white/10 h-12 rounded-2xl px-5 text-sm font-medium text-white focus:ring-red-500 transition-all"
+                    >
+                      <option value="" className="bg-slate-900 text-slate-400">Select Country...</option>
+                      {OPERATOR_COUNTRY_OPTIONS.map((c) => (
+                        <option key={c.code} value={c.name} className="bg-slate-900 text-white">
+                          {c.flag} {c.name}
+                        </option>
+                      ))}
+                    </select>
                  </div>
               </div>
 
@@ -1007,9 +1085,43 @@ export default function AdminSubAdmins() {
                     </div>
                  </div>
                  <div className="space-y-4">
-                    <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-1">
-                       <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Location</p>
-                       <p className="text-sm font-bold text-white">{selectedSubAdmin?.current_country || 'N/A'}</p>
+                    <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-2">
+                       <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Current Country (Editable)</p>
+                       <div className="flex items-center gap-2">
+                         <select
+                           value={editingCountry}
+                           onChange={(e) => setEditingCountry(e.target.value)}
+                           className="flex-1 bg-slate-950 border border-white/10 h-10 rounded-xl px-3 text-xs font-bold text-white focus:ring-blue-500 outline-none"
+                         >
+                           <option value="" className="bg-slate-900 text-slate-400">Select Country...</option>
+                           {editingCountry &&
+                             !OPERATOR_COUNTRY_OPTIONS.some(
+                               (c) => c.name.toLowerCase() === editingCountry.toLowerCase()
+                             ) && (
+                               <option value={editingCountry} className="bg-slate-900 text-white">
+                                 {editingCountry} (Current)
+                               </option>
+                             )}
+                           {OPERATOR_COUNTRY_OPTIONS.map((c) => (
+                             <option key={c.code} value={c.name} className="bg-slate-900 text-white">
+                               {c.flag} {c.name}
+                             </option>
+                           ))}
+                         </select>
+                         <Button
+                           type="button"
+                           onClick={() => selectedSubAdmin?.id && handleUpdateCountry(selectedSubAdmin.id, editingCountry)}
+                           disabled={
+                             loading ||
+                             !editingCountry ||
+                             editingCountry === (selectedSubAdmin?.current_country || selectedSubAdmin?.currentCountry || '')
+                           }
+                           className="h-10 px-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white rounded-xl text-xs font-bold shrink-0"
+                         >
+                           <Save className="w-3.5 h-3.5 mr-1" />
+                           Save
+                         </Button>
+                       </div>
                     </div>
                     <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-1">
                        <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Passport / NID Photo</p>
@@ -1095,10 +1207,22 @@ export default function AdminSubAdmins() {
               </div>
            </div>
 
-           <div className="p-8 border-t border-white/5 bg-slate-950/50">
+           <div className="p-8 border-t border-white/5 bg-slate-950/50 flex gap-3">
+              <Button 
+                type="button"
+                onClick={() => {
+                  if (!selectedSubAdmin) return;
+                  setSubAdminToDelete(selectedSubAdmin);
+                  setIsDeleteModalOpen(true);
+                }}
+                className="h-12 px-5 bg-red-600/15 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/30 rounded-2xl font-bold flex items-center gap-2 transition-all"
+              >
+                 <Trash2 className="w-4 h-4" />
+                 Delete Sub Admin
+              </Button>
               <Button 
                 onClick={() => setIsDetailsModalOpen(false)}
-                className="w-full h-12 bg-slate-800 hover:bg-slate-700 text-white rounded-2xl font-bold"
+                className="flex-1 h-12 bg-slate-800 hover:bg-slate-700 text-white rounded-2xl font-bold"
               >
                  Close Overview
               </Button>
@@ -1433,6 +1557,46 @@ export default function AdminSubAdmins() {
                  {loading ? 'Saving Rates...' : 'Save Commissions'}
               </Button>
            </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Sub Admin Confirmation Modal */}
+      <Dialog open={isDeleteModalOpen} onOpenChange={setIsDeleteModalOpen}>
+        <DialogContent className="max-w-md bg-slate-900 border-slate-800 text-white rounded-[2rem] p-8">
+          <div className="text-center space-y-4">
+            <div className="w-16 h-16 bg-red-600/20 rounded-2xl flex items-center justify-center mx-auto">
+              <Trash2 className="w-8 h-8 text-red-500" />
+            </div>
+            <DialogTitle className="text-2xl font-display font-black tracking-tight">Delete Sub Admin?</DialogTitle>
+            <p className="text-sm text-slate-400">
+              Are you sure you want to permanently delete{' '}
+              <span className="text-white font-bold">
+                {subAdminToDelete?.fullName || subAdminToDelete?.full_name || 'this operator'}
+              </span>{' '}
+              (<span className="text-red-400 font-mono">@{subAdminToDelete?.username}</span>)? This action cannot be undone.
+            </p>
+          </div>
+          <DialogFooter className="flex gap-3 mt-6">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                setIsDeleteModalOpen(false);
+                setSubAdminToDelete(null);
+              }}
+              className="h-12 flex-1 rounded-xl font-bold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={handleDeleteSubAdmin}
+              disabled={loading}
+              className="h-12 flex-1 bg-red-600 hover:bg-red-500 text-white rounded-xl font-bold"
+            >
+              {loading ? 'Deleting...' : 'Yes, Delete'}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

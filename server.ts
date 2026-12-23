@@ -24,7 +24,7 @@ import {
   unsealLoginChallenge,
   verifyEmailOtpChallenge,
 } from "./api/_lib/emailOtpHandler.js";
-import { dispatchTelegramEvent, checkOperatorBalanceForTx, checkOperatorCountryMatchForTx } from "./api/_lib/telegramHelper.js";
+import { dispatchTelegramEvent, checkOperatorBalanceForTx, checkOperatorCountryMatchForTx, sendUnclaimedOrderReminders } from "./api/_lib/telegramHelper.js";
 
 dotenv.config();
 
@@ -1922,6 +1922,19 @@ async function startServer() {
 
   const notifiedTxIds = new Map<string, number>();
 
+  app.all("/api/telegram-remind", async (req, res) => {
+    try {
+      const protocol = req.headers["x-forwarded-proto"] || "https";
+      const host = req.headers.host;
+      const currentBaseUrl = `${protocol}://${host}`;
+      const result = await sendUnclaimedOrderReminders(supabase, { baseUrl: currentBaseUrl });
+      return res.json(result);
+    } catch (err: any) {
+      log(`⚠️ Telegram reminder error: ${err?.message || err}`);
+      return res.status(500).json({ ok: false, error: err?.message || "Reminder error" });
+    }
+  });
+
   // API 1: Transaction Notifier (Called by Supabase Webhook OR Frontend)
   // Support both POST (from app/Supabase) and GET (for browser testing)
   app.all("/api/telegram-notifier", async (req, res) => {
@@ -2174,6 +2187,14 @@ async function startServer() {
             });
 
             log(`📢 Transaction ${tx.id} has been reset due to timeout.`);
+          }
+        }
+
+        // 3. Send 5-minute repeating Telegram reminders for orders nobody has accepted yet
+        if (!isTokenInvalid) {
+          const remRes = await sendUnclaimedOrderReminders(supabase);
+          if (remRes.reminded > 0) {
+            log(`⏰ Sent ${remRes.reminded} unclaimed order reminder(s) to Telegram.`);
           }
         }
       } catch (e: any) {

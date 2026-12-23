@@ -27,6 +27,10 @@
       "destination": "/api/telegram-notifier?__route=status"
     },
     {
+      "source": "/api/telegram-remind",
+      "destination": "/api/telegram-notifier?__route=remind-unclaimed"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

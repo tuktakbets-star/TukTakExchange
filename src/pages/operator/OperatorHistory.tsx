@@ -27,9 +27,11 @@ import { supabaseService, where, orderBy, limit } from '@/lib/supabaseService';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { ImageViewer } from '@/components/ImageViewer';
-import { formatCurrencyAmount } from '@/lib/currencyConfig';
+import { formatCurrencyAmount, formatOrderTcValue } from '@/lib/currencyConfig';
+import { useUsdRates } from '@/hooks/useUsdRates';
 
 export default function OperatorHistory() {
+  const { usdRates } = useUsdRates();
   const [searchTerm, setSearchTerm] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [history, setHistory] = useState<any[]>([]);
@@ -222,9 +224,14 @@ export default function OperatorHistory() {
                        <span className="text-[10px] font-bold text-purple-400/80 uppercase tracking-wider">{row.type.replace(/_/g, ' ')}</span>
                     </td>
                     <td className="px-6 py-4">
-                       <span className="text-base sm:text-lg font-black text-white">
-                         {formatCurrencyAmount(row.amount || 0, row.currency || 'USD')} {row.currency || ''}
-                       </span>
+                       <div className="flex flex-col">
+                         <span className="text-base sm:text-lg font-black text-white">
+                           {formatCurrencyAmount(row.amount || 0, row.currency || 'USD')} {row.currency || ''}
+                         </span>
+                         <span className="text-[11px] font-bold text-amber-400 tabular-nums">
+                           = {formatOrderTcValue(row, usdRates)}
+                         </span>
+                       </div>
                     </td>
                     <td className="px-6 py-4">
                        <span className="text-xs font-bold text-green-500">
@@ -288,6 +295,7 @@ export default function OperatorHistory() {
                 <div className="space-y-1">
                   <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">#{row.id.substring(0, 8).toUpperCase()}</p>
                   <p className="text-lg font-black text-white">{formatCurrencyAmount(row.amount || 0, row.currency || 'USD')} {row.currency || ''}</p>
+                  <p className="text-[11px] font-bold text-amber-400 tabular-nums">= {formatOrderTcValue(row, usdRates)}</p>
                   <p className="text-[10px] font-bold text-green-500">Commission: +{(row.commission_amount || row.commissionAmount) ? formatCurrencyAmount(row.commission_amount || row.commissionAmount, row.commission_currency || row.commissionCurrency || opCurrency) : '0'} {row.commission_currency || row.commissionCurrency || opCurrency}</p>
                 </div>
                 <div className={cn(
@@ -380,6 +388,7 @@ export default function OperatorHistory() {
                     <h4 className="text-2xl font-black text-white">
                       {formatCurrencyAmount(selectedOrder.amount || 0, selectedOrder.currency || 'USD')} {selectedOrder.currency || ''}
                     </h4>
+                    <p className="text-xs font-bold text-amber-400 tabular-nums">= {formatOrderTcValue(selectedOrder, usdRates)}</p>
                   </div>
                   {(selectedOrder.commission_amount > 0 || selectedOrder.commissionAmount > 0) && (
                     <div className="p-5 bg-green-500/10 border border-green-500/20 rounded-3xl space-y-1 col-span-2">

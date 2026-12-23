@@ -19,7 +19,8 @@ import { supabaseService, where, orderBy, limit } from '@/lib/supabaseService';
 import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { formatCurrencyAmount } from '@/lib/currencyConfig';
+import { formatCurrencyAmount, formatOrderTcValue } from '@/lib/currencyConfig';
+import { useUsdRates } from '@/hooks/useUsdRates';
 import { hydrateOperatorSession } from '@/lib/operatorSession';
 
 interface DashboardCachePayload {
@@ -71,6 +72,7 @@ export default function OperatorDashboard() {
   });
   const [walletFlow, setWalletFlow] = useState({ credit: 0, debit: 0 });
   const [hasNewActivity, setHasNewActivity] = useState(false);
+  const { usdRates } = useUsdRates();
 
   const lastSeenOrderIdRef = useRef<string | null>(null);
   const initializedOrdersRef = useRef(false);
@@ -637,7 +639,7 @@ export default function OperatorDashboard() {
                     className="text-[10px] font-bold border-0 bg-blue-500/15 text-blue-300 tabular-nums"
                   >
                     {formatCurrencyAmount(item.amount || item.totalAmount || 0, item.currency || 'USD')}{' '}
-                    {item.currency || ''}
+                    {item.currency || ''} • = {formatOrderTcValue(item, usdRates)}
                   </Badge>
                   <span
                     className={cn(
@@ -711,10 +713,15 @@ export default function OperatorDashboard() {
                           {row.type?.replace(/_/g, ' ') || 'N/A'}
                         </p>
                       </div>
-                      <p className="text-sm font-black text-white tabular-nums shrink-0">
-                        {formatCurrencyAmount(row.totalAmount || row.amount || 0, row.currency || 'USD')}{' '}
-                        <span className="text-[10px] text-slate-400">{row.currency || ''}</span>
-                      </p>
+                      <div className="text-right shrink-0">
+                        <p className="text-sm font-black text-white tabular-nums">
+                          {formatCurrencyAmount(row.totalAmount || row.amount || 0, row.currency || 'USD')}{' '}
+                          <span className="text-[10px] text-slate-400">{row.currency || ''}</span>
+                        </p>
+                        <p className="text-[10px] font-bold text-amber-400 tabular-nums">
+                          = {formatOrderTcValue(row, usdRates)}
+                        </p>
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-2 pt-2 border-t border-white/5">
@@ -807,8 +814,13 @@ export default function OperatorDashboard() {
                             </div>
                           </td>
                           <td className="px-5 py-3.5 text-white font-black whitespace-nowrap tabular-nums">
-                            {formatCurrencyAmount(row.totalAmount || row.amount || 0, row.currency || 'USD')}{' '}
-                            {row.currency || ''}
+                            <div>
+                              {formatCurrencyAmount(row.totalAmount || row.amount || 0, row.currency || 'USD')}{' '}
+                              {row.currency || ''}
+                            </div>
+                            <div className="text-[10px] font-bold text-amber-400 tabular-nums">
+                              = {formatOrderTcValue(row, usdRates)}
+                            </div>
                           </td>
                           <td className="px-5 py-3.5">
                             <span

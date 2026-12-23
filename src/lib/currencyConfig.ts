@@ -227,6 +227,34 @@ export function normalizeCountryIdentity(input?: string | null): { key: string; 
   return { key: norm, label: raw };
 }
 
+export const OPERATOR_COUNTRY_OPTIONS: Array<{ code: string; name: string; flag: string }> = [
+  ...SENDER_COUNTRIES.map((c) => ({ code: c.code, name: c.name, flag: c.flag })),
+  { code: 'BD', name: 'Bangladesh', flag: '🇧🇩' },
+  { code: 'IN', name: 'India', flag: '🇮🇳' },
+  { code: 'PK', name: 'Pakistan', flag: '🇵🇰' },
+  { code: 'NP', name: 'Nepal', flag: '🇳🇵' },
+];
+
+export function formatOrderTcValue(
+  order: any,
+  usdRates: Record<string, number> = DEFAULT_USD_RATES
+): string {
+  const savedUsd = Number(order?.usdAmount ?? order?.usd_amount ?? 0);
+  const rawAmt = Number(order?.totalAmount ?? order?.total_amount ?? order?.amount ?? 0);
+  const curr = String(order?.currency || order?.source_currency || order?.sourceCurrency || 'USD')
+    .trim()
+    .toUpperCase();
+
+  let tcVal = 0;
+  if (Number.isFinite(savedUsd) && savedUsd > 0) {
+    tcVal = savedUsd;
+  } else if (Number.isFinite(rawAmt) && rawAmt > 0) {
+    tcVal = curr === 'USD' || curr === 'TC' || curr === 'USDT' ? rawAmt : convertViaUsd(rawAmt, curr, 'USD', usdRates);
+  }
+
+  return `${tcVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC`;
+}
+
 export function getCountryByCurrency(currency?: string | null): SupportedCountry {
   const code = String(currency || 'VND').trim().toUpperCase();
   return (

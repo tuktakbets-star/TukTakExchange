@@ -35,7 +35,7 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { supabaseService, where, orderBy } from '@/lib/supabaseService';
 import { useUsdRates } from '@/hooks/useUsdRates';
-import { formatCurrencyAmount, normalizeCountryIdentity, roundByCurrency } from '@/lib/currencyConfig';
+import { formatCurrencyAmount, formatOrderTcValue, normalizeCountryIdentity, roundByCurrency } from '@/lib/currencyConfig';
 import { hydrateOperatorSession } from '@/lib/operatorSession';
 
 export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_money' | 'cash_in' }) {
@@ -630,6 +630,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                     <td className="px-6 py-5">
                        <div className="flex flex-col">
                          <span className="text-xl font-black text-white">{formatCurrencyAmount(order.amount, order.currency || 'USD')} {order.currency || ''}</span>
+                         <span className="text-[11px] font-bold text-amber-400 tabular-nums mt-0.5">= {formatOrderTcValue(order, usdRates)}</span>
                          <span className="text-[10px] font-bold text-slate-500 mt-1 uppercase tracking-widest">{order.method || order.paymentMethod}</span>
                          {order.source_info && <span className="text-[9px] text-blue-500 font-bold mt-1">From: {order.source_info}</span>}
                        </div>
@@ -867,6 +868,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                   <div>
                     <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Amount</p>
                     <p className="text-xl font-black text-white">{formatCurrencyAmount(order.amount, order.currency || 'USD')} {order.currency || ''}</p>
+                    <p className="text-[11px] font-bold text-amber-400 tabular-nums">= {formatOrderTcValue(order, usdRates)}</p>
                     {(order.commission_amount || order.commissionAmount) && (
                       <p className="text-[10px] text-green-500 font-bold mt-1 uppercase tracking-tighter">
                         Earned: {formatCurrencyAmount(order.commission_amount || order.commissionAmount, order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'VND')}
@@ -1027,6 +1029,9 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
              <div className="flex flex-col">
                <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">User Paid Amount</span>
                <span className="text-2xl font-black text-white">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
+               {selectedOrder && (
+                 <span className="text-xs font-bold text-amber-400 tabular-nums">= {formatOrderTcValue(selectedOrder, usdRates)}</span>
+               )}
              </div>
              <div className="flex gap-3">
                 <Button 
@@ -1118,7 +1123,12 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
               <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-3">
                 <div className="flex justify-between items-center group">
                   <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Amount Expected</span>
-                  <span className="text-lg font-black text-white">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
+                  <div className="text-right">
+                    <span className="text-lg font-black text-white block">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
+                    {selectedOrder && (
+                      <span className="text-[11px] font-bold text-amber-400 tabular-nums">= {formatOrderTcValue(selectedOrder, usdRates)}</span>
+                    )}
+                  </div>
                 </div>
                 
                 <div className="pt-3 border-t border-white/5">
@@ -1171,7 +1181,12 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
               <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-2.5">
                  <div className="flex justify-between items-center text-sm">
                    <span className="text-slate-500 font-bold uppercase tracking-widest text-[10px]">User to Receive:</span>
-                   <span className="text-white font-black text-lg">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
+                   <div className="text-right">
+                     <span className="text-white font-black text-lg block">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
+                     {selectedOrder && (
+                       <span className="text-[11px] font-bold text-amber-400 tabular-nums">= {formatOrderTcValue(selectedOrder, usdRates)}</span>
+                     )}
+                   </div>
                  </div>
                  {selectedOrder && operator && (() => {
                    const txC = String(selectedOrder.currency || 'USD').toUpperCase();

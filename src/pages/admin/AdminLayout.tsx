@@ -35,7 +35,12 @@ import SupportRingOverlay from '@/components/SupportRingOverlay';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { bindAudioUnlockOnce } from '@/lib/ringtone';
 import { getPhoneNotificationPermission, requestPhoneNotificationPermission } from '@/lib/phoneAlerts';
-import { mapOrderServiceType, triggerIncomingOrderAlert } from '@/lib/orderAlerts';
+import {
+  getOrderCreatedMs,
+  mapOrderServiceType,
+  triggerIncomingOrderAlert,
+  triggerUnclaimedOrderReminder,
+} from '@/lib/orderAlerts';
 import { toast } from 'sonner';
 
 export default function AdminLayout() {
@@ -51,6 +56,8 @@ export default function AdminLayout() {
   const [adminWallets, setAdminWallets] = useState<any[]>([]);
   const [notifPerm, setNotifPerm] = useState<string>(() => getPhoneNotificationPermission());
   const seenOrderIdsRef = React.useRef<Set<string> | null>(null);
+  const unassignedOrdersRef = React.useRef<any[]>([]);
+  const lastRemindedMapRef = React.useRef<Record<string, number>>({});
 
   React.useEffect(() => {
     bindAudioUnlockOnce();
@@ -104,9 +111,59 @@ export default function AdminLayout() {
         currentPendingIds.forEach((id) => seenOrderIdsRef.current!.add(id));
       }
 
+      const currentUnassignedIds = new Set<string>();
+      unassignedOrdersRef.current = data.filter((tx: any) => {
+        const status = String(tx?.status || '').toLowerCase().trim();
+        const saId = tx?.assigned_sub_admin_id || tx?.assignedSubAdminId;
+        const isUnclaimed = (status === 'pending' || status === 'waiting_payment_info') && !saId && Boolean(tx?.id);
+        if (isUnclaimed) currentUnassignedIds.add(String(tx.id));
+        return isUnclaimed;
+      });
+      Object.keys(lastRemindedMapRef.current).forEach((id) => {
+        if (!currentUnassignedIds.has(id)) {
+          delete lastRemindedMapRef.current[id];
+        }
+      });
+
       setPendingCounts(counts);
       setTotalPendingOrders(currentPendingIds.size);
     };
+
+    const REMINDER_INTERVAL_MS = 5 * 60 * 1000;
+    const MAX_REMINDER_AGE_MS = 24 * 60 * 60 * 1000;
+    let lastTelegramPing = 0;
+
+    const checkUnclaimedReminders = () => {
+      const now = Date.now();
+      let sentMobile = 0;
+
+      for (const order of unassignedOrdersRef.current) {
+        if (!order?.id || sentMobile >= 2) continue;
+        const idStr = String(order.id);
+        const createdMs = getOrderCreatedMs(order);
+        if (!createdMs) continue;
+        const ageMs = now - createdMs;
+        if (ageMs < REMINDER_INTERVAL_MS || ageMs > MAX_REMINDER_AGE_MS) continue;
+        const lastReminded = lastRemindedMapRef.current[idStr] || 0;
+        if (now - lastReminded >= REMINDER_INTERVAL_MS) {
+          lastRemindedMapRef.current[idStr] = now;
+          sentMobile += 1;
+          triggerUnclaimedOrderReminder({
+            order,
+            role: 'admin',
+            waitingMinutes: Math.floor(ageMs / 60000),
+            onOpen: (targetPath) => navigate(targetPath),
+          });
+        }
+      }
+
+      if (document.visibilityState === 'visible' && unassignedOrdersRef.current.length > 0 && now - lastTelegramPing >= 60_000) {
+        lastTelegramPing = now;
+        void fetch('/api/telegram-remind', { method: 'POST' }).catch(() => {});
+      }
+    };
+
+    const remindInterval = window.setInterval(checkUnclaimedReminders, 30_000);
 
     const unsubKYC = supabaseService.subscribeToCollection('kyc_submissions', [select('id, status')], (data) => {
       setPendingKYCCount(data.filter((k: any) => k.status === 'pending').length);
@@ -123,6 +180,7 @@ export default function AdminLayout() {
     }
 
     return () => {
+      window.clearInterval(remindInterval);
       unsubKYC();
       unsubTX();
       if (unsubWallets) unsubWallets();
