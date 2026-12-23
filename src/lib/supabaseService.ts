@@ -1312,12 +1312,37 @@ export const supabaseService = {
   }> {
     const { data: opRow } = await (supabase as any)
       .from('sub_admins')
-      .select('id, wallet_balance, walletBalance, balance_type, balanceType')
+      .select('id, wallet_balance, walletBalance, vnd_balance, vndBalance, balance_type, balanceType')
       .eq('id', operatorId)
       .maybeSingle();
 
     const opCurr = String(opRow?.balance_type || opRow?.balanceType || 'VND').toUpperCase();
-    const totalBalance = Number(opRow?.wallet_balance ?? opRow?.walletBalance ?? 0);
+    const profileBalance = Number(
+      opRow?.wallet_balance ?? opRow?.walletBalance ?? opRow?.vnd_balance ?? opRow?.vndBalance ?? 0
+    );
+    let totalBalance = Number.isFinite(profileBalance) ? profileBalance : 0;
+
+    try {
+      const { data: ledgerRows } = await (supabase as any)
+        .from('sub_admin_wallet_transactions')
+        .select('type, amount')
+        .eq('sub_admin_id', !isNaN(Number(operatorId)) ? Number(operatorId) : operatorId);
+
+      if (Array.isArray(ledgerRows) && ledgerRows.length > 0) {
+        const creditTypes = new Set(['credit', 'deposit', 'refill', 'adjustment_add', 'bonus', 'commission']);
+        const debitTypes = new Set(['debit', 'withdraw', 'adjustment_sub', 'fee']);
+        let credit = 0;
+        let debit = 0;
+        for (const r of ledgerRows) {
+          const amt = Number(r?.amount || 0);
+          if (!Number.isFinite(amt)) continue;
+          if (creditTypes.has(String(r?.type || '').toLowerCase())) credit += amt;
+          if (debitTypes.has(String(r?.type || '').toLowerCase())) debit += amt;
+        }
+        const ledgerBalance = roundByCurrency(credit - debit, opCurr);
+        totalBalance = Math.min(totalBalance, ledgerBalance);
+      }
+    } catch {}
 
     let rates: Record<string, number> = { ...DEFAULT_USD_RATES, ...(usdRatesOverride || {}) };
     if (!usdRatesOverride) {
@@ -1336,25 +1361,31 @@ export const supabaseService = {
     const getTxAmountAndCurr = (row: any) => {
       const rawAmt = Number(row?.amount || row?.source_amount || row?.sourceAmount || 0);
       const curr = String(row?.currency || row?.source_currency || row?.sourceCurrency || 'USD').toUpperCase();
-      return { rawAmt, curr };
+      const usdAmt = Number(row?.usd_amount || row?.usdAmount || 0);
+      return { rawAmt, curr, usdAmt };
     };
 
-    const { rawAmt, curr: txCurr } = getTxAmountAndCurr(tx);
-    const requiredAmount = roundByCurrency(convertViaUsd(rawAmt, txCurr, opCurr, rates), opCurr);
+    const { rawAmt, curr: txCurr, usdAmt: txUsd } = getTxAmountAndCurr(tx);
+    const requiredAmount =
+      txUsd > 0 && txCurr !== opCurr
+        ? roundByCurrency(convertViaUsd(txUsd, 'USD', opCurr, rates), opCurr)
+        : roundByCurrency(convertViaUsd(rawAmt, txCurr, opCurr, rates), opCurr);
 
     // Reserve amounts already committed to other active orders assigned to this operator
     let reservedBalance = 0;
     try {
       const { data: activeOrders } = await (supabase as any)
         .from('transactions')
-        .select('id, amount, source_amount, currency, source_currency, status')
+        .select('id, amount, source_amount, usd_amount, currency, source_currency, status')
         .eq('assigned_sub_admin_id', operatorId)
         .in('status', ['accepted', 'waiting_payment_info', 'waiting_user_payment', 'processing', 'waiting_confirmation']);
 
       for (const row of activeOrders || []) {
         if (String(row.id) === String(tx?.id)) continue;
-        const { rawAmt: rAmt, curr: rCurr } = getTxAmountAndCurr(row);
-        if (rAmt > 0) {
+        const { rawAmt: rAmt, curr: rCurr, usdAmt: rUsd } = getTxAmountAndCurr(row);
+        if (rUsd > 0 && rCurr !== opCurr) {
+          reservedBalance += convertViaUsd(rUsd, 'USD', opCurr, rates);
+        } else if (rAmt > 0) {
           reservedBalance += convertViaUsd(rAmt, rCurr, opCurr, rates);
         }
       }

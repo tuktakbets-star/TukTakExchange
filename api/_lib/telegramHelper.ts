@@ -184,12 +184,55 @@ function formatTelegramAlert(
   const holderName = bankInfo?.accountName || bankInfo?.account_name || bankInfo?.name || record.receiverName || record.receiver_name || "N/A";
   const accNumber = bankInfo?.accountNumber || bankInfo?.account_number || record.receiver_number || record.receiverPhone || record.receiver_phone || bankInfo?.account_no || "N/A";
 
+  const isWaitRetry = Boolean(record.waitRetry || record.wait_retry);
+  const retryCount = Number(record.retryCount || record.retry_count || 0);
+  const isPreviewOnly = txId.startsWith("preview_wait_");
+
+  if (isWaitRetry) {
+    const countLabel = retryCount > 0 ? ` (#${retryCount})` : "";
+    const html =
+      `🔁 <b>User Wait Again${escapeHtml(countLabel)} — দ্রুত অ্যাক্সেপ্ট করুন!</b>\n\n` +
+      `👤 <b>User:</b> ${escapeHtml(userName)}\n` +
+      `🛠 <b>Type:</b> ${escapeHtml(orderType)}\n` +
+      `🌍 <b>Country:</b> ${escapeHtml(country)}\n` +
+      `💰 <b>Amount:</b> ${escapeHtml(amount.toLocaleString())} ${escapeHtml(currency === "USD" ? "TC" : currency)}` +
+      (usdAmount > 0 ? ` (= ${usdAmount.toFixed(2)} TC)` : "") +
+      `\n` +
+      (isPreviewOnly ? `📝 <b>Status:</b> প্রি-অর্ডার ওয়েটিং স্ক্রিনে আবার অপেক্ষা করছেন\n` : `🆔 <b>ID:</b> <code>${escapeHtml(txId)}</code>\n`) +
+      `⏰ <b>Time:</b> ${escapeHtml(timeStr)}\n\n` +
+      `ইউজার আবার <b>Wait Again</b>-এ ক্লিক করেছেন!`;
+
+    const plain =
+      `User Wait Again${countLabel}!\n` +
+      `User: ${userName}\nType: ${orderType}\nCountry: ${country}\n` +
+      `Amount: ${amount.toLocaleString()} ${currency === "USD" ? "TC" : currency}` +
+      (usdAmount > 0 ? ` (= ${usdAmount.toFixed(2)} TC)` : "") +
+      `\nID: ${txId}\nTime: ${timeStr}\n${appUrl}/operator/dashboard`;
+
+    return {
+      dedupeKey: `wait_retry:${txId}:${Date.now()}`,
+      recordId: txId,
+      html,
+      plain,
+      replyMarkup: isPreviewOnly
+        ? { inline_keyboard: [[{ text: "🔗 প্যানেল ওপেন করুন", url: `${appUrl}/operator/dashboard` }]] }
+        : {
+            inline_keyboard: [
+              [
+                { text: "📥 ক্লেইম করুন (Claim Now)", callback_data: safeCallbackData(txId) },
+                { text: "🔗 ওপেন করুন", url: `${appUrl}/operator/dashboard` },
+              ],
+            ],
+          },
+    };
+  }
+
   const html =
     `🚀 <b>New ${escapeHtml(orderType)} Received!</b>\n\n` +
     `👤 <b>User:</b> ${escapeHtml(userName)}\n` +
     `🌍 <b>Country:</b> ${escapeHtml(country)}\n` +
     `💰 <b>Amount:</b> ${escapeHtml(amount.toLocaleString())} ${escapeHtml(currency === "USD" ? "TC" : currency)}` +
-    (usdAmount > 0 ? ` (≈ ${usdAmount.toFixed(2)} TC)` : "") +
+    (usdAmount > 0 ? ` (= ${usdAmount.toFixed(2)} TC)` : "") +
     `\n` +
     (record.target_currency && record.target_amount
       ? `🎯 <b>Target:</b> ${escapeHtml(Number(record.target_amount).toLocaleString())} ${escapeHtml(record.target_currency)}\n`
@@ -252,8 +295,20 @@ export async function dispatchTelegramEvent(
     return { ok: true, status: 200, error: "no_data_found" };
   }
 
+  const isWaitRetry = Boolean(
+    rawPayload?.waitRetry || rawPayload?.wait_retry || record?.waitRetry || record?.wait_retry
+  );
+  const retryCount = Number(rawPayload?.retryCount || rawPayload?.retry_count || record?.retryCount || 0);
+  const shouldSkipDedupe = Boolean(
+    options?.skipDedupe || rawPayload?.skipDedupe || rawPayload?.skip_dedupe || isWaitRetry
+  );
+
   const appUrl = resolveAppUrl(options?.baseUrl);
-  const formatted = formatTelegramAlert(eventType, record, appUrl);
+  const formatted = formatTelegramAlert(
+    eventType,
+    isWaitRetry ? { ...record, waitRetry: true, retryCount } : record,
+    appUrl
+  );
 
   const nowTs = Date.now();
   for (const [k, ts] of notifiedKeys.entries()) {
@@ -266,9 +321,10 @@ export async function dispatchTelegramEvent(
     formatted.recordId.startsWith("test_") ||
     formatted.recordId.startsWith("reg_") ||
     formatted.recordId.startsWith("kyc_") ||
-    formatted.recordId.startsWith("sup_");
+    formatted.recordId.startsWith("sup_") ||
+    formatted.recordId.startsWith("preview_wait_");
 
-  if (!options?.skipDedupe && !isEphemeralId && notifiedKeys.has(formatted.dedupeKey)) {
+  if (!shouldSkipDedupe && !isEphemeralId && notifiedKeys.has(formatted.dedupeKey)) {
     return {
       ok: true,
       status: 200,
@@ -407,9 +463,37 @@ export async function checkOperatorBalanceForTx(
   availableBalance: number;
   requiredAmount: number;
   message?: string;
+  popupText?: string;
 }> {
   const opCurr = String(subAdmin?.balance_type || subAdmin?.balanceType || "VND").toUpperCase();
-  const totalBalance = Number(subAdmin?.wallet_balance ?? subAdmin?.walletBalance ?? 0);
+  const profileBalance = Number(
+    subAdmin?.wallet_balance ?? subAdmin?.walletBalance ?? subAdmin?.vnd_balance ?? subAdmin?.vndBalance ?? 0
+  );
+
+  // Also compute live ledger balance from sub_admin_wallet_transactions so stale wallet_balance can never bypass
+  let totalBalance = Number.isFinite(profileBalance) ? profileBalance : 0;
+  try {
+    const { data: ledgerRows } = await supabase
+      .from("sub_admin_wallet_transactions")
+      .select("type, amount")
+      .eq("sub_admin_id", subAdmin.id);
+
+    if (Array.isArray(ledgerRows) && ledgerRows.length > 0) {
+      const creditTypes = new Set(["credit", "deposit", "refill", "adjustment_add", "bonus", "commission"]);
+      const debitTypes = new Set(["debit", "withdraw", "adjustment_sub", "fee"]);
+      let credit = 0;
+      let debit = 0;
+      for (const r of ledgerRows) {
+        const amt = Number(r?.amount || 0);
+        if (!Number.isFinite(amt)) continue;
+        if (creditTypes.has(String(r?.type || "").toLowerCase())) credit += amt;
+        if (debitTypes.has(String(r?.type || "").toLowerCase())) debit += amt;
+      }
+      const ledgerBalance = Math.round((credit - debit) * 100) / 100;
+      // Use the safer lower balance if profile and ledger disagree
+      totalBalance = Math.min(totalBalance, ledgerBalance);
+    }
+  } catch {}
 
   let usdRates: Record<string, number> = { ...DEFAULT_RATES_USD };
   try {
@@ -425,13 +509,17 @@ export async function checkOperatorBalanceForTx(
 
   const rawAmt = Number(tx?.amount || tx?.source_amount || tx?.sourceAmount || 0);
   const txCurr = String(tx?.currency || tx?.source_currency || tx?.sourceCurrency || "USD").toUpperCase();
-  const requiredAmount = Math.round(convertAmountViaUsd(rawAmt, txCurr, opCurr, usdRates) * 100) / 100;
+  const savedUsd = Number(tx?.usd_amount || tx?.usdAmount || 0);
+  const requiredAmount =
+    savedUsd > 0 && txCurr !== opCurr
+      ? Math.round(convertAmountViaUsd(savedUsd, "USD", opCurr, usdRates) * 100) / 100
+      : Math.round(convertAmountViaUsd(rawAmt, txCurr, opCurr, usdRates) * 100) / 100;
 
   let reservedBalance = 0;
   try {
     const { data: activeOrders } = await supabase
       .from("transactions")
-      .select("id, amount, source_amount, currency, source_currency, status")
+      .select("id, amount, source_amount, usd_amount, currency, source_currency, status")
       .eq("assigned_sub_admin_id", subAdmin.id)
       .in("status", ["accepted", "waiting_payment_info", "waiting_user_payment", "processing", "waiting_confirmation"]);
 
@@ -439,7 +527,10 @@ export async function checkOperatorBalanceForTx(
       if (String(row.id) === String(tx?.id)) continue;
       const rAmt = Number(row?.amount || row?.source_amount || 0);
       const rCurr = String(row?.currency || row?.source_currency || "USD").toUpperCase();
-      if (rAmt > 0) {
+      const rUsd = Number(row?.usd_amount || 0);
+      if (rUsd > 0 && rCurr !== opCurr) {
+        reservedBalance += convertAmountViaUsd(rUsd, "USD", opCurr, usdRates);
+      } else if (rAmt > 0) {
         reservedBalance += convertAmountViaUsd(rAmt, rCurr, opCurr, usdRates);
       }
     }
@@ -458,6 +549,7 @@ export async function checkOperatorBalanceForTx(
       reservedBalance,
       availableBalance,
       requiredAmount,
+      popupText: `❌ পর্যাপ্ত ব্যালেন্স নেই! প্রয়োজন ${requiredAmount.toLocaleString()} ${opCurr}, অ্যাভেইলেবল ${availableBalance.toLocaleString()} ${opCurr}। আগে ওয়ালেট রিফিল করুন।`,
       message:
         `❌ <b>পর্যাপ্ত ব্যালেন্স নেই!</b>\n\n` +
         `এই অর্ডারের জন্য প্রয়োজন: <b>${requiredAmount.toLocaleString()} ${opCurr}</b>\n` +

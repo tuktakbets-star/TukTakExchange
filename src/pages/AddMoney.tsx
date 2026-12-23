@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { useUsdRates } from '../hooks/useUsdRates';
 import {
@@ -102,6 +102,7 @@ export default function AddMoney() {
   
   // System 2 states
   const [isWarningOpen, setIsWarningOpen] = useState(false);
+  const previewWaitRetryCountRef = useRef(0);
   const [s2Password, setS2Password] = useState('');
   const [s2Submitting, setS2Submitting] = useState(false);
   
@@ -345,11 +346,32 @@ export default function AddMoney() {
             toast.info(isBnLang ? 'অনুরোধ বাতিল করা হয়েছে।' : 'Request cancelled.');
           }}
           onRetryWait={() => {
-            setWaitStartedAt(new Date().toISOString());
+            const nowIso = new Date().toISOString();
+            previewWaitRetryCountRef.current += 1;
+            const retryCount = previewWaitRetryCountRef.current;
+            setWaitStartedAt(nowIso);
+            void fetch('/api/telegram-notifier', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                eventType: 'order',
+                waitRetry: true,
+                skipDedupe: true,
+                retryCount,
+                record: {
+                  ...virtualTx,
+                  id: `preview_wait_${Date.now()}`,
+                  user_name: profile?.full_name || profile?.displayName || 'Customer',
+                  country: userCountry.name,
+                  waitRetry: true,
+                  retryCount,
+                },
+              }),
+            }).catch(() => {});
             toast.success(
               isBnLang
-                ? 'টাইমার আবার শুরু হয়েছে। এজেন্ট খোঁজা হচ্ছে...'
-                : 'Countdown restarted. Searching for an available agent...'
+                ? 'টাইমার আবার শুরু হয়েছে এবং এজেন্টদের পুনরায় নোটিফিকেশন পাঠানো হয়েছে।'
+                : 'Countdown restarted & agents notified again.'
             );
           }}
         />

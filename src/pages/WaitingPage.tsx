@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { useTranslation } from 'react-i18next';
@@ -217,21 +217,45 @@ export default function WaitingPage() {
       !isCompleted
   );
 
+  const waitRetryCountRef = useRef(0);
+
   const handleRetryWait = async () => {
     if (!txId || !tx) return;
     setIsRetryingWait(true);
     const nowIso = new Date().toISOString();
+    waitRetryCountRef.current += 1;
+    const retryCount = waitRetryCountRef.current;
     setRetryStartedAt(nowIso);
     try {
       await supabaseService.updateDocument('transactions', txId, {
         wait_retry_at: nowIso,
         updatedAt: nowIso,
-      });
+      }).catch(() => {});
       setTx({ ...tx, wait_retry_at: nowIso, waitRetryAt: nowIso, updatedAt: nowIso });
+
+      // Send a fresh Telegram alert every single time the user clicks "Wait Again"
+      await fetch('/api/telegram-notifier', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventType: 'order',
+          waitRetry: true,
+          skipDedupe: true,
+          retryCount,
+          record: {
+            ...tx,
+            id: txId,
+            wait_retry_at: nowIso,
+            waitRetry: true,
+            retryCount,
+          },
+        }),
+      }).catch(() => {});
+
       toast.success(
         (i18n.language || '').startsWith('en')
-          ? 'Countdown restarted. Searching for an available agent...'
-          : 'টাইমার আবার শুরু হয়েছে। এজেন্ট খোঁজা হচ্ছে...'
+          ? 'Countdown restarted & agents notified again.'
+          : 'টাইমার আবার শুরু হয়েছে এবং এজেন্টদের পুনরায় নোটিফিকেশন পাঠানো হয়েছে।'
       );
     } catch {
       // Keep local retry timestamp even if column is unavailable

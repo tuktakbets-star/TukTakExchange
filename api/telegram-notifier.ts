@@ -124,7 +124,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const host = req.headers.host;
     const currentBaseUrl = `${protocol}://${host}`;
 
-    const result = await dispatchTelegramEvent(payload, { baseUrl: currentBaseUrl });
+    const result = await dispatchTelegramEvent(payload, {
+      baseUrl: currentBaseUrl,
+      skipDedupe: Boolean(payload?.skipDedupe || payload?.skip_dedupe || payload?.waitRetry || payload?.wait_retry),
+    });
     if (!result.ok) {
       return res.status(result.status || 502).json({
         success: false,
