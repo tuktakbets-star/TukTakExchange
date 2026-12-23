@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { supabaseService, where, select } from '../lib/supabaseService';
-import { supabase } from '../lib/supabase';
+import { supabase, primeAuthUserCache, clearAuthUserCache } from '../lib/supabase';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Wallet, 
@@ -346,21 +346,33 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
   };
 
   const handlePostPasswordAuth = async (sbUser: any) => {
-    // Check if account requires TOTP 2FA verification (aal2)
-    try {
-      const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-      if (aalData?.nextLevel === 'aal2' && aalData?.currentLevel !== 'aal2') {
-        const { data: factors } = await supabase.auth.mfa.listFactors();
-        const totpFactor = factors?.totp?.find((f) => f.status === 'verified');
-        if (totpFactor) {
-          mfaChallengeRef.current = true;
-          setMfaCode('');
-          setMfaState({ factorId: totpFactor.id, sbUser });
-          return;
+    // Skip redundant /auth/v1/user lookup when fresh user payload already shows no verified TOTP factor
+    const hasKnownFactors = Array.isArray(sbUser?.factors);
+    const knownVerifiedTotp = hasKnownFactors
+      ? sbUser.factors.find((f: any) => f?.factor_type === 'totp' && f?.status === 'verified')
+      : null;
+
+    if (!hasKnownFactors || knownVerifiedTotp) {
+      // Check if account requires TOTP 2FA verification (aal2)
+      try {
+        const aalResult = await Promise.race([
+          supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
+          new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 4000)),
+        ]);
+        const aalData = aalResult?.data;
+        if (aalData?.nextLevel === 'aal2' && aalData?.currentLevel !== 'aal2') {
+          const { data: factors } = await supabase.auth.mfa.listFactors();
+          const totpFactor = factors?.totp?.find((f) => f.status === 'verified');
+          if (totpFactor) {
+            mfaChallengeRef.current = true;
+            setMfaCode('');
+            setMfaState({ factorId: totpFactor.id, sbUser });
+            return;
+          }
         }
+      } catch {
+        // Proceed normally if MFA check is unavailable
       }
-    } catch {
-      // Proceed normally if MFA check is unavailable
     }
 
     await completeLoginAfterAuth(sbUser);
@@ -459,21 +471,30 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
             otpToken: emailOtpState.otpToken,
             loginChallenge: emailOtpState.loginChallenge,
           }),
+          signal: AbortSignal.timeout(15000),
         });
         const resJson = await resp.json().catch(() => null);
         if (!resp.ok || !resJson?.ok || !resJson?.session) {
           throw new Error(resJson?.error || 'কোডটি সঠিক নয়। আবার চেষ্টা করুন।');
         }
-        const { data: sessData, error: sessError } = await supabase.auth.setSession({
-          access_token: resJson.session.access_token,
-          refresh_token: resJson.session.refresh_token,
-        });
-        if (sessError) throw sessError;
-        const sbUser = sessData.user || resJson.user;
-        if (!sbUser) throw new Error('Login failed');
-        setEmailOtpState(null);
-        setEmailOtpCode('');
-        await handlePostPasswordAuth(sbUser);
+        const verifiedAccessToken = resJson.session.access_token;
+        if (verifiedAccessToken && resJson.user) {
+          primeAuthUserCache(verifiedAccessToken, resJson.user, 20000);
+        }
+        try {
+          const { data: sessData, error: sessError } = await supabase.auth.setSession({
+            access_token: verifiedAccessToken,
+            refresh_token: resJson.session.refresh_token,
+          });
+          if (sessError) throw sessError;
+          const sbUser = sessData.user || resJson.user;
+          if (!sbUser) throw new Error('Login failed');
+          setEmailOtpState(null);
+          setEmailOtpCode('');
+          await handlePostPasswordAuth(sbUser);
+        } finally {
+          clearAuthUserCache(verifiedAccessToken);
+        }
         return;
       }
 
@@ -503,7 +524,10 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
         verifyJson.verifiedEmailToken
       );
     } catch (err: any) {
-      const msg = err?.message || 'ভেরিফিকেশন ব্যর্থ হয়েছে।';
+      const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      const msg = isTimeout
+        ? 'সার্ভার থেকে উত্তর আসতে দেরি হচ্ছে। ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।'
+        : err?.message || 'ভেরিফিকেশন ব্যর্থ হয়েছে।';
       setAuthError(msg);
       toast.error(msg);
     } finally {
@@ -719,7 +743,13 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
   };
 
   const completeLoginAfterAuth = async (sbUser: any) => {
-    const { data: userData } = await supabaseService.getUserProfileSummary(sbUser.id);
+    const profileRes = await Promise.race([
+      supabaseService.getUserProfileSummary(sbUser.id).catch(() => ({ data: null, error: null })),
+      new Promise<{ data: null; error: null }>((resolve) =>
+        setTimeout(() => resolve({ data: null, error: null }), 4000)
+      ),
+    ]);
+    const userData = profileRes?.data || null;
     const localSessionId = sessionStorage.getItem('sessionId');
 
     if (

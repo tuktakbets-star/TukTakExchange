@@ -10,9 +10,71 @@ if (!isSupabaseConfigured) {
   console.warn('Supabase credentials missing or invalid. Please set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your environment.');
 }
 
+// Short-lived in-memory cache for a freshly verified server login session user.
+// Avoids a redundant hanging GET /auth/v1/user round-trip inside supabase.auth.setSession().
+let primedAuthUser: { token: string; user: any; expiresAt: number } | null = null;
+
+export const primeAuthUserCache = (accessToken: string, user: any, ttlMs = 20000) => {
+  if (!accessToken || !user) return;
+  primedAuthUser = {
+    token: accessToken,
+    user,
+    expiresAt: Date.now() + ttlMs,
+  };
+};
+
+export const clearAuthUserCache = (accessToken?: string) => {
+  if (!primedAuthUser) return;
+  if (!accessToken || primedAuthUser.token === accessToken) {
+    primedAuthUser = null;
+  }
+};
+
+const getHeaderValue = (headers: HeadersInit | undefined, name: string): string => {
+  if (!headers) return '';
+  const target = name.toLowerCase();
+  if (headers instanceof Headers) return headers.get(target) || '';
+  if (Array.isArray(headers)) {
+    const found = headers.find(([k]) => String(k).toLowerCase() === target);
+    return found ? String(found[1]) : '';
+  }
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target && v != null) return String(v);
+  }
+  return '';
+};
+
+const supabaseFetch: typeof fetch = async (input, init) => {
+  const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+  const method = String(init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+
+  const isAuthUserGet = method === 'GET' && /\/auth\/v1\/user(?:\?|$)/.test(urlStr);
+  if (isAuthUserGet) {
+    if (primedAuthUser && Date.now() < primedAuthUser.expiresAt) {
+      const authHeader =
+        getHeaderValue(init?.headers, 'authorization') ||
+        (input instanceof Request ? input.headers.get('authorization') || '' : '');
+      if (authHeader === `Bearer ${primedAuthUser.token}`) {
+        return new Response(JSON.stringify(primedAuthUser.user), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+    }
+
+    if (!init?.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      return fetch(input, { ...init, signal: AbortSignal.timeout(12000) });
+    }
+  }
+
+  return fetch(input, init);
+};
+
 // Create a dummy client if not configured to prevent crashes during module initialization
 export const supabase = isSupabaseConfigured 
-  ? createClient(supabaseUrl, supabaseAnonKey)
+  ? createClient(supabaseUrl, supabaseAnonKey, {
+      global: { fetch: supabaseFetch },
+    })
   : {
       auth: {
         onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => {} } } }),
