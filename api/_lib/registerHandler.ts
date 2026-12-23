@@ -1,5 +1,6 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { normalizeReferralCode, findReferrerByCode, deriveReferralCode } from "./referralHandler.js";
+import { isEmailVerifiedTokenValid, isSmtpConfigured } from "./emailOtpHandler.js";
 
 const SUPPORTED_SENDER_COUNTRIES = [
   { code: "SA", name: "Saudi Arabia", currency: "SAR" },
@@ -174,6 +175,25 @@ export async function handleRegisterRequest(body: Record<string, any>): Promise<
         error: "Please upload valid Passport and Selfie photos (JPG, PNG, or WebP).",
       },
     };
+  }
+
+  // Enforce server-side email verification OTP before creating the account
+  if (isSmtpConfigured()) {
+    const emailOtpOk = isEmailVerifiedTokenValid({
+      token: body.emailOtpVerifiedToken,
+      purpose: "register",
+      email: cleanEmail,
+    });
+    if (!emailOtpOk) {
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          success: false,
+          error: "রেজিস্ট্রেশন সম্পন্ন করার আগে ইমেইল ভেরিফিকেশন কোড যাচাই করা আবশ্যক।",
+        },
+      };
+    }
   }
 
   const rawCountryCode = String(body.countryCode || "SA").toUpperCase().trim();

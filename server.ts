@@ -16,6 +16,14 @@ import { vaultEngine } from "./api/_lib/vaultEngine.js";
 import { handleSupportAiRequest, handleSupportRingRequest, acceptRingForResponder } from "./api/_lib/supportAiHandler.js";
 import { handleReferralRequest } from "./api/_lib/referralHandler.js";
 import { handleDeviceRequest } from "./api/_lib/deviceHandler.js";
+import {
+  handleEmailOtpRoute,
+  isSmtpConfigured,
+  sealLoginChallenge,
+  sendEmailVerificationOtp,
+  unsealLoginChallenge,
+  verifyEmailOtpChallenge,
+} from "./api/_lib/emailOtpHandler.js";
 
 dotenv.config();
 
@@ -1290,10 +1298,90 @@ async function startServer() {
     }
   });
 
-  // Login endpoint supporting Account Number, Phone Number, or Email with brute-force protection
-  app.post("/api/auth/login", authLoginLimiter, async (req, res) => {
+  // Email Verification OTP endpoint (for Registration & general email checks)
+  app.post("/api/auth/email-otp", authRecoveryLimiter, async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
     try {
-      const { identifier, password } = req.body || {};
+      const result = await handleEmailOtpRoute((req.body as Record<string, any>) || {});
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      console.error("❌ /api/auth/email-otp error:", err);
+      return res.status(500).json({ ok: false, success: false, error: err?.message || "Email verification failed" });
+    }
+  });
+
+  // Login endpoint supporting Account Number, Phone Number, or Email with brute-force protection & Email OTP verification
+  app.post("/api/auth/login", authLoginLimiter, async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    try {
+      const body = req.body || {};
+      const action = String(body.action || "login").toLowerCase().trim();
+
+      if (action === "verify-otp") {
+        const challenge = unsealLoginChallenge(body.loginChallenge);
+        if (!challenge) {
+          return res.status(401).json({
+            ok: false,
+            success: false,
+            error: "লগইন সেশনের মেয়াদ শেষ হয়ে গেছে। অনুগ্রহ করে আবার পাসওয়ার্ড দিয়ে লগইন করুন।",
+          });
+        }
+        const check = verifyEmailOtpChallenge({
+          otp: String(body.otp || ""),
+          otpToken: body.otpToken,
+          purpose: "login",
+          email: challenge.email,
+          uid: challenge.uid,
+        });
+        if (!check.ok) {
+          return res.status(400).json({ ok: false, success: false, error: check.error });
+        }
+        return res.json({
+          ok: true,
+          success: true,
+          session: challenge.session,
+          user: challenge.user,
+        });
+      }
+
+      if (action === "resend-otp") {
+        const challenge = unsealLoginChallenge(body.loginChallenge);
+        if (!challenge) {
+          return res.status(401).json({
+            ok: false,
+            success: false,
+            error: "লগইন সেশনের মেয়াদ শেষ হয়ে গেছে। অনুগ্রহ করে আবার পাসওয়ার্ড দিয়ে লগইন করুন।",
+          });
+        }
+        const otpRes = await sendEmailVerificationOtp({
+          email: challenge.email,
+          displayName: challenge.displayName,
+          purpose: "login",
+          uid: challenge.uid,
+        });
+        if (!otpRes.ok) {
+          return res.status(otpRes.status || 500).json({
+            ok: false,
+            success: false,
+            smtpConfigured: otpRes.smtpConfigured,
+            error: otpRes.error,
+          });
+        }
+        return res.json({
+          ok: true,
+          success: true,
+          requiresEmailOtp: true,
+          maskedEmail: otpRes.maskedEmail,
+          otpToken: otpRes.otpToken,
+          loginChallenge: body.loginChallenge,
+          expiresInSec: otpRes.expiresInSec,
+          message: otpRes.message,
+        });
+      }
+
+      const { identifier, password } = body;
       if (typeof identifier !== "string" || typeof password !== "string" || !identifier.trim() || !password) {
         return res.status(400).json({ success: false, error: "Account/Phone number and password are required." });
       }
@@ -1336,11 +1424,47 @@ async function startServer() {
 
       securityShield.clearAuthFailure(lockKey);
 
+      if (!isSmtpConfigured()) {
+        return res.status(503).json({
+          ok: false,
+          success: false,
+          smtpConfigured: false,
+          error: "লগইন ইমেইল ভেরিফিকেশন কোড পাঠানোর জন্য সার্ভারে SMTP_USER এবং SMTP_PASS সেট করা হয়নি।",
+        });
+      }
+
+      const otpRes = await sendEmailVerificationOtp({
+        email: userRecord.email,
+        displayName: userRecord.displayName,
+        purpose: "login",
+        uid: data.user.id,
+      });
+      if (!otpRes.ok) {
+        return res.status(otpRes.status || 500).json({
+          ok: false,
+          success: false,
+          smtpConfigured: otpRes.smtpConfigured,
+          error: otpRes.error,
+        });
+      }
+
+      const loginChallenge = sealLoginChallenge({
+        uid: data.user.id,
+        email: userRecord.email,
+        displayName: userRecord.displayName,
+        session: data.session,
+        user: data.user,
+      });
+
       return res.json({
         ok: true,
         success: true,
-        session: data.session,
-        user: data.user
+        requiresEmailOtp: true,
+        maskedEmail: otpRes.maskedEmail,
+        otpToken: otpRes.otpToken,
+        loginChallenge,
+        expiresInSec: otpRes.expiresInSec,
+        message: otpRes.message,
       });
     } catch (err: any) {
       console.error("❌ /api/auth/login error:", err);

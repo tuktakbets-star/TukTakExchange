@@ -50,9 +50,31 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
   const [authError, setAuthError] = useState<string | null>(null);
   const [mfaState, setMfaState] = useState<{ factorId: string; sbUser: any } | null>(null);
   const [mfaCode, setMfaCode] = useState('');
+  const [emailOtpState, setEmailOtpState] = useState<{
+    purpose: 'login' | 'register';
+    email: string;
+    maskedEmail: string;
+    otpToken: string;
+    loginChallenge?: string;
+    pendingRegister?: {
+      cleanEmail: string;
+      cleanPhone: string;
+      cleanPassport: string;
+    };
+  } | null>(null);
+  const [emailOtpCode, setEmailOtpCode] = useState('');
+  const [emailOtpCooldown, setEmailOtpCooldown] = useState(0);
 
   useEffect(() => {
-    // If user is already logged in, redirect them based on the entry mode (never interrupt active registration or MFA)
+    if (emailOtpCooldown <= 0) return;
+    const id = window.setInterval(() => {
+      setEmailOtpCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [emailOtpCooldown]);
+
+  useEffect(() => {
+    // If user is already logged in, redirect them based on the entry mode (never interrupt active registration, MFA, or email OTP)
     const mode = searchParams.get('mode');
     if (
       user &&
@@ -60,7 +82,8 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
       !isRegister &&
       !registrationInFlightRef.current &&
       !mfaChallengeRef.current &&
-      !mfaState
+      !mfaState &&
+      !emailOtpState
     ) {
       if (defaultAdminMode) {
         if (isAdmin) {
@@ -70,7 +93,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
         navigate('/dashboard', { replace: true });
       }
     }
-  }, [user, isAdmin, navigate, defaultAdminMode, searchParams, isRegister, mfaState]);
+  }, [user, isAdmin, navigate, defaultAdminMode, searchParams, isRegister, mfaState, emailOtpState]);
   
   // Form State
   const [loginIdentifier, setLoginIdentifier] = useState('');
@@ -222,263 +245,82 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
         const cleanPhone = phoneNumber.trim();
         const cleanPassport = passportNumber.trim();
 
-        // Compress photos client-side BEFORE creating any auth/database record
-        const [passportBase64, selfieBase64] = await Promise.all([
-          compressImageToDataUrl(passportPhoto),
-          compressImageToDataUrl(selfie),
-        ]);
-
-        registrationInFlightRef.current = true;
-        try {
-          sessionStorage.setItem('tuktak_registering', '1');
-          localStorage.setItem('tuktak_nationality_currency', nationalityCurrency);
-        } catch {}
-
-        let localSessionId = sessionStorage.getItem('sessionId');
-        if (!localSessionId) {
-          localSessionId = Math.random().toString(36).substring(2, 15);
-          try {
-            sessionStorage.setItem('sessionId', localSessionId);
-          } catch {}
+        // Step 1 of Registration: Send 6-digit email verification code from Tuktak Exchange
+        const otpResp = await fetch('/api/auth/email-otp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'send',
+            purpose: 'register',
+            email: cleanEmail,
+            fullName: fullName.trim(),
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        const otpJson = await otpResp.json().catch(() => null);
+        if (!otpResp.ok || !otpJson?.ok || !otpJson?.otpToken) {
+          throw new Error(
+            otpJson?.error || `ইমেইল ভেরিফিকেশন কোড পাঠানো যায়নি (HTTP ${otpResp.status})`
+          );
         }
 
-        // Primary path: atomic server-side registration (prevents orphan email/phone lockouts & repairs incomplete attempts)
-        let shouldRunClientFallback = false;
-        try {
-          const resp = await fetch('/api/auth/register', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              email: cleanEmail,
-              password,
-              fullName: fullName.trim(),
-              phoneNumber: cleanPhone,
-              passportNumber: cleanPassport,
-              referralCode: referralCode.trim(),
-              countryCode: selectedCountry.code,
-              country: selectedCountry.name,
-              currency: selectedCountry.currency,
-              nationalityCurrency,
-              passportUrl: passportBase64,
-              selfieUrl: selfieBase64,
-              localSessionId,
-            }),
-            signal: AbortSignal.timeout(35000),
-          });
-          const resJson = await resp.json().catch(() => null);
-
-          if (resp.ok && resJson?.ok && resJson?.session) {
-            try {
-              sessionStorage.removeItem('tuktak_registering');
-              localStorage.removeItem('tuktak_pending_ref');
-            } catch {}
-            const { error: sessErr } = await supabase.auth.setSession({
-              access_token: resJson.session.access_token,
-              refresh_token: resJson.session.refresh_token,
-            });
-            if (sessErr) throw sessErr;
-            toast.success(t('register_success'));
-            navigate('/dashboard', { replace: true });
-            return;
-          }
-
-          if ((resp.status === 503 && resJson?.fallback) || resp.status === 404) {
-            shouldRunClientFallback = true;
-          } else {
-            throw new Error(resJson?.error || `Registration failed (HTTP ${resp.status})`);
-          }
-        } catch (netErr: any) {
-          if (netErr?.name === 'TimeoutError' || netErr?.name === 'AbortError') {
-            throw new Error('নেটওয়ার্ক ধীরগতির কারণে সময় বেশি লেগেছে। অনুগ্রহ করে আবার চেষ্টা করুন — আপনার অ্যাকাউন্ট আটকে যাবে না।');
-          }
-          if (!shouldRunClientFallback) {
-            throw netErr;
-          }
-        }
-
-        if (!shouldRunClientFallback) {
-          return;
-        }
-
-        // Client fallback (only when server service role key is unavailable)
-        const [checkEmail, checkPhone, checkPassport] = await Promise.all([
-          supabaseService.getCollection('users', [select('uid, email, kyc_status, phone_number'), where('email', '==', cleanEmail)]),
-          cleanPhone ? supabaseService.getCollection('users', [select('uid, email'), where('phoneNumber', '==', cleanPhone)]) : Promise.resolve([]),
-          cleanPassport ? supabaseService.getCollection('users', [select('uid, email'), where('passportNumber', '==', cleanPassport)]) : Promise.resolve([]),
-        ]);
-
-        let sbUser: any = null;
-        if (checkEmail.length > 0) {
-          const existing = checkEmail[0];
-          const isIncomplete = !existing.kycStatus || existing.kycStatus === 'none' || !existing.phoneNumber;
-          if (!isIncomplete) {
-            toast.error('Email already in use');
-            return;
-          }
-          const { data: signInData, error: signInErr } = await supabaseService.signIn(cleanEmail, password);
-          if (signInErr || !signInData?.user) {
-            toast.error('Email already in use');
-            return;
-          }
-          sbUser = signInData.user;
-        }
-
-        if (checkPhone.some((u: any) => u.uid !== sbUser?.id)) {
-          toast.error('Phone number already associated with another account');
-          return;
-        }
-        if (checkPassport.some((u: any) => u.uid !== sbUser?.id)) {
-          toast.error('Passport number already associated with another account');
-          return;
-        }
-
-        if (!sbUser) {
-          const { data, error } = await supabaseService.signUp(cleanEmail, password, {
-            data: {
-              full_name: fullName,
-              country_code: selectedCountry.code,
-              country: selectedCountry.name,
-              currency: selectedCountry.currency,
-            }
-          });
-
-          if (error) {
-            const lowerMsg = String(error.message || '').toLowerCase();
-            if (lowerMsg.includes('already') || lowerMsg.includes('registered')) {
-              const { data: recoveredData, error: recErr } = await supabaseService.signIn(cleanEmail, password);
-              if (recErr || !recoveredData?.user) {
-                throw error;
-              }
-              sbUser = recoveredData.user;
-            } else {
-              throw error;
-            }
-          } else {
-            if (!data.user) throw new Error("Registration failed");
-            sbUser = data.user;
-          }
-        }
-
-        const userProfile = {
-          uid: sbUser.id,
+        setEmailOtpCode('');
+        setEmailOtpCooldown(60);
+        setEmailOtpState({
+          purpose: 'register',
           email: cleanEmail,
-          displayName: fullName,
-          phoneNumber: cleanPhone,
-          accountNumber: cleanPhone,
-          passportNumber: cleanPassport,
-          referralCode: referralCode.trim(),
-          countryCode: selectedCountry.code,
-          country: selectedCountry.name,
-          currency: selectedCountry.currency,
-          role: 'client',
-          status: 'active',
-          kycStatus: 'submitted',
-          currentSessionId: localSessionId,
-          sessionStatus: 'active',
-          lastActiveAt: new Date().toISOString(),
-          kycData: {
-            passportUrl: passportBase64,
-            selfieUrl: selfieBase64,
-            submittedAt: new Date().toISOString(),
-            countryCode: selectedCountry.code,
-            country: selectedCountry.name,
-            currency: selectedCountry.currency,
-            nationalityCurrency,
-          },
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
-        };
-
-        const profileSaved = await supabaseService.setDocument('users', sbUser.id, userProfile);
-        if (!profileSaved) {
-          throw new Error('প্রোফাইল ডাটাবেসে সেভ করা যায়নি। আবার চেষ্টা করুন।');
-        }
-
-        await Promise.all([
-          supabaseService.addDocument('kycSubmissions', {
-            uid: sbUser.id,
-            userEmail: cleanEmail,
-            userName: fullName,
-            passportNumber: cleanPassport,
-            passportUrl: passportBase64,
-            selfieUrl: selfieBase64,
-            status: 'pending',
-            submittedAt: new Date().toISOString()
-          }),
-          supabaseService.setDocument('wallets', `${sbUser.id}_${selectedCountry.currency}`, {
-            uid: sbUser.id,
-            currency: selectedCountry.currency,
-            balance: 0,
-            updatedAt: new Date().toISOString()
-          }),
-          supabaseService.addDocument('notifications', {
-            uid: sbUser.id,
-            title: 'Welcome to Tuktak Exchange',
-            message: 'Your account has been created successfully. Your profile is currently pending verification.',
-            type: 'system',
-            read: false,
-            createdAt: new Date().toISOString()
-          }),
-        ]);
-
-        try {
-          sessionStorage.removeItem('tuktak_registering');
-        } catch {}
-        toast.success(t('register_success'));
-        navigate('/dashboard', { replace: true });
+          maskedEmail: otpJson.maskedEmail || cleanEmail,
+          otpToken: otpJson.otpToken,
+          pendingRegister: { cleanEmail, cleanPhone, cleanPassport },
+        });
+        toast.success(otpJson.message || 'আপনার ইমেইলে ভেরিফিকেশন কোড পাঠানো হয়েছে।');
+        return;
       } else {
-        // LOGIN MODE
-        let sbUser: any = null;
+        // LOGIN MODE (user & admin both verify via email OTP)
+        const cleanIdentifier = (defaultAdminMode ? email : loginIdentifier).trim();
+        const resp = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: cleanIdentifier, password }),
+        });
+        const resJson = await resp.json().catch(() => null);
 
-        if (defaultAdminMode) {
-          const { data, error } = await supabaseService.signIn(email, password);
-          if (error) throw error;
-          sbUser = data.user;
-        } else {
-          const cleanIdentifier = loginIdentifier.trim();
-          const resp = await fetch('/api/auth/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ identifier: cleanIdentifier, password }),
-          });
-          const resJson = await resp.json().catch(() => null);
-          if (!resp.ok || !resJson?.ok || !resJson?.session) {
-            if (!resJson && resp.status === 404) {
-              throw new Error('Auth API route not found on server (404). Please deploy the latest code.');
-            }
-            throw new Error(
-              resJson?.error ||
-                (resp.status >= 500 ? `Server login error (HTTP ${resp.status})` : t('invalid_account_or_password'))
-            );
+        if (!resp.ok || !resJson?.ok) {
+          if (!resJson && resp.status === 404) {
+            throw new Error('Auth API route not found on server (404). Please deploy the latest code.');
           }
-          const { data: sessData, error: sessError } = await supabase.auth.setSession({
-            access_token: resJson.session.access_token,
-            refresh_token: resJson.session.refresh_token,
-          });
-          if (sessError) throw sessError;
-          sbUser = sessData.user || resJson.user;
+          throw new Error(
+            resJson?.error ||
+              (resp.status >= 500 ? `Server login error (HTTP ${resp.status})` : t('invalid_account_or_password'))
+          );
         }
 
-        if (!sbUser) throw new Error("Login failed");
-
-        // Check if account requires TOTP 2FA verification (aal2)
-        try {
-          const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-          if (aalData?.nextLevel === 'aal2' && aalData?.currentLevel !== 'aal2') {
-            const { data: factors } = await supabase.auth.mfa.listFactors();
-            const totpFactor = factors?.totp?.find((f) => f.status === 'verified');
-            if (totpFactor) {
-              mfaChallengeRef.current = true;
-              setMfaCode('');
-              setMfaState({ factorId: totpFactor.id, sbUser });
-              return;
-            }
-          }
-        } catch {
-          // Proceed normally if MFA check is unavailable
+        if (resJson.requiresEmailOtp && resJson.otpToken && resJson.loginChallenge) {
+          setEmailOtpCode('');
+          setEmailOtpCooldown(60);
+          setEmailOtpState({
+            purpose: 'login',
+            email: cleanIdentifier,
+            maskedEmail: resJson.maskedEmail || cleanIdentifier,
+            otpToken: resJson.otpToken,
+            loginChallenge: resJson.loginChallenge,
+          });
+          toast.success(resJson.message || 'আপনার ইমেইলে লগইন ভেরিফিকেশন কোড পাঠানো হয়েছে।');
+          return;
         }
 
-        await completeLoginAfterAuth(sbUser);
+        if (!resJson.session) {
+          throw new Error('Login failed');
+        }
+
+        const { data: sessData, error: sessError } = await supabase.auth.setSession({
+          access_token: resJson.session.access_token,
+          refresh_token: resJson.session.refresh_token,
+        });
+        if (sessError) throw sessError;
+        const sbUser = sessData.user || resJson.user;
+        if (!sbUser) throw new Error('Login failed');
+        await handlePostPasswordAuth(sbUser);
         return;
       }
     } catch (error: any) {
@@ -491,6 +333,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
       if (msg.includes('already registered')) {
         toast.error(t('email_already_in_use'));
       } else {
+        setAuthError(msg);
         toast.error(msg);
       }
     } finally {
@@ -498,6 +341,234 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
       try {
         sessionStorage.removeItem('tuktak_registering');
       } catch {}
+      setLoading(false);
+    }
+  };
+
+  const handlePostPasswordAuth = async (sbUser: any) => {
+    // Check if account requires TOTP 2FA verification (aal2)
+    try {
+      const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (aalData?.nextLevel === 'aal2' && aalData?.currentLevel !== 'aal2') {
+        const { data: factors } = await supabase.auth.mfa.listFactors();
+        const totpFactor = factors?.totp?.find((f) => f.status === 'verified');
+        if (totpFactor) {
+          mfaChallengeRef.current = true;
+          setMfaCode('');
+          setMfaState({ factorId: totpFactor.id, sbUser });
+          return;
+        }
+      }
+    } catch {
+      // Proceed normally if MFA check is unavailable
+    }
+
+    await completeLoginAfterAuth(sbUser);
+  };
+
+  const finalizeVerifiedRegistration = async (
+    cleanEmail: string,
+    cleanPhone: string,
+    cleanPassport: string,
+    emailOtpVerifiedToken: string
+  ) => {
+    if (!passportPhoto || !selfie) {
+      throw new Error(t('kyc_files_required') || 'Please upload both Passport and Selfie');
+    }
+
+    const [passportBase64, selfieBase64] = await Promise.all([
+      compressImageToDataUrl(passportPhoto),
+      compressImageToDataUrl(selfie),
+    ]);
+
+    registrationInFlightRef.current = true;
+    try {
+      sessionStorage.setItem('tuktak_registering', '1');
+      localStorage.setItem('tuktak_nationality_currency', nationalityCurrency);
+    } catch {}
+
+    let localSessionId = sessionStorage.getItem('sessionId');
+    if (!localSessionId) {
+      localSessionId = Math.random().toString(36).substring(2, 15);
+      try {
+        sessionStorage.setItem('sessionId', localSessionId);
+      } catch {}
+    }
+
+    const resp = await fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: cleanEmail,
+        password,
+        fullName: fullName.trim(),
+        phoneNumber: cleanPhone,
+        passportNumber: cleanPassport,
+        referralCode: referralCode.trim(),
+        countryCode: selectedCountry.code,
+        country: selectedCountry.name,
+        currency: selectedCountry.currency,
+        nationalityCurrency,
+        passportUrl: passportBase64,
+        selfieUrl: selfieBase64,
+        localSessionId,
+        emailOtpVerifiedToken,
+      }),
+      signal: AbortSignal.timeout(35000),
+    });
+    const resJson = await resp.json().catch(() => null);
+
+    if (resp.ok && resJson?.ok && resJson?.session) {
+      try {
+        sessionStorage.removeItem('tuktak_registering');
+        localStorage.removeItem('tuktak_pending_ref');
+      } catch {}
+      const { error: sessErr } = await supabase.auth.setSession({
+        access_token: resJson.session.access_token,
+        refresh_token: resJson.session.refresh_token,
+      });
+      if (sessErr) throw sessErr;
+      setEmailOtpState(null);
+      setEmailOtpCode('');
+      toast.success(t('register_success'));
+      navigate('/dashboard', { replace: true });
+      return;
+    }
+
+    throw new Error(resJson?.error || `Registration failed (HTTP ${resp.status})`);
+  };
+
+  const handleVerifyEmailOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!emailOtpState) return;
+    const cleanCode = emailOtpCode.replace(/\D/g, '').trim();
+    if (cleanCode.length !== 6) {
+      toast.error('অনুগ্রহ করে ৬-সংখ্যার সঠিক কোড লিখুন।');
+      return;
+    }
+    setLoading(true);
+    setAuthError(null);
+    try {
+      if (emailOtpState.purpose === 'login') {
+        const resp = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'verify-otp',
+            otp: cleanCode,
+            otpToken: emailOtpState.otpToken,
+            loginChallenge: emailOtpState.loginChallenge,
+          }),
+        });
+        const resJson = await resp.json().catch(() => null);
+        if (!resp.ok || !resJson?.ok || !resJson?.session) {
+          throw new Error(resJson?.error || 'কোডটি সঠিক নয়। আবার চেষ্টা করুন।');
+        }
+        const { data: sessData, error: sessError } = await supabase.auth.setSession({
+          access_token: resJson.session.access_token,
+          refresh_token: resJson.session.refresh_token,
+        });
+        if (sessError) throw sessError;
+        const sbUser = sessData.user || resJson.user;
+        if (!sbUser) throw new Error('Login failed');
+        setEmailOtpState(null);
+        setEmailOtpCode('');
+        await handlePostPasswordAuth(sbUser);
+        return;
+      }
+
+      // Registration OTP verification
+      const verifyResp = await fetch('/api/auth/email-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'verify',
+          purpose: 'register',
+          email: emailOtpState.email,
+          otp: cleanCode,
+          otpToken: emailOtpState.otpToken,
+        }),
+      });
+      const verifyJson = await verifyResp.json().catch(() => null);
+      if (!verifyResp.ok || !verifyJson?.ok || !verifyJson?.verifiedEmailToken) {
+        throw new Error(verifyJson?.error || 'কোডটি সঠিক নয়। আবার চেষ্টা করুন।');
+      }
+
+      const pending = emailOtpState.pendingRegister;
+      if (!pending) throw new Error('Registration session expired. Please try again.');
+      await finalizeVerifiedRegistration(
+        pending.cleanEmail,
+        pending.cleanPhone,
+        pending.cleanPassport,
+        verifyJson.verifiedEmailToken
+      );
+    } catch (err: any) {
+      const msg = err?.message || 'ভেরিফিকেশন ব্যর্থ হয়েছে।';
+      setAuthError(msg);
+      toast.error(msg);
+    } finally {
+      registrationInFlightRef.current = false;
+      try {
+        sessionStorage.removeItem('tuktak_registering');
+      } catch {}
+      setLoading(false);
+    }
+  };
+
+  const handleResendEmailOtp = async () => {
+    if (!emailOtpState || emailOtpCooldown > 0) return;
+    setLoading(true);
+    setAuthError(null);
+    try {
+      if (emailOtpState.purpose === 'login') {
+        const resp = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'resend-otp',
+            loginChallenge: emailOtpState.loginChallenge,
+          }),
+        });
+        const resJson = await resp.json().catch(() => null);
+        if (!resp.ok || !resJson?.ok || !resJson?.otpToken) {
+          throw new Error(resJson?.error || 'নতুন কোড পাঠানো যায়নি।');
+        }
+        setEmailOtpState({
+          ...emailOtpState,
+          otpToken: resJson.otpToken,
+          maskedEmail: resJson.maskedEmail || emailOtpState.maskedEmail,
+        });
+        setEmailOtpCooldown(60);
+        toast.success(resJson.message || 'নতুন ভেরিফিকেশন কোড পাঠানো হয়েছে।');
+        return;
+      }
+
+      const resp = await fetch('/api/auth/email-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'send',
+          purpose: 'register',
+          email: emailOtpState.email,
+          fullName: fullName.trim(),
+        }),
+      });
+      const resJson = await resp.json().catch(() => null);
+      if (!resp.ok || !resJson?.ok || !resJson?.otpToken) {
+        throw new Error(resJson?.error || 'নতুন কোড পাঠানো যায়নি।');
+      }
+      setEmailOtpState({
+        ...emailOtpState,
+        otpToken: resJson.otpToken,
+        maskedEmail: resJson.maskedEmail || emailOtpState.maskedEmail,
+      });
+      setEmailOtpCooldown(60);
+      toast.success(resJson.message || 'নতুন ভেরিফিকেশন কোড পাঠানো হয়েছে।');
+    } catch (err: any) {
+      const msg = err?.message || 'নতুন কোড পাঠানো যায়নি।';
+      setAuthError(msg);
+      toast.error(msg);
+    } finally {
       setLoading(false);
     }
   };
@@ -823,14 +894,18 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
 
         <div className="text-center mb-10">
           <div className="w-16 h-16 bg-gradient-to-br from-blue-600 to-purple-600 rounded-2xl flex items-center justify-center mx-auto mb-6 shadow-2xl shadow-blue-600/20">
-            {isForgotMode ? (
+            {emailOtpState ? (
+              <Mail className="w-8 h-8 text-white" />
+            ) : isForgotMode ? (
               forgotStep === 'face' ? <ScanFace className="w-8 h-8 text-white" /> : <KeyRound className="w-8 h-8 text-white" />
             ) : (
               <Wallet className="w-8 h-8 text-white" />
             )}
           </div>
           <h1 className="text-2xl md:text-3xl font-display font-bold text-white mb-2">
-            {isForgotMode
+            {emailOtpState
+              ? 'ইমেইল ভেরিফিকেশন'
+              : isForgotMode
               ? forgotStep === 'face'
                 ? t('face_verification_title')
                 : t('forgot_password')
@@ -839,7 +914,11 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
               : t('login_welcome')}
           </h1>
           <p className="text-sm md:text-base text-slate-400">
-            {isForgotMode
+            {emailOtpState
+              ? emailOtpState.purpose === 'register'
+                ? 'অ্যাকাউন্ট তৈরি সম্পন্ন করতে ইমেইলে পাঠানো ৬-সংখ্যার কোডটি দিন।'
+                : 'লগইন সম্পন্ন করতে ইমেইলে পাঠানো ৬-সংখ্যার কোডটি দিন।'
+              : isForgotMode
               ? forgotStep === 'face'
                 ? t('face_verification_desc')
                 : forgotStep === 'otp'
@@ -859,7 +938,80 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
             </div>
           )}
 
-          {mfaState ? (
+          {emailOtpState ? (
+            <form onSubmit={handleVerifyEmailOtp} className="space-y-5">
+              <div className="p-4 rounded-xl bg-sky-500/10 border border-sky-500/25 text-xs text-sky-100 flex items-start gap-3">
+                <Mail className="w-5 h-5 shrink-0 mt-0.5 text-sky-400" />
+                <div className="space-y-1">
+                  <p className="font-bold text-white">Tuktak Exchange ভেরিফিকেশন কোড পাঠানো হয়েছে</p>
+                  <p className="text-sky-100/85 leading-relaxed">
+                    আপনার ইমেইল <span className="font-mono font-bold text-sky-300">{emailOtpState.maskedEmail}</span>-এ একটি ৬-সংখ্যার কোড পাঠানো হয়েছে। কোডটি আগামী ১০ মিনিট কার্যকর থাকবে। ইনবক্সে না পেলে Spam/Junk ফোল্ডার চেক করুন।
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="emailOtpCode" className="text-slate-300 ml-1">
+                  ৬-সংখ্যার ইমেইল ভেরিফিকেশন কোড
+                </Label>
+                <Input
+                  id="emailOtpCode"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  autoFocus
+                  maxLength={6}
+                  placeholder="• • • • • •"
+                  required
+                  value={emailOtpCode}
+                  onChange={(e) => setEmailOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  className="bg-white/5 border-white/15 h-14 text-center text-2xl font-mono tracking-[0.5em] text-white placeholder:tracking-[0.3em] placeholder:text-slate-600 rounded-xl"
+                />
+              </div>
+
+              <Button
+                type="submit"
+                disabled={loading || emailOtpCode.length !== 6}
+                className="w-full h-12 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white rounded-xl font-bold"
+              >
+                {loading ? (
+                  <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                ) : emailOtpState.purpose === 'register' ? (
+                  'ভেরিফাই ও অ্যাকাউন্ট তৈরি করুন'
+                ) : (
+                  'ভেরিফাই ও লগইন করুন'
+                )}
+              </Button>
+
+              <div className="flex items-center justify-between pt-1 text-xs">
+                <button
+                  type="button"
+                  disabled={loading || emailOtpCooldown > 0}
+                  onClick={handleResendEmailOtp}
+                  className="font-semibold text-sky-400 hover:text-sky-300 disabled:text-slate-500 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  {emailOtpCooldown > 0
+                    ? `${emailOtpCooldown} সেকেন্ড পর আবার পাঠান`
+                    : 'নতুন কোড পাঠান'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => {
+                    setEmailOtpState(null);
+                    setEmailOtpCode('');
+                    setAuthError(null);
+                  }}
+                  className="font-semibold text-slate-400 hover:text-white inline-flex items-center gap-1"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  ফিরে যান
+                </button>
+              </div>
+            </form>
+          ) : mfaState ? (
             <form onSubmit={handleVerifyMfaLogin} className="space-y-4">
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-200 flex items-start gap-2.5">
                 <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
@@ -1389,7 +1541,12 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
             <p className="text-slate-400 text-sm">
               {isRegister ? t('already_have_account') : t('dont_have_account')}{' '}
               <button 
-                onClick={() => setIsRegister(!isRegister)}
+                onClick={() => {
+                  setIsRegister(!isRegister);
+                  setEmailOtpState(null);
+                  setEmailOtpCode('');
+                  setAuthError(null);
+                }}
                 className="text-brand-blue font-bold hover:underline"
               >
                 {isRegister ? t('login') : t('register')}

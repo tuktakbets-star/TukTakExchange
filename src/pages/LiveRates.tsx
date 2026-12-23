@@ -33,12 +33,45 @@ const CRYSTAL_SURFACE_STYLE: React.CSSProperties = {
     'radial-gradient(circle at 8% 12%, rgba(14,165,233,0.18) 0%, transparent 45%), radial-gradient(circle at 92% 88%, rgba(192,38,211,0.2) 0%, transparent 48%)',
 };
 
+const STORAGE_BASE_KEY = 'tuktak_live_rates_base_v1';
+const STORAGE_TARGET_KEY = 'tuktak_live_rates_target_v1';
+
+const VALID_CURRENCY_CODES = new Set<string>([
+  'USD',
+  ...SENDER_COUNTRIES.map((c) => c.currency),
+  ...PAYOUT_CURRENCIES.map((p) => p.code),
+]);
+
+function readStoredCurrency(key: string, fallback: string): string {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const val = String(localStorage.getItem(key) || '').trim().toUpperCase();
+    if (val && VALID_CURRENCY_CODES.has(val)) return val;
+  } catch {}
+  return fallback;
+}
+
+function writeStoredCurrency(key: string, code: string) {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(key, code.toUpperCase());
+  } catch {}
+}
+
+function getRoundPresetAmounts(currency: string, usdRates: Record<string, number>): number[] {
+  const rate = Math.max(0.01, Number(usdRates[currency] || 1));
+  const approx100Usd = rate * 100;
+  const exp = Math.floor(Math.log10(Math.max(10, approx100Usd)) + 0.3);
+  const mid = Math.pow(10, Math.max(2, Math.min(7, exp)));
+  return [mid / 10, mid, mid * 10];
+}
+
 export default function LiveRates() {
   const { t, i18n } = useTranslation();
   const isBn = i18n.language?.startsWith('bn');
   const navigate = useNavigate();
-  const { user, userCurrency } = useAuth();
-  const { usdRates, convert, crossRate, usdToLocal } = useUsdRates();
+  const { user } = useAuth();
+  const { usdRates, convert, crossRate } = useUsdRates();
 
   const [search, setSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -46,18 +79,28 @@ export default function LiveRates() {
   const [lastUpdatedLabel, setLastUpdatedLabel] = useState<string>('');
   const searchBoxRef = React.useRef<HTMLDivElement>(null);
 
-  const [baseCurrency, setBaseCurrency] = useState<string>(userCurrency || 'VND');
-  const [calcAmount, setCalcAmount] = useState<string>(() =>
-    String(usdToLocal(100, userCurrency || 'VND'))
+  const [baseCurrency, setBaseCurrency] = useState<string>(() =>
+    readStoredCurrency(STORAGE_BASE_KEY, 'USD')
   );
-  const [calcTarget, setCalcTarget] = useState<string>('BDT');
+  const [calcTarget, setCalcTarget] = useState<string>(() => {
+    const savedBase = readStoredCurrency(STORAGE_BASE_KEY, 'USD');
+    const savedTarget = readStoredCurrency(STORAGE_TARGET_KEY, 'BDT');
+    return savedTarget === savedBase ? (savedBase === 'BDT' ? 'USD' : 'BDT') : savedTarget;
+  });
+  const [calcAmount, setCalcAmount] = useState<string>(() => {
+    const savedBase = readStoredCurrency(STORAGE_BASE_KEY, 'USD');
+    const presets = getRoundPresetAmounts(savedBase, usdRates);
+    return String(presets[1]);
+  });
+
+  // Persist last selected currencies on this device across refreshes
+  useEffect(() => {
+    writeStoredCurrency(STORAGE_BASE_KEY, baseCurrency);
+  }, [baseCurrency]);
 
   useEffect(() => {
-    if (userCurrency) {
-      setBaseCurrency(userCurrency);
-      setCalcAmount(String(usdToLocal(100, userCurrency)));
-    }
-  }, [userCurrency, usdToLocal]);
+    writeStoredCurrency(STORAGE_TARGET_KEY, calcTarget);
+  }, [calcTarget]);
 
   useEffect(() => {
     const onPointerDown = (e: MouseEvent) => {
@@ -90,13 +133,15 @@ export default function LiveRates() {
 
   const targetCurrencies = useMemo(() => {
     return [
-      ...PAYOUT_CURRENCIES.map((p) => ({
+      ...PAYOUT_CURRENCIES.filter((p) => p.code !== baseCurrency).map((p) => ({
         code: p.code,
         name: p.name,
         flag: p.flag || '🌍',
         isSender: false,
       })),
-      { code: 'USD', name: 'Tuktak Coin (TC)', flag: '🪙', isSender: false },
+      ...(baseCurrency !== 'USD'
+        ? [{ code: 'USD', name: 'Tuktak Coin (TC)', flag: '🪙', isSender: false }]
+        : []),
       ...SENDER_COUNTRIES.filter((c) => c.currency !== baseCurrency).map((c) => ({
         code: c.currency,
         name: c.name,
@@ -158,28 +203,35 @@ export default function LiveRates() {
   const inverseCross = crossRate(calcTarget, baseCurrency);
   const result = roundByCurrency(convert(numericAmount, baseCurrency, calcTarget), calcTarget);
 
-  const selectedSenderMeta = useMemo(
-    () => SENDER_COUNTRIES.find((c) => c.currency === baseCurrency) || SENDER_COUNTRIES[2],
-    [baseCurrency]
-  );
+  const selectedSenderMeta = useMemo(() => {
+    if (baseCurrency === 'USD') {
+      return { flag: '🪙', currency: 'TC', name: 'Tuktak Coin (TC)' };
+    }
+    const sender = SENDER_COUNTRIES.find((c) => c.currency === baseCurrency);
+    if (sender) return sender;
+    const payout = PAYOUT_CURRENCIES.find((p) => p.code === baseCurrency);
+    if (payout) return { flag: payout.flag || '🌍', currency: payout.code, name: payout.name };
+    return { flag: '🪙', currency: 'TC', name: 'Tuktak Coin (TC)' };
+  }, [baseCurrency]);
 
   const selectedTargetMeta = useMemo(
     () => targetCurrencies.find((c) => c.code === calcTarget) || targetCurrencies[0],
     [targetCurrencies, calcTarget]
   );
 
-  const canSwapDirection = useMemo(
-    () => SENDER_COUNTRIES.some((c) => c.currency === calcTarget),
-    [calcTarget]
-  );
+  const canSwapDirection = baseCurrency !== calcTarget;
 
-  const presetUsdAmounts = [50, 100, 500];
+  const presetAmounts = useMemo(
+    () => getRoundPresetAmounts(baseCurrency, usdRates),
+    [baseCurrency, usdRates]
+  );
 
   const handleBaseChange = (nextCurrency: string) => {
     setBaseCurrency(nextCurrency);
-    setCalcAmount(String(usdToLocal(100, nextCurrency)));
+    const nextPresets = getRoundPresetAmounts(nextCurrency, usdRates);
+    setCalcAmount(String(nextPresets[1]));
     if (nextCurrency === calcTarget) {
-      setCalcTarget('BDT');
+      setCalcTarget(nextCurrency === 'BDT' ? 'USD' : 'BDT');
     }
   };
 
@@ -189,7 +241,8 @@ export default function LiveRates() {
     const prevTarget = calcTarget;
     setBaseCurrency(prevTarget);
     setCalcTarget(prevBase);
-    setCalcAmount(String(usdToLocal(100, prevTarget)));
+    const nextPresets = getRoundPresetAmounts(prevTarget, usdRates);
+    setCalcAmount(String(nextPresets[1]));
   };
 
   const handleRefresh = () => {
@@ -224,6 +277,7 @@ export default function LiveRates() {
     return val.toFixed(decimals === 0 ? 0 : 2);
   };
 
+  const baseDisplayCode = baseCurrency === 'USD' ? 'TC' : baseCurrency;
   const targetDisplayCode = calcTarget === 'USD' ? 'TC' : calcTarget;
 
   return (
@@ -311,9 +365,17 @@ export default function LiveRates() {
                   onChange={(e) => handleBaseChange(e.target.value)}
                   className="w-full h-12 rounded-2xl border border-cyan-400/25 bg-[#070f2e] px-4 text-sm sm:text-base font-semibold text-white outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/20 transition-colors cursor-pointer"
                 >
+                  <option value="USD" className="bg-[#070f2e] text-white">
+                    🪙 Tuktak Coin (TC)
+                  </option>
                   {SENDER_COUNTRIES.map((c) => (
                     <option key={c.code} value={c.currency} className="bg-[#070f2e] text-white">
                       {c.flag} {c.name} ({c.currency})
+                    </option>
+                  ))}
+                  {PAYOUT_CURRENCIES.map((p) => (
+                    <option key={p.code} value={p.code} className="bg-[#070f2e] text-white">
+                      {p.flag} {p.name} ({p.code})
                     </option>
                   ))}
                 </select>
@@ -413,14 +475,14 @@ export default function LiveRates() {
                                     {displayCode} · {item.name}
                                   </div>
                                   <div className="text-[11px] font-mono tabular-nums text-cyan-300/90">
-                                    1 {baseCurrency} = {formatRateValue(itemRate, item.code)}{' '}
+                                    1 {baseDisplayCode} = {formatRateValue(itemRate, item.code)}{' '}
                                     {displayCode}
                                   </div>
                                 </div>
                               </button>
 
                               <div className="flex items-center gap-1.5 shrink-0">
-                                {item.isSender && item.code !== baseCurrency && (
+                                {item.code !== baseCurrency && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -477,7 +539,9 @@ export default function LiveRates() {
                   1 TC ({isBn ? 'টুকটাক কয়েন' : 'Tuktak Coin'})
                 </span>
                 <span className="font-mono tabular-nums font-semibold text-white">
-                  {formatRateValue(Number(usdRates[baseCurrency] || 1), baseCurrency)} {baseCurrency}
+                  {baseCurrency === 'USD'
+                    ? `${formatRateValue(Number(usdRates[calcTarget] || 1), calcTarget)} ${targetDisplayCode}`
+                    : `${formatRateValue(Number(usdRates[baseCurrency] || 1), baseCurrency)} ${baseDisplayCode}`}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-4">
@@ -485,7 +549,7 @@ export default function LiveRates() {
                   1 {targetDisplayCode}
                 </span>
                 <span className="font-mono tabular-nums font-medium text-slate-200">
-                  {formatRateValue(inverseCross, baseCurrency)} {baseCurrency}
+                  {formatRateValue(inverseCross, baseCurrency)} {baseDisplayCode}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-4">
@@ -538,20 +602,19 @@ export default function LiveRates() {
                   )}
                 </div>
 
-                {/* Quick Amount Presets (Segmented Functional Controls) */}
+                {/* Quick Amount Presets (Round Figures: 10, 100, 1,000, 100,000, 1,000,000...) */}
                 <div className="flex items-center justify-between gap-2">
                   <Label htmlFor="calc-amount-input" className="text-xs font-medium text-slate-400">
-                    {t('amount')} ({baseCurrency})
+                    {t('amount')} ({baseDisplayCode})
                   </Label>
                   <div className="flex items-center gap-1.5">
-                    {presetUsdAmounts.map((usdVal) => {
-                      const localPreset = usdToLocal(usdVal, baseCurrency);
-                      const isActive = Number(calcAmount) === localPreset;
+                    {presetAmounts.map((presetVal) => {
+                      const isActive = Number(calcAmount) === presetVal;
                       return (
                         <button
-                          key={usdVal}
+                          key={presetVal}
                           type="button"
-                          onClick={() => setCalcAmount(String(localPreset))}
+                          onClick={() => setCalcAmount(String(presetVal))}
                           className={cn(
                             'px-2.5 py-1 rounded-lg text-[11px] font-mono tabular-nums font-semibold transition-colors cursor-pointer whitespace-nowrap',
                             isActive
@@ -559,7 +622,7 @@ export default function LiveRates() {
                               : 'bg-white/[0.04] text-slate-400 hover:text-white border border-white/10'
                           )}
                         >
-                          {localPreset.toLocaleString()}
+                          {presetVal.toLocaleString()}
                         </button>
                       );
                     })}
@@ -581,7 +644,7 @@ export default function LiveRates() {
                     className="h-14 bg-[#081031] border-white/15 focus-visible:border-cyan-400/60 focus-visible:ring-cyan-400/20 rounded-2xl pl-12 pr-20 font-mono tabular-nums font-bold text-xl text-white"
                   />
                   <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold tracking-wider text-cyan-300 pointer-events-none">
-                    {baseCurrency}
+                    {baseDisplayCode}
                   </span>
                 </div>
 
@@ -637,7 +700,7 @@ export default function LiveRates() {
 
                   <div className="mt-4 pt-3.5 border-t border-white/20 flex items-center justify-between gap-2 text-xs font-mono tabular-nums text-white/90">
                     <span>
-                      1 {baseCurrency} = {activeCross.toFixed(4)} {targetDisplayCode}
+                      1 {baseDisplayCode} = {activeCross.toFixed(4)} {targetDisplayCode}
                     </span>
                     <span className="font-sans font-semibold tracking-wider text-white/80">
                       TC Hub

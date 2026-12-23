@@ -219,6 +219,10 @@ export default function AdminDeposits() {
       }
 
       let value = { ...currentSettings?.value };
+      const parsedTimeout = Number(formData.get('agentAcceptTimeoutSec'));
+      const agentAcceptTimeoutSec = Number.isFinite(parsedTimeout)
+        ? Math.max(60, Math.min(600, Math.round(parsedTimeout)))
+        : (Number(currentSettings?.value?.agentAcceptTimeoutSec) || 180);
 
       if (activeTab === 'add_money') {
         const newCountries = {
@@ -235,6 +239,7 @@ export default function AdminDeposits() {
           instructions: formData.get('instructions'),
           terms: formData.get('terms'),
           howToPayVideoUrl: finalVideoUrl,
+          agentAcceptTimeoutSec,
           systemType: addMoneySystemType
         };
         // Use the active bank's QR as the main QR if one is active
@@ -258,6 +263,7 @@ export default function AdminDeposits() {
           instructions: formData.get('instructions'),
           terms: formData.get('terms'),
           howToPayVideoUrl: finalVideoUrl,
+          agentAcceptTimeoutSec,
           rates: newRates,
           countries: newCountries
         };
@@ -800,6 +806,26 @@ export default function AdminDeposits() {
                 placeholder="Enter step by step instructions..." 
                 className="w-full bg-white/5 border-white/10 rounded-2xl p-4 min-h-[80px] text-sm" 
               />
+            </div>
+
+            <div className="space-y-2 p-5 bg-white/5 border border-white/10 rounded-2xl">
+              <Label htmlFor="agentAcceptTimeoutSec" className="text-sky-400 font-bold block">
+                Agent Accept Countdown Timer (Seconds)
+              </Label>
+              <Input
+                id="agentAcceptTimeoutSec"
+                name="agentAcceptTimeoutSec"
+                type="number"
+                min={60}
+                max={600}
+                step={10}
+                defaultValue={currentSettings?.value?.agentAcceptTimeoutSec || 180}
+                placeholder="180"
+                className="w-full max-w-xs bg-white/5 border-white/10 h-12 rounded-xl px-4 text-sm font-semibold"
+              />
+              <p className="text-xs text-slate-400">
+                Waiting countdown shown to users while an operator or admin accepts the order (60–600 seconds, default 180 = 3 minutes).
+              </p>
             </div>
 
             <div className="space-y-3 p-5 bg-white/5 border border-white/10 rounded-2xl">

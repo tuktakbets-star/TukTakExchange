@@ -70,9 +70,10 @@ import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { ImageViewer } from '@/components/ImageViewer';
 import { DisputeChat } from '@/components/DisputeChat';
+import { AgentWaitScreen } from '@/components/AgentWaitScreen';
 
 export default function WaitingPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { txId } = useParams();
   const navigate = useNavigate();
   const { usdRates, convert } = useUsdRates();
@@ -95,6 +96,10 @@ export default function WaitingPage() {
   const [s2Submitting, setS2Submitting] = useState(false);
   const [s2TimeLeft, setS2TimeLeft] = useState(600); // 10 minutes total
   const [howToPayVideoUrl, setHowToPayVideoUrl] = useState<string | null>(null);
+  const [depositInstructions, setDepositInstructions] = useState<string | null>(null);
+  const [agentAcceptTimeoutSec, setAgentAcceptTimeoutSec] = useState<number>(180);
+  const [retryStartedAt, setRetryStartedAt] = useState<string | null>(null);
+  const [isRetryingWait, setIsRetryingWait] = useState(false);
 
   const isWaitingPaymentInfo = tx?.status === 'waiting_payment_info';
   const isWaitingUserPayment = tx?.status === 'waiting_user_payment';
@@ -114,6 +119,13 @@ export default function WaitingPage() {
         if (data?.value) {
           const videoUrl = data.value.how_to_pay_video_url || data.value.howToPayVideoUrl || null;
           setHowToPayVideoUrl(videoUrl);
+          setDepositInstructions(data.value.instructions || null);
+          const rawTimeout = Number(
+            data.value.agentAcceptTimeoutSec ?? data.value.agent_accept_timeout_sec
+          );
+          if (Number.isFinite(rawTimeout) && rawTimeout >= 60) {
+            setAgentAcceptTimeoutSec(Math.min(600, Math.round(rawTimeout)));
+          }
         }
       } catch (err) {
         console.error("Failed to fetch custom how to pay video", err);
@@ -195,6 +207,38 @@ export default function WaitingPage() {
   const isDisputed = status === 'disputed';
   const isCancelled = status === 'cancelled' || status === 'rejected' || status === 'failed';
   const isExchangeFlow = tx?.type === 'exchange' || tx?.type === 'withdraw' || tx?.type === 'recharge';
+  const isAddMoneyType = tx?.type === 'add_money' || tx?.type === 'cash_in' || tx?.type === 'cashin';
+  const showAgentWaitScreen = Boolean(
+    tx &&
+      isAddMoneyType &&
+      (isWaitingPaymentInfo || isPurePending) &&
+      !isDisputed &&
+      !isCancelled &&
+      !isCompleted
+  );
+
+  const handleRetryWait = async () => {
+    if (!txId || !tx) return;
+    setIsRetryingWait(true);
+    const nowIso = new Date().toISOString();
+    setRetryStartedAt(nowIso);
+    try {
+      await supabaseService.updateDocument('transactions', txId, {
+        wait_retry_at: nowIso,
+        updatedAt: nowIso,
+      });
+      setTx({ ...tx, wait_retry_at: nowIso, waitRetryAt: nowIso, updatedAt: nowIso });
+      toast.success(
+        (i18n.language || '').startsWith('en')
+          ? 'Countdown restarted. Searching for an available agent...'
+          : 'টাইমার আবার শুরু হয়েছে। এজেন্ট খোঁজা হচ্ছে...'
+      );
+    } catch {
+      // Keep local retry timestamp even if column is unavailable
+    } finally {
+      setIsRetryingWait(false);
+    }
+  };
 
   const handleAppealClick = async () => {
     if (!txId) return;
@@ -401,6 +445,7 @@ export default function WaitingPage() {
   useEffect(() => {
     const s = tx?.status?.toLowerCase().trim();
     const activeStates = ['pending', 'processing', 'accepted'];
+    if (showAgentWaitScreen) return;
     if (timeLeft <= 0 && s === 'pending' && !isDisputed) {
       handleCancel();
       return;
@@ -418,7 +463,7 @@ export default function WaitingPage() {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [timeLeft, tx?.status, txId, isDisputed]);
+  }, [timeLeft, tx?.status, txId, isDisputed, showAgentWaitScreen]);
 
   useEffect(() => {
     const s = tx?.status?.toLowerCase().trim();
@@ -492,6 +537,37 @@ export default function WaitingPage() {
 
   if (loading) return <div className="min-h-screen flex items-center justify-center bg-slate-950 text-white">Loading...</div>;
   if (!tx) return <div className="min-h-screen flex items-center justify-center bg-slate-950 text-white">Transaction not found</div>;
+
+  if (showAgentWaitScreen) {
+    return (
+      <>
+        <AgentWaitScreen
+          tx={tx}
+          txId={txId}
+          timeoutSeconds={agentAcceptTimeoutSec}
+          retryStartedAt={retryStartedAt}
+          howToPayVideoUrl={howToPayVideoUrl}
+          instructions={depositInstructions}
+          isRetrying={isRetryingWait}
+          isBn={!(i18n.language || '').toLowerCase().startsWith('en')}
+          onBack={() => navigate('/wallet')}
+          onSupport={() => navigate('/messages')}
+          onOpenImage={(src) => {
+            setViewerSrc(src);
+            setIsViewerOpen(true);
+          }}
+          onCancel={handleCancel}
+          onRetryWait={handleRetryWait}
+        />
+        <ImageViewer
+          isOpen={isViewerOpen}
+          onClose={() => setIsViewerOpen(false)}
+          src={viewerSrc}
+          alt="Deposit Guide"
+        />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-950 text-white p-4 md:p-8">

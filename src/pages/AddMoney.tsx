@@ -40,6 +40,8 @@ import { useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
+import { AgentWaitScreen } from '@/components/AgentWaitScreen';
+import { ImageViewer } from '@/components/ImageViewer';
 
 export default function AddMoney() {
   const { t, i18n } = useTranslation();
@@ -109,6 +111,9 @@ export default function AddMoney() {
   const [transactionId, setTransactionId] = useState('');
   const [password, setPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [waitStartedAt, setWaitStartedAt] = useState<string | null>(null);
+  const [guideViewerSrc, setGuideViewerSrc] = useState<string | null>(null);
+  const [isGuideViewerOpen, setIsGuideViewerOpen] = useState(false);
 
   useEffect(() => {
     const unsubSettings = supabaseService.subscribeToCollection('admin_settings', [], (data) => {
@@ -157,6 +162,20 @@ export default function AddMoney() {
   };
 
   const activeDepositBanks = getLocalDepositBanks();
+  const hasStaticDepositChannel =
+    activeDepositBanks.length > 0 ||
+    (userCurrency === 'VND' &&
+      Boolean(combinedAdminSettings.bankName || combinedAdminSettings.accountNumber));
+
+  const configuredTimeoutSec = (() => {
+    const raw = Number(
+      addMoneySettings?.agentAcceptTimeoutSec ?? addMoneySettings?.agent_accept_timeout_sec
+    );
+    return Number.isFinite(raw) && raw >= 60 ? Math.min(600, Math.round(raw)) : 180;
+  })();
+
+  const configuredVideoUrl =
+    addMoneySettings?.howToPayVideoUrl || addMoneySettings?.how_to_pay_video_url || null;
 
   const handleNext = () => {
     if (step === 1) {
@@ -168,6 +187,7 @@ export default function AddMoney() {
       if (parsedTcAmount >= 40 && addMoneySettings?.systemType === 'system2') {
         setIsWarningOpen(true);
       } else {
+        setWaitStartedAt(new Date().toISOString());
         setStep(2);
       }
     }
@@ -285,6 +305,114 @@ export default function AddMoney() {
     }
   };
 
+  // Directly show the upgraded Wait for Agent Accept page on step 2
+  // whenever no static bank channel is configured for this country/currency.
+  if (step === 2 && !hasStaticDepositChannel) {
+    const virtualTx = {
+      type: 'add_money',
+      status: 'waiting_payment_info',
+      amount: parsedLocalAmount,
+      currency: userCurrency,
+      usdAmount: parsedTcAmount,
+      usd_amount: parsedTcAmount,
+      created_at: waitStartedAt || new Date().toISOString(),
+      createdAt: waitStartedAt || new Date().toISOString(),
+    };
+    const isBnLang = !(i18n.language || '').toLowerCase().startsWith('en');
+
+    return (
+      <>
+        <AgentWaitScreen
+          tx={virtualTx}
+          txId={undefined}
+          timeoutSeconds={configuredTimeoutSec}
+          retryStartedAt={waitStartedAt}
+          howToPayVideoUrl={configuredVideoUrl}
+          instructions={combinedAdminSettings.instructions || null}
+          isBn={isBnLang}
+          orderCreated={false}
+          isSendingOrder={s2Submitting}
+          backLabel={isBnLang ? 'পরিমাণ পরিবর্তন করুন' : 'Change Amount'}
+          onSendOrder={() => setIsWarningOpen(true)}
+          onBack={() => setStep(1)}
+          onSupport={() => navigate('/messages')}
+          onOpenImage={(src) => {
+            setGuideViewerSrc(src);
+            setIsGuideViewerOpen(true);
+          }}
+          onCancel={() => {
+            setStep(1);
+            toast.info(isBnLang ? 'অনুরোধ বাতিল করা হয়েছে।' : 'Request cancelled.');
+          }}
+          onRetryWait={() => {
+            setWaitStartedAt(new Date().toISOString());
+            toast.success(
+              isBnLang
+                ? 'টাইমার আবার শুরু হয়েছে। এজেন্ট খোঁজা হচ্ছে...'
+                : 'Countdown restarted. Searching for an available agent...'
+            );
+          }}
+        />
+
+        <ImageViewer
+          isOpen={isGuideViewerOpen}
+          onClose={() => setIsGuideViewerOpen(false)}
+          src={guideViewerSrc}
+          alt="Deposit Guide"
+        />
+
+        {/* Warning & password confirmation dialog to create the live waiting order */}
+        <Dialog open={isWarningOpen} onOpenChange={setIsWarningOpen}>
+          <DialogContent className="glass-dark border-red-500/30 text-white max-w-lg rounded-3xl p-6 shadow-2xl">
+            <DialogHeader className="space-y-3">
+              <div className="w-12 h-12 rounded-full bg-red-500/10 flex items-center justify-center mx-auto text-red-500 mb-2">
+                <AlertTriangle className="w-6 h-6 animate-pulse" />
+              </div>
+              <DialogTitle className="text-xl font-black text-center text-red-500 uppercase tracking-tight">
+                {getTitleText()}
+              </DialogTitle>
+              <DialogDescription className="text-sm text-slate-300 leading-relaxed text-center font-medium bg-red-500/5 border border-red-500/10 p-4 rounded-xl whitespace-pre-line">
+                {getWarningMessage()}
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-4 pt-4 border-t border-white/5">
+              <div className="space-y-2">
+                <label className="text-xs text-slate-400 font-bold uppercase tracking-widest pl-1 block text-center">
+                  {getAuthorizeLabel()}
+                </label>
+                <Input
+                  type="password"
+                  placeholder={t('password')}
+                  value={s2Password}
+                  onChange={(e) => setS2Password(e.target.value)}
+                  className="h-12 bg-white/5 border-white/10 text-white rounded-xl placeholder:text-slate-600 font-mono text-center"
+                />
+              </div>
+            </div>
+
+            <DialogFooter className="flex flex-col sm:flex-row gap-3 pt-4">
+              <Button
+                variant="ghost"
+                onClick={() => setIsWarningOpen(false)}
+                className="w-full sm:flex-1 h-12 text-slate-400 hover:text-white rounded-xl"
+              >
+                {getCancelButtonText()}
+              </Button>
+              <Button
+                onClick={handleS2SubmitRequest}
+                disabled={s2Submitting || !s2Password}
+                className="w-full sm:flex-1 h-12 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl"
+              >
+                {s2Submitting ? 'Processing...' : getButtonText()}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </>
+    );
+  }
+
   return (
     <div className="max-w-3xl mx-auto space-y-8 p-4">
       <div className="text-center space-y-2">
@@ -296,16 +424,33 @@ export default function AddMoney() {
       </div>
 
       {/* Stepper */}
-      <div className="flex items-center justify-center gap-3">
-        {[1, 2, 3].map((i) => (
-          <div key={i} className="flex items-center">
-            <div className={cn(
-              "w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold transition-all",
-              step >= i ? "bg-blue-600 text-white shadow-lg shadow-blue-600/20" : "bg-white/5 text-slate-500 border border-white/10"
-            )}>
-              {step > i ? <CheckCircle2 className="w-5 h-5" /> : i}
+      <div className="flex items-start justify-center gap-2 sm:gap-4 max-w-md mx-auto">
+        {[
+          { i: 1, label: 'পরিমাণ দিন' },
+          { i: 2, label: 'এজেন্ট গ্রহণ' },
+          { i: 3, label: 'পেমেন্ট ও প্রমাণ' },
+        ].map(({ i, label }) => (
+          <div key={i} className="flex items-center flex-1 last:flex-none">
+            <div className="flex flex-col items-center gap-1.5 min-w-[68px]">
+              <div className={cn(
+                "w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold transition-all",
+                step >= i ? "bg-blue-600 text-white shadow-lg shadow-blue-600/20" : "bg-white/5 text-slate-500 border border-white/10"
+              )}>
+                {step > i ? <CheckCircle2 className="w-5 h-5" /> : i}
+              </div>
+              <span className={cn(
+                "text-[11px] font-medium text-center leading-tight",
+                step >= i ? "text-blue-300" : "text-slate-500"
+              )}>
+                {label}
+              </span>
             </div>
-            {i < 3 && <div className={cn("w-8 h-0.5 mx-1", step > i ? "bg-blue-600" : "bg-white/5")} />}
+            {i < 3 && (
+              <div className={cn(
+                "flex-1 h-0.5 mt-4 mx-1 min-w-[16px]",
+                step > i ? "bg-blue-600" : "bg-white/10"
+              )} />
+            )}
           </div>
         ))}
       </div>
