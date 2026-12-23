@@ -35,7 +35,7 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { supabaseService, where, orderBy } from '@/lib/supabaseService';
 import { useUsdRates } from '@/hooks/useUsdRates';
-import { formatCurrencyAmount, roundByCurrency } from '@/lib/currencyConfig';
+import { formatCurrencyAmount, normalizeCountryIdentity, roundByCurrency } from '@/lib/currencyConfig';
 import { hydrateOperatorSession } from '@/lib/operatorSession';
 
 export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_money' | 'cash_in' }) {
@@ -126,16 +126,36 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
   };
 
   const handleSubmitPaymentInfo = async () => {
-    if (!selectedOrder) return;
+    if (!selectedOrder || !operator) return;
     if (!adminBankName || !adminAccountHolder || !adminAccountNumber) {
       toast.error('Please fill in bank name, account holder, and account number!');
       return;
     }
 
     setIsSubmitting(true);
-    toast.loading('Submitting payment instructions...', { id: 'provide-payment-info' });
+    toast.loading('Verifying country, balance & submitting payment instructions...', { id: 'provide-payment-info' });
 
     try {
+      const countryCheck = await supabaseService.checkOperatorCountryMatch(operator.id, selectedOrder);
+      if (!countryCheck.ok) {
+        toast.error(countryCheck.message || 'User and operator country must match for Add Money orders!', {
+          id: 'provide-payment-info',
+          duration: 7000,
+        });
+        setIsSubmitting(false);
+        return;
+      }
+
+      const balCheck = await supabaseService.checkOperatorAvailableBalance(operator.id, selectedOrder);
+      if (!balCheck.ok) {
+        toast.error(balCheck.message || 'Insufficient balance to provide payment details!', {
+          id: 'provide-payment-info',
+          duration: 6000,
+        });
+        setIsSubmitting(false);
+        return;
+      }
+
       let qrUrl = adminPaymentQrPreview || '';
       if (adminPaymentQrFile) {
         qrUrl = await supabaseService.uploadFile(adminPaymentQrFile);
@@ -220,28 +240,62 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
     setLoading(false);
   };
 
+  const getOrderCountryMismatch = (order: any) => {
+    if (type !== 'add_money') return { mismatch: false, orderLabel: '', opLabel: '' };
+    const opNorm = normalizeCountryIdentity(
+      operator?.current_country || operator?.currentCountry || operator?.country_code || operator?.country
+    );
+    const orderNorm = normalizeCountryIdentity(
+      order?.country_code || order?.countryCode || order?.country || order?.target_country || order?.currency
+    );
+    if (!opNorm) {
+      return { mismatch: true, missingOpCountry: true, orderLabel: orderNorm?.label || '', opLabel: 'Not Set' };
+    }
+    if (!orderNorm) {
+      return { mismatch: false, missingOpCountry: false, orderLabel: 'Unknown', opLabel: opNorm.label };
+    }
+    return {
+      mismatch: opNorm.key !== orderNorm.key,
+      missingOpCountry: false,
+      orderLabel: orderNorm.label,
+      opLabel: opNorm.label,
+    };
+  };
+
+  const guardCountryBeforeAction = (order: any): boolean => {
+    if (type !== 'add_money') return true;
+    const cm = getOrderCountryMismatch(order);
+    if (!cm.mismatch) return true;
+    if (cm.missingOpCountry) {
+      toast.error(
+        'আপনার প্রোফাইলে Current Country সেট করা নেই! Add Money অর্ডার অ্যাক্সেপ্ট করার আগে অ্যাডমিনকে দিয়ে আপনার Current Country আপডেট করুন।',
+        { duration: 7000 }
+      );
+    } else {
+      toast.error(
+        `দেশ মিলেনি! এই Add Money অর্ডারের ইউজারের দেশ ${cm.orderLabel}, কিন্তু আপনার বর্তমান দেশ ${cm.opLabel}। ইউজার ও অপারেটরের দেশ এক না হলে অর্ডার অ্যাক্সেপ্ট করা যাবে না।`,
+        { duration: 7000 }
+      );
+    }
+    return false;
+  };
+
   const handleAccept = async () => {
     if (!selectedOrder || !operator) return;
-    
-    // Check if operator has enough balance before accepting/claiming
-    const amount = Number(selectedOrder.amount || 0);
-    const txCurr = String(selectedOrder.currency || 'USD').toUpperCase();
-    const opCurr = String(operator?.balanceType || operator?.balance_type || 'VND').toUpperCase();
-    const requiredInOpCurr = roundByCurrency(convert(amount, txCurr, opCurr), opCurr);
-    const saBalance = Number(operator?.walletBalance ?? operator?.wallet_balance ?? 0);
-    
-    if (saBalance < requiredInOpCurr) {
-      toast.error(
-        `Insufficient balance to claim this order! You need ${formatCurrencyAmount(requiredInOpCurr, opCurr)} ${opCurr}, but have ${formatCurrencyAmount(saBalance, opCurr)} ${opCurr}.`,
-        { duration: 5000 }
-      );
-      setIsAcceptConfirmOpen(false);
-      return;
-    }
 
-    toast.loading('Claiming order...', { id: 'accept' });
-    
+    toast.loading('Checking country, balance & claiming order...', { id: 'accept' });
+
     try {
+      const countryCheck = await supabaseService.checkOperatorCountryMatch(operator.id, selectedOrder);
+      if (!countryCheck.ok) {
+        toast.error(countryCheck.message || 'User and operator country must match for Add Money orders!', {
+          id: 'accept',
+          duration: 7000,
+        });
+        setIsAcceptConfirmOpen(false);
+        return;
+      }
+
       const res = await supabaseService.claimOrder(selectedOrder.id, operator.id);
       
       if (res.success) {
@@ -274,7 +328,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
           setIsStartConfirmOpen(true);
         }
       } else {
-        toast.error(res.message || 'Failed to claim order', { id: 'accept' });
+        toast.error(res.message || 'Failed to claim order', { id: 'accept', duration: 7000 });
         setIsAcceptConfirmOpen(false);
       }
       
@@ -333,15 +387,20 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
     toast.loading('Finalizing transaction...', { id: 'paid' });
     
     try {
+      const { data: freshOp } = await supabaseService.getDocument('sub_admins', operator.id);
+      const opRow = freshOp || operator;
       const amount = Number(selectedOrder.amount || 0);
       const txCurr = String(selectedOrder.currency || 'USD').toUpperCase();
-      const opCurr = String(operator?.balanceType || operator?.balance_type || 'VND').toUpperCase();
+      const opCurr = String(opRow?.balanceType || opRow?.balance_type || 'VND').toUpperCase();
       const deductInOpCurr = roundByCurrency(convert(amount, txCurr, opCurr), opCurr);
-      const currentSaBal = Number(operator?.walletBalance ?? operator?.wallet_balance ?? 0);
-      
-      // Check if operator has enough balance
-      if (currentSaBal < deductInOpCurr) {
-        toast.error('Insufficient working balance! Please refill your wallet.', { id: 'paid' });
+      const currentSaBal = Number(opRow?.walletBalance ?? opRow?.wallet_balance ?? 0);
+
+      // Check if operator has enough balance (fresh DB value)
+      if (currentSaBal + 0.0001 < deductInOpCurr) {
+        toast.error(
+          `পর্যাপ্ত ব্যালেন্স নেই! প্রয়োজন ${formatCurrencyAmount(deductInOpCurr, opCurr)} ${opCurr}, আপনার বর্তমান ব্যালেন্স ${formatCurrencyAmount(currentSaBal, opCurr)} ${opCurr}। আগে ওয়ালেট রিফিল করুন।`,
+          { id: 'paid', duration: 6000 }
+        );
         setIsSubmitting(false);
         return;
       }
@@ -597,6 +656,24 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                              order.status?.toUpperCase()}
                           </Badge>
                           <span className="text-[9px] font-mono text-slate-600 truncate max-w-[100px]">{order.senderNumber || order.sender_number || 'No Phone'}</span>
+                          {type === 'add_money' && (() => {
+                            const cm = getOrderCountryMismatch(order);
+                            if (!cm.orderLabel && !cm.missingOpCountry) return null;
+                            return (
+                              <span
+                                className={cn(
+                                  "text-[9px] font-bold uppercase tracking-wider truncate max-w-[140px]",
+                                  cm.mismatch ? "text-red-400" : "text-emerald-400/80"
+                                )}
+                              >
+                                {cm.missingOpCountry
+                                  ? "⚠ Set Your Country"
+                                  : cm.mismatch
+                                    ? `✕ ${cm.orderLabel}`
+                                    : `✓ ${cm.orderLabel}`}
+                              </span>
+                            );
+                          })()}
                        </div>
                     </td>
                     <td className="px-6 py-5">
@@ -630,6 +707,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                            {order.status === 'waiting_payment_info' && (
                              <Button 
                                onClick={() => {
+                                 if (!guardCountryBeforeAction(order)) return;
                                  setSelectedOrder(order);
                                  setConfiguredBanks(getConfiguredBanksForOrder(order));
                                  setAdminBankName('');
@@ -651,6 +729,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                            {order.status === 'pending' && !(order.assigned_sub_admin_id || order.assignedSubAdminId) && (
                              <Button 
                               onClick={() => {
+                                if (!guardCountryBeforeAction(order)) return;
                                 setSelectedOrder(order);
                                 setIsAcceptConfirmOpen(true);
                               }}
@@ -662,6 +741,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                            {order.status === 'pending' && (order.assigned_sub_admin_id === operator?.id || order.assignedSubAdminId === operator?.id) && (
                              <Button 
                               onClick={() => {
+                                if (!guardCountryBeforeAction(order)) return;
                                 setSelectedOrder(order);
                                 setIsAcceptConfirmOpen(true);
                               }}
@@ -810,7 +890,9 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                         {order.status === 'waiting_payment_info' && (
                           <Button 
                             onClick={() => {
+                              if (!guardCountryBeforeAction(order)) return;
                               setSelectedOrder(order);
+                              setConfiguredBanks(getConfiguredBanksForOrder(order));
                               setAdminBankName('');
                               setAdminAccountHolder('');
                               setAdminAccountNumber('');
@@ -832,6 +914,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                         {order.status === 'pending' && !(order.assigned_sub_admin_id || order.assignedSubAdminId) && (
                           <Button 
                             onClick={() => {
+                              if (!guardCountryBeforeAction(order)) return;
                               setSelectedOrder(order);
                               setIsAcceptConfirmOpen(true);
                             }}
@@ -843,6 +926,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                         {order.status === 'pending' && (order.assigned_sub_admin_id === operator?.id || order.assignedSubAdminId === operator?.id) && (
                           <Button 
                             onClick={() => {
+                              if (!guardCountryBeforeAction(order)) return;
                               setSelectedOrder(order);
                               setIsAcceptConfirmOpen(true);
                             }}
@@ -1084,11 +1168,26 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
             <h2 className="text-2xl font-display font-black tracking-tight mb-4">Confirm Processed?</h2>
             
             <div className="space-y-4 text-left">
-              <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-4">
+              <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-2.5">
                  <div className="flex justify-between items-center text-sm">
                    <span className="text-slate-500 font-bold uppercase tracking-widest text-[10px]">User to Receive:</span>
                    <span className="text-white font-black text-lg">{formatCurrencyAmount(selectedOrder?.amount, selectedOrder?.currency || 'USD')} {selectedOrder?.currency || ''}</span>
                  </div>
+                 {selectedOrder && operator && (() => {
+                   const txC = String(selectedOrder.currency || 'USD').toUpperCase();
+                   const opC = String(operator.balanceType || operator.balance_type || 'VND').toUpperCase();
+                   const needOp = roundByCurrency(convert(Number(selectedOrder.amount || 0), txC, opC), opC);
+                   const haveOp = Number(operator.walletBalance ?? operator.wallet_balance ?? 0);
+                   const low = haveOp + 0.0001 < needOp;
+                   return (
+                     <div className="pt-2 border-t border-white/10 flex justify-between items-center text-xs">
+                       <span className="text-slate-400">Your Wallet ({formatCurrencyAmount(haveOp, opC)} {opC})</span>
+                       <span className={cn("font-bold tabular-nums", low ? "text-rose-400" : "text-emerald-400")}>
+                         −{formatCurrencyAmount(needOp, opC)} {opC}
+                       </span>
+                     </div>
+                   );
+                 })()}
               </div>
 
               <div className="space-y-2">

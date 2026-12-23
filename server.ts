@@ -24,7 +24,7 @@ import {
   unsealLoginChallenge,
   verifyEmailOtpChallenge,
 } from "./api/_lib/emailOtpHandler.js";
-import { dispatchTelegramEvent } from "./api/_lib/telegramHelper.js";
+import { dispatchTelegramEvent, checkOperatorBalanceForTx, checkOperatorCountryMatchForTx } from "./api/_lib/telegramHelper.js";
 
 dotenv.config();
 
@@ -2346,6 +2346,22 @@ async function startServer() {
           if (allowedServices.length > 0 && !allowedServices.includes(txType)) {
             log(`🚫 Access Denied: ${subAdmin.username} attempted to claim ${txType}`);
             await sendMsg(TELEGRAM_BOT_TOKEN, cb.from.id, `❌ <b>নিষেধাজ্ঞা:</b> আপনি ${txType.replace('_', ' ').toUpperCase()} অর্ডার ক্লেইম করার জন্য অনুমোদিত নন।`);
+            return;
+          }
+
+          // Same-country validation BEFORE claiming Add Money / Deposit orders
+          const countryCheck = await checkOperatorCountryMatchForTx(supabase, subAdmin, tx);
+          if (!countryCheck.ok) {
+            log(`🌍 Country mismatch: ${subAdmin.username} (${countryCheck.operatorCountry}) vs tx (${countryCheck.userCountry})`);
+            await sendMsg(TELEGRAM_BOT_TOKEN, cb.from.id, countryCheck.message || '❌ ইউজার ও অপারেটরের বর্তমান দেশ এক না হলে Add Money অর্ডার ক্লেইম করা যাবে না।');
+            return;
+          }
+
+          // Balance validation BEFORE claiming
+          const balCheck = await checkOperatorBalanceForTx(supabase, subAdmin, tx);
+          if (!balCheck.ok) {
+            log(`💰 Insufficient balance: ${subAdmin.username} needs ${balCheck.requiredAmount} ${balCheck.opCurr}, available ${balCheck.availableBalance}`);
+            await sendMsg(TELEGRAM_BOT_TOKEN, cb.from.id, balCheck.message || '❌ পর্যাপ্ত ব্যালেন্স নেই! দয়া করে আগে ওয়ালেট রিফিল করুন।');
             return;
           }
 

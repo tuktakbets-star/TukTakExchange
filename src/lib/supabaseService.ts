@@ -1,6 +1,6 @@
 import { supabase } from './supabase';
 import { toast } from 'sonner';
-import { convertViaUsd, DEFAULT_USD_RATES, roundByCurrency } from './currencyConfig';
+import { convertViaUsd, DEFAULT_USD_RATES, normalizeCountryIdentity, roundByCurrency } from './currencyConfig';
 import { emitTableChanged, onTableChanged } from './liveBus';
 
 export { supabase };
@@ -1297,20 +1297,206 @@ export const supabaseService = {
     }
   },
 
-  async claimOrder(orderId: string, operatorId: string) {
+  async checkOperatorAvailableBalance(
+    operatorId: string,
+    tx: any,
+    usdRatesOverride?: Record<string, number>
+  ): Promise<{
+    ok: boolean;
+    opCurr: string;
+    totalBalance: number;
+    reservedBalance: number;
+    availableBalance: number;
+    requiredAmount: number;
+    message?: string;
+  }> {
+    const { data: opRow } = await (supabase as any)
+      .from('sub_admins')
+      .select('id, wallet_balance, walletBalance, balance_type, balanceType')
+      .eq('id', operatorId)
+      .maybeSingle();
+
+    const opCurr = String(opRow?.balance_type || opRow?.balanceType || 'VND').toUpperCase();
+    const totalBalance = Number(opRow?.wallet_balance ?? opRow?.walletBalance ?? 0);
+
+    let rates: Record<string, number> = { ...DEFAULT_USD_RATES, ...(usdRatesOverride || {}) };
+    if (!usdRatesOverride) {
+      try {
+        const { data: gs } = await (supabase as any)
+          .from('admin_settings')
+          .select('value')
+          .eq('key', 'global_settings')
+          .maybeSingle();
+        if (gs?.value?.usdRates && typeof gs.value.usdRates === 'object') {
+          rates = { ...rates, ...gs.value.usdRates };
+        }
+      } catch {}
+    }
+
+    const getTxAmountAndCurr = (row: any) => {
+      const rawAmt = Number(row?.amount || row?.source_amount || row?.sourceAmount || 0);
+      const curr = String(row?.currency || row?.source_currency || row?.sourceCurrency || 'USD').toUpperCase();
+      return { rawAmt, curr };
+    };
+
+    const { rawAmt, curr: txCurr } = getTxAmountAndCurr(tx);
+    const requiredAmount = roundByCurrency(convertViaUsd(rawAmt, txCurr, opCurr, rates), opCurr);
+
+    // Reserve amounts already committed to other active orders assigned to this operator
+    let reservedBalance = 0;
     try {
-      // First, find the order to check current status, assignee, and type
+      const { data: activeOrders } = await (supabase as any)
+        .from('transactions')
+        .select('id, amount, source_amount, currency, source_currency, status')
+        .eq('assigned_sub_admin_id', operatorId)
+        .in('status', ['accepted', 'waiting_payment_info', 'waiting_user_payment', 'processing', 'waiting_confirmation']);
+
+      for (const row of activeOrders || []) {
+        if (String(row.id) === String(tx?.id)) continue;
+        const { rawAmt: rAmt, curr: rCurr } = getTxAmountAndCurr(row);
+        if (rAmt > 0) {
+          reservedBalance += convertViaUsd(rAmt, rCurr, opCurr, rates);
+        }
+      }
+      reservedBalance = roundByCurrency(reservedBalance, opCurr);
+    } catch {}
+
+    const availableBalance = Math.max(0, roundByCurrency(totalBalance - reservedBalance, opCurr));
+
+    if (totalBalance <= 0 || availableBalance + 0.0001 < requiredAmount) {
+      const reservedNote =
+        reservedBalance > 0
+          ? ` (অন্যান্য অর্ডারে রিজার্ভ: ${reservedBalance.toLocaleString()} ${opCurr})`
+          : '';
+      return {
+        ok: false,
+        opCurr,
+        totalBalance,
+        reservedBalance,
+        availableBalance,
+        requiredAmount,
+        message: `পর্যাপ্ত ব্যালেন্স নেই! এই অর্ডারের জন্য প্রয়োজন ${requiredAmount.toLocaleString()} ${opCurr}, কিন্তু আপনার অ্যাভেইলেবল ব্যালেন্স ${availableBalance.toLocaleString()} ${opCurr}${reservedNote}। দয়া করে আগে ওয়ালেট রিফিল করুন।`,
+      };
+    }
+
+    return {
+      ok: true,
+      opCurr,
+      totalBalance,
+      reservedBalance,
+      availableBalance,
+      requiredAmount,
+    };
+  },
+
+  async checkOperatorCountryMatch(
+    operatorId: string,
+    tx: any
+  ): Promise<{
+    ok: boolean;
+    skipped?: boolean;
+    operatorCountry?: string;
+    userCountry?: string;
+    message?: string;
+  }> {
+    const txType = String(tx?.type || '').toLowerCase();
+    if (txType && txType !== 'add_money' && txType !== 'deposit') {
+      return { ok: true, skipped: true };
+    }
+
+    const { data: opRow } = await (supabase as any)
+      .from('sub_admins')
+      .select('*')
+      .eq('id', operatorId)
+      .maybeSingle();
+
+    const opRawCountry =
+      opRow?.current_country ||
+      opRow?.currentCountry ||
+      opRow?.country_code ||
+      opRow?.countryCode ||
+      opRow?.country ||
+      '';
+    const opNorm = normalizeCountryIdentity(opRawCountry);
+
+    if (!opNorm) {
+      return {
+        ok: false,
+        operatorCountry: 'Not Set',
+        message:
+          'আপনার প্রোফাইলে Current Country সেট করা নেই! Add Money অর্ডার অ্যাক্সেপ্ট করার আগে অ্যাডমিনকে দিয়ে আপনার Current Country আপডেট করুন।',
+      };
+    }
+
+    let userRawCountry = '';
+    const userUid = tx?.uid || tx?.user_id || tx?.userId;
+    if (userUid) {
+      try {
+        const { data: userProfile } = await this.getUserProfile(String(userUid));
+        userRawCountry =
+          userProfile?.countryCode ||
+          userProfile?.country_code ||
+          userProfile?.country ||
+          userProfile?.kycData?.countryCode ||
+          userProfile?.kycData?.country_code ||
+          userProfile?.kycData?.country ||
+          userProfile?.kyc_data?.countryCode ||
+          userProfile?.kyc_data?.country_code ||
+          userProfile?.kyc_data?.country ||
+          '';
+      } catch {}
+    }
+
+    const txFallbackCountry =
+      userRawCountry ||
+      tx?.country_code ||
+      tx?.countryCode ||
+      tx?.country ||
+      tx?.target_country ||
+      tx?.currency ||
+      tx?.source_currency ||
+      tx?.sourceCurrency ||
+      '';
+
+    const userNorm = normalizeCountryIdentity(txFallbackCountry);
+    if (!userNorm) {
+      return {
+        ok: false,
+        operatorCountry: opNorm.label,
+        userCountry: 'Unknown',
+        message:
+          'ইউজারের বর্তমান দেশ (Country) যাচাই করা যায়নি, তাই এই Add Money অর্ডার অ্যাক্সেপ্ট করা যাচ্ছে না।',
+      };
+    }
+
+    if (opNorm.key !== userNorm.key) {
+      return {
+        ok: false,
+        operatorCountry: opNorm.label,
+        userCountry: userNorm.label,
+        message: `দেশ মিলেনি! এই Add Money অর্ডারের ইউজারের দেশ ${userNorm.label}, কিন্তু আপনার বর্তমান দেশ ${opNorm.label}। ইউজার ও অপারেটরের দেশ এক না হলে অর্ডার অ্যাক্সেপ্ট করা যাবে না।`,
+      };
+    }
+
+    return {
+      ok: true,
+      operatorCountry: opNorm.label,
+      userCountry: userNorm.label,
+    };
+  },
+
+  async claimOrder(orderId: string, operatorId: string, usdRates?: Record<string, number>) {
+    try {
+      // First, find the order to check current status, assignee, country, amount, and type
       const { data: tx, error: fetchError } = await (supabase as any)
         .from('transactions')
-        .select('status, assigned_sub_admin_id, type, method')
+        .select('*')
         .eq('id', orderId)
         .maybeSingle();
 
       if (fetchError) throw fetchError;
       if (!tx) return { success: false, message: 'Order not found.' };
 
-      // Allow if:
-      // 1. Status is pending AND (assigned_to_me OR assigned_to_nobody)
       const isAlreadyAssignedToMe = tx.assigned_sub_admin_id === operatorId;
       const isUnassigned = !tx.assigned_sub_admin_id;
 
@@ -1322,8 +1508,30 @@ export const supabaseService = {
         return { success: false, message: 'This order has already been claimed by another operator.' };
       }
 
-      let targetStatus = 'accepted';
+      // Enforce same-country rule for Add Money / Deposit orders BEFORE accepting
       const txType = tx.type?.toLowerCase();
+      if (txType === 'add_money' || txType === 'deposit') {
+        const countryCheck = await this.checkOperatorCountryMatch(operatorId, tx);
+        if (!countryCheck.ok) {
+          return {
+            success: false,
+            code: 'COUNTRY_MISMATCH',
+            message: countryCheck.message || 'User and operator country must match for Add Money orders.',
+          };
+        }
+      }
+
+      // Enforce fresh balance check (minus reserved active orders) BEFORE accepting so users never send money to underfunded operators
+      const balCheck = await this.checkOperatorAvailableBalance(operatorId, tx, usdRates);
+      if (!balCheck.ok) {
+        return {
+          success: false,
+          code: 'INSUFFICIENT_BALANCE',
+          message: balCheck.message || 'Insufficient operator wallet balance to accept this order.',
+        };
+      }
+
+      let targetStatus = 'accepted';
       if (txType === 'add_money' || txType === 'deposit') {
         if (tx.method === 'ADD_MONEY_S2') {
           targetStatus = 'waiting_payment_info';
@@ -1339,7 +1547,7 @@ export const supabaseService = {
         }
       }
 
-      const { error } = await (supabase as any)
+      const { data: updatedRows, error } = await (supabase as any)
         .from('transactions')
         .update({
           status: targetStatus,
@@ -1349,10 +1557,15 @@ export const supabaseService = {
           sub_admin_actioned_at: new Date().toISOString(),
           updated_at: new Date().toISOString()
         })
-        .eq('id', orderId);
+        .eq('id', orderId)
+        .eq('status', 'pending')
+        .select('id');
 
       if (error) throw error;
-      
+      if (!updatedRows || updatedRows.length === 0) {
+        return { success: false, message: 'This order has already been claimed by another operator.' };
+      }
+
       return { success: true };
     } catch (error: any) {
       console.error('Claim Order Error:', error);

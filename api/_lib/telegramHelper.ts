@@ -359,3 +359,269 @@ export async function dispatchTelegramEvent(
     tg: lastData,
   };
 }
+
+const DEFAULT_RATES_USD: Record<string, number> = {
+  USD: 1,
+  USDT: 1,
+  SAR: 3.75,
+  AED: 3.6725,
+  VND: 25400,
+  KWD: 0.307,
+  JOD: 0.709,
+  BND: 1.34,
+  AZN: 1.7,
+  MDL: 17.85,
+  BAM: 1.8,
+  OMR: 0.385,
+  KGS: 87.5,
+  BDT: 120,
+  INR: 84,
+  PKR: 278,
+  NPR: 134,
+};
+
+function convertAmountViaUsd(
+  amount: number,
+  fromCurr: string,
+  toCurr: string,
+  usdRates: Record<string, number>
+): number {
+  const f = String(fromCurr || "USD").toUpperCase();
+  const t = String(toCurr || "USD").toUpperCase();
+  if (!Number.isFinite(amount) || amount <= 0 || f === t) return amount || 0;
+  const fromRate = Number(usdRates[f] || DEFAULT_RATES_USD[f] || 1);
+  const toRate = Number(usdRates[t] || DEFAULT_RATES_USD[t] || 1);
+  if (fromRate <= 0 || toRate <= 0) return amount;
+  return (amount / fromRate) * toRate;
+}
+
+export async function checkOperatorBalanceForTx(
+  supabase: any,
+  subAdmin: any,
+  tx: any
+): Promise<{
+  ok: boolean;
+  opCurr: string;
+  totalBalance: number;
+  reservedBalance: number;
+  availableBalance: number;
+  requiredAmount: number;
+  message?: string;
+}> {
+  const opCurr = String(subAdmin?.balance_type || subAdmin?.balanceType || "VND").toUpperCase();
+  const totalBalance = Number(subAdmin?.wallet_balance ?? subAdmin?.walletBalance ?? 0);
+
+  let usdRates: Record<string, number> = { ...DEFAULT_RATES_USD };
+  try {
+    const { data: globalCfg } = await supabase
+      .from("admin_settings")
+      .select("value")
+      .eq("key", "global_settings")
+      .maybeSingle();
+    if (globalCfg?.value?.usdRates && typeof globalCfg.value.usdRates === "object") {
+      usdRates = { ...usdRates, ...globalCfg.value.usdRates };
+    }
+  } catch {}
+
+  const rawAmt = Number(tx?.amount || tx?.source_amount || tx?.sourceAmount || 0);
+  const txCurr = String(tx?.currency || tx?.source_currency || tx?.sourceCurrency || "USD").toUpperCase();
+  const requiredAmount = Math.round(convertAmountViaUsd(rawAmt, txCurr, opCurr, usdRates) * 100) / 100;
+
+  let reservedBalance = 0;
+  try {
+    const { data: activeOrders } = await supabase
+      .from("transactions")
+      .select("id, amount, source_amount, currency, source_currency, status")
+      .eq("assigned_sub_admin_id", subAdmin.id)
+      .in("status", ["accepted", "waiting_payment_info", "waiting_user_payment", "processing", "waiting_confirmation"]);
+
+    for (const row of activeOrders || []) {
+      if (String(row.id) === String(tx?.id)) continue;
+      const rAmt = Number(row?.amount || row?.source_amount || 0);
+      const rCurr = String(row?.currency || row?.source_currency || "USD").toUpperCase();
+      if (rAmt > 0) {
+        reservedBalance += convertAmountViaUsd(rAmt, rCurr, opCurr, usdRates);
+      }
+    }
+    reservedBalance = Math.round(reservedBalance * 100) / 100;
+  } catch {}
+
+  const availableBalance = Math.max(0, Math.round((totalBalance - reservedBalance) * 100) / 100);
+
+  if (totalBalance <= 0 || availableBalance + 0.0001 < requiredAmount) {
+    const reservedLine =
+      reservedBalance > 0 ? `\nঅন্যান্য অর্ডারে রিজার্ভ: <b>${reservedBalance.toLocaleString()} ${opCurr}</b>` : "";
+    return {
+      ok: false,
+      opCurr,
+      totalBalance,
+      reservedBalance,
+      availableBalance,
+      requiredAmount,
+      message:
+        `❌ <b>পর্যাপ্ত ব্যালেন্স নেই!</b>\n\n` +
+        `এই অর্ডারের জন্য প্রয়োজন: <b>${requiredAmount.toLocaleString()} ${opCurr}</b>\n` +
+        `মোট ব্যালেন্স: <b>${totalBalance.toLocaleString()} ${opCurr}</b>` +
+        reservedLine +
+        `\nঅ্যাভেইলেবল ব্যালেন্স: <b>${availableBalance.toLocaleString()} ${opCurr}</b>\n\n` +
+        `দয়া করে আগে আপনার ওয়ালেট রিফিল করুন, তারপর অর্ডার ক্লেইম করুন।`,
+    };
+  }
+
+  return {
+    ok: true,
+    opCurr,
+    totalBalance,
+    reservedBalance,
+    availableBalance,
+    requiredAmount,
+  };
+}
+
+const COUNTRY_ALIAS_GROUPS: Array<{ key: string; label: string; aliases: string[] }> = [
+  { key: "SA", label: "Saudi Arabia", aliases: ["SA", "SAR", "SAUDI", "KSA", "SAUDI ARABIA", "KINGDOM OF SAUDI ARABIA"] },
+  { key: "AE", label: "Dubai (UAE)", aliases: ["AE", "AED", "DUBAI", "UAE", "UNITED ARAB EMIRATES", "DUBAI (UAE)"] },
+  { key: "VN", label: "Vietnam", aliases: ["VN", "VND", "VIETNAM", "VIET NAM"] },
+  { key: "KW", label: "Kuwait", aliases: ["KW", "KWD", "KUWAIT"] },
+  { key: "JO", label: "Jordan", aliases: ["JO", "JOD", "JORDAN"] },
+  { key: "BN", label: "Brunei", aliases: ["BN", "BND", "BRUNEI", "BRUNAI", "BRUNEI DARUSSALAM"] },
+  { key: "AZ", label: "Azerbaijan", aliases: ["AZ", "AZN", "AZERBAIJAN"] },
+  { key: "MD", label: "Moldova", aliases: ["MD", "MDL", "MOLDOVA"] },
+  { key: "BA", label: "Bosnia & Herzegovina", aliases: ["BA", "BAM", "BOSNIA", "BOSNIA AND HERZEGOVINA", "BOSNIA & HERZEGOVINA"] },
+  { key: "OM", label: "Oman", aliases: ["OM", "OMR", "OMAN"] },
+  { key: "KG", label: "Kyrgyzstan", aliases: ["KG", "KGS", "KYRGYZ", "KYRGYZ REPUBLIC", "KYRGYZSTAN"] },
+  { key: "BD", label: "Bangladesh", aliases: ["BD", "BDT", "BANGLADESH", "BANGLADESHI TAKA"] },
+  { key: "IN", label: "India", aliases: ["IN", "INR", "INDIA", "BHARAT", "INDIAN RUPEE"] },
+  { key: "PK", label: "Pakistan", aliases: ["PK", "PKR", "PAKISTAN", "PAKISTANI RUPEE"] },
+  { key: "NP", label: "Nepal", aliases: ["NP", "NPR", "NEPAL", "NEPALESE RUPEE"] },
+  { key: "MY", label: "Malaysia", aliases: ["MY", "MYR", "MALAYSIA"] },
+  { key: "SG", label: "Singapore", aliases: ["SG", "SGD", "SINGAPORE"] },
+  { key: "QA", label: "Qatar", aliases: ["QA", "QAR", "QATAR"] },
+  { key: "BH", label: "Bahrain", aliases: ["BH", "BHD", "BAHRAIN"] },
+  { key: "US", label: "United States", aliases: ["US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"] },
+  { key: "GB", label: "United Kingdom", aliases: ["GB", "UK", "GBP", "UNITED KINGDOM", "BRITAIN", "ENGLAND"] },
+];
+
+function normalizeCountryServer(input?: string | null): { key: string; label: string } | null {
+  if (!input) return null;
+  const raw = String(input).trim();
+  if (!raw) return null;
+  const norm = raw.toUpperCase().replace(/\s+/g, " ");
+  if (norm === "GLOBAL" || norm === "UNKNOWN" || norm === "N/A" || norm === "NOT SET") {
+    return null;
+  }
+  const matched = COUNTRY_ALIAS_GROUPS.find((g) => g.aliases.includes(norm));
+  if (matched) return { key: matched.key, label: matched.label };
+  return { key: norm, label: raw };
+}
+
+export async function checkOperatorCountryMatchForTx(
+  supabase: any,
+  subAdmin: any,
+  tx: any
+): Promise<{
+  ok: boolean;
+  skipped?: boolean;
+  operatorCountry?: string;
+  userCountry?: string;
+  message?: string;
+}> {
+  const txType = String(tx?.type || "").toLowerCase();
+  if (txType !== "add_money" && txType !== "deposit") {
+    return { ok: true, skipped: true };
+  }
+
+  const opRawCountry =
+    subAdmin?.current_country ||
+    subAdmin?.currentCountry ||
+    subAdmin?.country_code ||
+    subAdmin?.countryCode ||
+    subAdmin?.country ||
+    "";
+  const opNorm = normalizeCountryServer(opRawCountry);
+
+  if (!opNorm) {
+    return {
+      ok: false,
+      operatorCountry: "Not Set",
+      message:
+        `❌ <b>Current Country সেট করা নেই!</b>\n\n` +
+        `Add Money অর্ডার ক্লেইম করার আগে অ্যাডমিনকে দিয়ে আপনার প্রোফাইলে <b>Current Country</b> সেট করে নিন।`,
+    };
+  }
+
+  let userRawCountry = "";
+  const userUid = tx?.uid || tx?.user_id || tx?.userId;
+  if (userUid) {
+    try {
+      const { data: userRow, error: userErr } = await supabase
+        .from("users")
+        .select("uid, country, country_code, currency, kyc_data")
+        .eq("uid", userUid)
+        .maybeSingle();
+
+      if (!userErr && userRow) {
+        userRawCountry =
+          userRow?.country_code ||
+          userRow?.country ||
+          userRow?.kyc_data?.countryCode ||
+          userRow?.kyc_data?.country_code ||
+          userRow?.kyc_data?.country ||
+          "";
+      } else {
+        const { data: fallbackUser } = await supabase
+          .from("users")
+          .select("uid, kyc_data")
+          .eq("uid", userUid)
+          .maybeSingle();
+        userRawCountry =
+          fallbackUser?.kyc_data?.countryCode ||
+          fallbackUser?.kyc_data?.country_code ||
+          fallbackUser?.kyc_data?.country ||
+          "";
+      }
+    } catch {}
+  }
+
+  const txFallbackCountry =
+    userRawCountry ||
+    tx?.country_code ||
+    tx?.countryCode ||
+    tx?.country ||
+    tx?.target_country ||
+    tx?.currency ||
+    tx?.source_currency ||
+    tx?.sourceCurrency ||
+    "";
+  const userNorm = normalizeCountryServer(txFallbackCountry);
+
+  if (!userNorm) {
+    return {
+      ok: false,
+      operatorCountry: opNorm.label,
+      userCountry: "Unknown",
+      message:
+        `❌ <b>ইউজারের দেশ পাওয়া যায়নি!</b>\n\n` +
+        `ইউজারের বর্তমান দেশ (Country) যাচাই করা যায়নি, তাই এই Add Money অর্ডার ক্লেইম করা যাবে না।`,
+    };
+  }
+
+  if (opNorm.key !== userNorm.key) {
+    return {
+      ok: false,
+      operatorCountry: opNorm.label,
+      userCountry: userNorm.label,
+      message:
+        `❌ <b>দেশ মিলেনি (Country Mismatch)!</b>\n\n` +
+        `ইউজারের দেশ: <b>${escapeHtml(userNorm.label)}</b>\n` +
+        `আপনার বর্তমান দেশ: <b>${escapeHtml(opNorm.label)}</b>\n\n` +
+        `Add Money অর্ডারে ইউজার ও অপারেটরের বর্তমান দেশ এক না হলে অর্ডার ক্লেইম বা অ্যাক্সেপ্ট করা যাবে না।`,
+    };
+  }
+
+  return {
+    ok: true,
+    operatorCountry: opNorm.label,
+    userCountry: userNorm.label,
+  };
+}

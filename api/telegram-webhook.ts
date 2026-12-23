@@ -1,6 +1,6 @@
 import { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient } from '@supabase/supabase-js';
-import { getTelegramConfig } from './_lib/telegramHelper.js';
+import { getTelegramConfig, checkOperatorBalanceForTx, checkOperatorCountryMatchForTx } from './_lib/telegramHelper.js';
 import { acceptRingForResponder } from './_lib/supportAiHandler.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -149,6 +149,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           console.log(`🚫 Access Denied: ${subAdmin.username} attempted to claim service ${txType}`);
           await sendMsg(TELEGRAM_BOT_TOKEN, cb.from.id, `❌ <b>নিষেধাজ্ঞা:</b> আপনি ${txType.replace('_', ' ').toUpperCase()} অর্ডার ক্লেইম করার জন্য অনুমোদিত নন।`);
           return res.status(200).json({ success: false, reason: 'unallowed_service' });
+        }
+
+        // Same-country validation BEFORE claiming Add Money / Deposit orders
+        const countryCheck = await checkOperatorCountryMatchForTx(supabase, subAdmin, tx);
+        if (!countryCheck.ok) {
+          console.log(`🌍 Country mismatch: ${subAdmin.username} (${countryCheck.operatorCountry}) vs tx (${countryCheck.userCountry})`);
+          await sendMsg(TELEGRAM_BOT_TOKEN, cb.from.id, countryCheck.message || '❌ ইউজার ও অপারেটরের বর্তমান দেশ এক না হলে Add Money অর্ডার ক্লেইম করা যাবে না।');
+          return res.status(200).json({ success: false, reason: 'country_mismatch' });
+        }
+
+        // Balance validation BEFORE claiming so underfunded operators cannot lock orders or accept user funds
+        const balCheck = await checkOperatorBalanceForTx(supabase, subAdmin, tx);
+        if (!balCheck.ok) {
+          console.log(`💰 Insufficient balance: ${subAdmin.username} needs ${balCheck.requiredAmount} ${balCheck.opCurr}, available ${balCheck.availableBalance}`);
+          await sendMsg(TELEGRAM_BOT_TOKEN, cb.from.id, balCheck.message || '❌ পর্যাপ্ত ব্যালেন্স নেই! দয়া করে আগে ওয়ালেট রিফিল করুন।');
+          return res.status(200).json({ success: false, reason: 'insufficient_balance' });
         }
 
         // Update database with assignment details

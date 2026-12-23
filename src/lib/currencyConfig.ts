@@ -177,19 +177,54 @@ export const SENDER_CURRENCY_CODES = SENDER_COUNTRIES.map((c) => c.currency);
 
 export function getCountryByCodeOrName(input?: string | null): SupportedCountry | undefined {
   if (!input) return undefined;
-  const norm = String(input).trim().toUpperCase();
+  const norm = String(input).trim().toUpperCase().replace(/\s+/g, ' ');
   return SENDER_COUNTRIES.find(
     (c) =>
       c.code.toUpperCase() === norm ||
       c.name.toUpperCase() === norm ||
       c.currency.toUpperCase() === norm ||
-      (norm === 'DUBAI' && c.code === 'AE') ||
-      (norm === 'UAE' && c.code === 'AE') ||
-      (norm === 'SAUDI' && c.code === 'SA') ||
-      (norm === 'BOSNIA' && c.code === 'BA') ||
-      (norm === 'BRUNAI' && c.code === 'BN') ||
-      ((norm === 'KYRGYZ' || norm === 'KYRGYZ REPUBLIC') && c.code === 'KG')
+      ((norm === 'DUBAI' || norm === 'UAE' || norm === 'UNITED ARAB EMIRATES' || norm === 'DUBAI (UAE)') && c.code === 'AE') ||
+      ((norm === 'SAUDI' || norm === 'KSA' || norm === 'KINGDOM OF SAUDI ARABIA') && c.code === 'SA') ||
+      ((norm === 'VIET NAM' || norm === 'VIETNAM') && c.code === 'VN') ||
+      ((norm === 'BOSNIA' || norm === 'BOSNIA AND HERZEGOVINA' || norm === 'BOSNIA & HERZEGOVINA') && c.code === 'BA') ||
+      ((norm === 'BRUNAI' || norm === 'BRUNEI DARUSSALAM') && c.code === 'BN') ||
+      ((norm === 'KYRGYZ' || norm === 'KYRGYZ REPUBLIC' || norm === 'KYRGYZSTAN') && c.code === 'KG')
   );
+}
+
+const EXTRA_COUNTRY_ALIASES: Array<{ key: string; label: string; aliases: string[] }> = [
+  { key: 'BD', label: 'Bangladesh', aliases: ['BD', 'BDT', 'BANGLADESH', 'BANGLADESHI TAKA'] },
+  { key: 'IN', label: 'India', aliases: ['IN', 'INR', 'INDIA', 'BHARAT', 'INDIAN RUPEE'] },
+  { key: 'PK', label: 'Pakistan', aliases: ['PK', 'PKR', 'PAKISTAN', 'PAKISTANI RUPEE'] },
+  { key: 'NP', label: 'Nepal', aliases: ['NP', 'NPR', 'NEPAL', 'NEPALESE RUPEE'] },
+  { key: 'MY', label: 'Malaysia', aliases: ['MY', 'MYR', 'MALAYSIA'] },
+  { key: 'SG', label: 'Singapore', aliases: ['SG', 'SGD', 'SINGAPORE'] },
+  { key: 'QA', label: 'Qatar', aliases: ['QA', 'QAR', 'QATAR'] },
+  { key: 'BH', label: 'Bahrain', aliases: ['BH', 'BHD', 'BAHRAIN'] },
+  { key: 'US', label: 'United States', aliases: ['US', 'USA', 'UNITED STATES', 'UNITED STATES OF AMERICA'] },
+  { key: 'GB', label: 'United Kingdom', aliases: ['GB', 'UK', 'GBP', 'UNITED KINGDOM', 'BRITAIN', 'ENGLAND'] },
+];
+
+export function normalizeCountryIdentity(input?: string | null): { key: string; label: string } | null {
+  if (!input) return null;
+  const raw = String(input).trim();
+  if (!raw) return null;
+  const norm = raw.toUpperCase().replace(/\s+/g, ' ');
+  if (norm === 'GLOBAL' || norm === 'UNKNOWN' || norm === 'N/A' || norm === 'NOT SET') {
+    return null;
+  }
+
+  const supported = getCountryByCodeOrName(norm);
+  if (supported) {
+    return { key: supported.code.toUpperCase(), label: supported.name };
+  }
+
+  const extra = EXTRA_COUNTRY_ALIASES.find((entry) => entry.aliases.includes(norm));
+  if (extra) {
+    return { key: extra.key, label: extra.label };
+  }
+
+  return { key: norm, label: raw };
 }
 
 export function getCountryByCurrency(currency?: string | null): SupportedCountry {

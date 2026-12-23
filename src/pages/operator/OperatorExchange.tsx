@@ -127,7 +127,7 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
         setIsAcceptConfirmOpen(false);
         setIsStartConfirmOpen(true);
       } else {
-        toast.error(res.message || 'Failed to claim order', { id: 'accept' });
+        toast.error(res.message || 'Failed to claim order', { id: 'accept', duration: 6000 });
         setIsAcceptConfirmOpen(false);
       }
       
