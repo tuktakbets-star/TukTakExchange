@@ -165,7 +165,7 @@ export default function Messages() {
     if (!profile?.uid) return;
     setAiThinking(true);
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 18_000);
+    const timeoutId = setTimeout(() => controller.abort(), 36_000);
     try {
       const accessToken = await getFreshSupabaseAccessToken();
       const headers = await getFreshAuthHeaders(undefined, accessToken);
@@ -570,6 +570,19 @@ export default function Messages() {
 
       {/* Input Area */}
       <div className="p-3.5 sm:p-5 bg-slate-900/70 border-t border-white/10 shrink-0">
+        {isHumanConnected && (
+          <div className="mb-2.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between gap-2 text-[11px] text-emerald-300">
+            <span className="truncate">লাইভ এজেন্ট যুক্ত আছেন — আবার TukTak AI চালু করতে “সমাধান হয়েছে” চাপুন।</span>
+            <button
+              type="button"
+              disabled={ringingBusy}
+              onClick={() => handleRingAction('resolve')}
+              className="font-semibold underline shrink-0 hover:text-emerald-200"
+            >
+              AI চালু করুন
+            </button>
+          </div>
+        )}
         <form onSubmit={(e) => handleSendMessage(e)} className="flex flex-col gap-2.5">
           <div className="flex items-center gap-1">
             <input

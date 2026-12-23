@@ -1,6 +1,14 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { GoogleGenAI } from "@google/genai";
 import crypto from "crypto";
+import { getTelegramConfig, getTelegramTokenCandidates } from "./telegramHelper.js";
+
+function escapeTgHtml(raw: unknown): string {
+  return String(raw ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
 
 export interface SupportRingRecord {
   id: string;
@@ -273,39 +281,44 @@ async function ensureChatAndAddMessage(
 }
 
 function getTelegramTokenAndGroup() {
-  const token = (
-    process.env.TUKTAK_TELEGRAM_BOT_TOKEN ||
-    process.env.TELEGRAM_BOT_TOKEN ||
-    ""
-  )
-    .trim()
-    .replace(/^['":\s]+|['"\s]+$/g, "");
-  const defaultChatId = (process.env.TELEGRAM_CHAT_ID || "").trim().replace(/^['"]|['"]$/g, "");
+  const { token, chatId: defaultChatId } = getTelegramConfig();
   return { token, defaultChatId };
 }
 
 async function lockTelegramRingMessages(ring: SupportRingRecord, answeredByName: string) {
-  const { token } = getTelegramTokenAndGroup();
+  const candidates = getTelegramTokenCandidates();
   const alerts = Array.isArray(ring.telegramAlerts) ? ring.telegramAlerts : [];
-  if (!token || alerts.length === 0) return;
+  if (candidates.length === 0 || alerts.length === 0) return;
 
   await Promise.all(
     alerts.map(async (al) => {
-      try {
-        const lockedText =
-          `${al.text}\n\n✅ <b>ক্লেইম করেছেন:</b> ${answeredByName}\n🔒 <i>অন্য অপারেটরদের আর ঢোকার প্রয়োজন নেই।</i>`;
-        await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: al.chatId,
-            message_id: al.messageId,
-            text: lockedText,
-            parse_mode: "HTML",
-            disable_web_page_preview: true,
-          }),
-        });
-      } catch {}
+      const lockedText =
+        `${al.text}\n\n✅ <b>ক্লেইম করেছেন:</b> ${escapeTgHtml(answeredByName)}\n🔒 <i>অন্য অপারেটরদের আর ঢোকার প্রয়োজন নেই।</i>`;
+      for (const candidate of candidates) {
+        try {
+          const tgRes = await fetch(`https://api.telegram.org/bot${candidate.token}/editMessageText`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: al.chatId,
+              message_id: al.messageId,
+              text: lockedText,
+              parse_mode: "HTML",
+              disable_web_page_preview: true,
+            }),
+          });
+          const tgJson: any = await tgRes.json().catch(() => null);
+          if (tgJson?.ok) break;
+          if (tgRes.status === 401 || /unauthorized/i.test(String(tgJson?.description || ""))) {
+            continue;
+          }
+          console.warn(`⚠️ Support Telegram lock failed (${al.chatId}):`, tgJson?.description || tgRes.status);
+          break;
+        } catch (e: any) {
+          console.warn(`⚠️ Support Telegram lock error (${al.chatId}):`, e?.message || e);
+          break;
+        }
+      }
     })
   );
 }
@@ -314,11 +327,20 @@ async function dispatchSupportTelegramAlert(
   supabase: SupabaseClient,
   ring: SupportRingRecord
 ) {
-  const { token, defaultChatId } = getTelegramTokenAndGroup();
-  if (!token) return;
+  const candidates = getTelegramTokenCandidates();
+  const { defaultChatId } = getTelegramTokenAndGroup();
+  if (candidates.length === 0) {
+    console.warn("⚠️ Support Telegram alert skipped: No bot token configured.");
+    return;
+  }
 
   try {
     const targetChatIds = new Set<string>();
+    // Always notify the main Telegram group so calls never go unnoticed
+    if (defaultChatId) {
+      targetChatIds.add(defaultChatId);
+    }
+
     if (ring.targetRole === "operator") {
       if (ring.targetSubAdminId) {
         const { data: op } = await supabase
@@ -338,38 +360,42 @@ async function dispatchSupportTelegramAlert(
           if (o?.telegram_id) targetChatIds.add(String(o.telegram_id));
         });
       }
-      if (targetChatIds.size === 0 && defaultChatId) {
-        targetChatIds.add(defaultChatId);
-      } else if (defaultChatId && !ring.targetSubAdminId) {
-        targetChatIds.add(defaultChatId);
-      }
-    } else if (defaultChatId) {
-      targetChatIds.add(defaultChatId);
     }
 
-    if (targetChatIds.size === 0) return;
+    if (targetChatIds.size === 0) {
+      console.warn("⚠️ Support Telegram alert skipped: No target chat_id available.");
+      return;
+    }
 
     const roleText = ring.targetRole === "operator" ? "Sub-Agent (Operator)" : "Admin Agent";
     const eligibleLine =
       ring.targetRole === "operator"
         ? ring.targetSubAdminId
-          ? `🎯 <b>নির্ধারিত অপারেটর:</b> ${ring.targetSubAdminName || "Assigned"}\n`
+          ? `🎯 <b>নির্ধারিত অপারেটর:</b> ${escapeTgHtml(ring.targetSubAdminName || "Assigned")}\n`
           : ring.candidateOperatorNames?.length
-          ? `👥 <b>যোগ্য অপারেটর (${ring.candidateOperatorNames.length}):</b> ${ring.candidateOperatorNames.join(", ")}\n`
+          ? `👥 <b>যোগ্য অপারেটর (${ring.candidateOperatorNames.length}):</b> ${escapeTgHtml(ring.candidateOperatorNames.join(", "))}\n`
           : ""
         : "";
 
     const msg =
       `🔔 <b>Support Ring Alert (${roleText})</b>\n\n` +
-      `👤 <b>User:</b> ${ring.userName}\n` +
+      `👤 <b>User:</b> ${escapeTgHtml(ring.userName)}\n` +
       eligibleLine +
-      `📌 <b>Issue:</b> ${ring.issueTitle}\n` +
-      `📂 <b>Category:</b> ${ring.serviceCategory}\n` +
-      `📝 <b>Details:</b> ${ring.issueSummary}\n` +
-      (ring.relatedTxSummary ? `🧾 <b>Order:</b> ${ring.relatedTxSummary}\n` : "") +
-      `\n⚡ নিচের বাটনে চাপুন বা Operator App থেকে রিসিভ করুন (যিনি আগে ক্লেইম করবেন তিনিই সমাধান করবেন)।`;
+      `📌 <b>Issue:</b> ${escapeTgHtml(ring.issueTitle)}\n` +
+      `📂 <b>Category:</b> ${escapeTgHtml(ring.serviceCategory)}\n` +
+      `📝 <b>Details:</b> ${escapeTgHtml(ring.issueSummary)}\n` +
+      (ring.relatedTxSummary ? `🧾 <b>Order:</b> ${escapeTgHtml(ring.relatedTxSummary)}\n` : "") +
+      `\n⚡ নিচের বাটনে চাপুন বা ${ring.targetRole === "operator" ? "Operator" : "Admin"} App থেকে রিসিভ করুন (যিনি আগে ক্লেইম করবেন তিনিই সমাধান করবেন)।`;
 
-    const appUrl = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
+    const plainMsg =
+      `Support Ring Alert (${roleText})\n\n` +
+      `User: ${ring.userName}\n` +
+      `Issue: ${ring.issueTitle}\n` +
+      `Category: ${ring.serviceCategory}\n` +
+      `Details: ${ring.issueSummary}\n` +
+      (ring.relatedTxSummary ? `Order: ${ring.relatedTxSummary}\n` : "");
+
+    const appUrl = (process.env.APP_URL || "https://tuktakexchange.vercel.app").trim().replace(/\/+$/, "");
     const inlineButtons: any[][] = [];
     if (ring.targetRole === "operator") {
       inlineButtons.push([
@@ -386,27 +412,58 @@ async function dispatchSupportTelegramAlert(
 
     const sentAlerts: Array<{ chatId: string; messageId: number; text: string }> = [];
     for (const chatId of targetChatIds) {
-      try {
-        const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: chatId,
-            text: msg,
-            parse_mode: "HTML",
-            disable_web_page_preview: true,
-            ...(inlineButtons.length > 0 ? { reply_markup: { inline_keyboard: inlineButtons } } : {}),
-          }),
-        });
-        const tgJson = await tgRes.json().catch(() => null);
-        if (tgJson?.ok && tgJson?.result?.message_id) {
-          sentAlerts.push({
-            chatId: String(chatId),
-            messageId: Number(tgJson.result.message_id),
-            text: msg,
+      let delivered = false;
+      for (const candidate of candidates) {
+        try {
+          const tgRes = await fetch(`https://api.telegram.org/bot${candidate.token}/sendMessage`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: chatId,
+              text: msg,
+              parse_mode: "HTML",
+              disable_web_page_preview: true,
+              ...(inlineButtons.length > 0 ? { reply_markup: { inline_keyboard: inlineButtons } } : {}),
+            }),
           });
+          let tgJson: any = await tgRes.json().catch(() => null);
+
+          if (!tgJson?.ok && /parse|entity|button|callback|markup/i.test(String(tgJson?.description || ""))) {
+            const retryRes = await fetch(`https://api.telegram.org/bot${candidate.token}/sendMessage`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                chat_id: chatId,
+                text: plainMsg,
+                disable_web_page_preview: true,
+              }),
+            });
+            tgJson = await retryRes.json().catch(() => null);
+          }
+
+          if (tgJson?.ok && tgJson?.result?.message_id) {
+            sentAlerts.push({
+              chatId: String(chatId),
+              messageId: Number(tgJson.result.message_id),
+              text: msg,
+            });
+            delivered = true;
+            break;
+          }
+
+          if (tgRes.status === 401 || /unauthorized/i.test(String(tgJson?.description || ""))) {
+            continue;
+          }
+          console.warn(`⚠️ Support Telegram send failed (${chatId}, ${candidate.name}):`, tgJson?.description || tgRes.status);
+          break;
+        } catch (sendErr: any) {
+          console.warn(`⚠️ Support Telegram fetch error (${chatId}):`, sendErr?.message || sendErr);
+          break;
         }
-      } catch {}
+      }
+      if (!delivered) {
+        console.warn(`⚠️ Support Telegram alert could not be delivered to ${chatId}.`);
+      }
     }
 
     if (sentAlerts.length > 0) {
@@ -476,30 +533,34 @@ async function createEscalationRing(
         .eq("status", "active");
 
       const ops = activeOps || [];
-      const matchingOps = ops.filter((op: any) => {
-        const svcs = Array.isArray(op.allowed_services) ? op.allowed_services : [];
-        return svcs.length === 0 || svcs.includes(params.serviceCategory);
-      });
+      const matchingOps =
+        !params.serviceCategory || params.serviceCategory === "general"
+          ? ops
+          : ops.filter((op: any) => {
+              const svcs = Array.isArray(op.allowed_services) ? op.allowed_services : [];
+              return svcs.length === 0 || svcs.includes(params.serviceCategory);
+            });
 
-      // Prefer On-Duty (is_online === true) matching operators first; fall back to all matching if none marked online
-      const onlineMatching = matchingOps.filter((op: any) => op.is_online === true);
-      const pool = onlineMatching.length > 0 ? onlineMatching : matchingOps;
+      // Fallback to all active operators if service-specific filter finds none (never silently divert to admin when operators exist)
+      const eligibleOps = matchingOps.length > 0 ? matchingOps : ops;
 
-      if (pool.length === 0 && ops.length === 0) {
-        // No active sub-admins available, escalate directly to Admin
+      // Prefer On-Duty (is_online === true) eligible operators first; fall back to all eligible if none marked online
+      const onlineMatching = eligibleOps.filter((op: any) => op.is_online === true);
+      const pool = onlineMatching.length > 0 ? onlineMatching : eligibleOps;
+
+      if (pool.length === 0) {
+        // No active sub-admins exist at all, escalate directly to Admin
         targetRole = "admin";
       } else if (pool.length === 1) {
         targetSubAdminId = String(pool[0].id);
         targetSubAdminName = pool[0].full_name || pool[0].username;
         candidateOperatorIds = [String(pool[0].id)];
         candidateOperatorNames = [targetSubAdminName || "Operator"];
-      } else if (pool.length > 1) {
+      } else {
         targetSubAdminId = null;
         targetSubAdminName = `${pool.length} Online Sub-Agents`;
         candidateOperatorIds = pool.map((op: any) => String(op.id));
         candidateOperatorNames = pool.map((op: any) => String(op.full_name || op.username));
-      } else {
-        targetRole = "admin";
       }
     }
   }
@@ -587,7 +648,7 @@ async function createEscalationRing(
     });
   } catch {}
 
-  void dispatchSupportTelegramAlert(supabase, newRing);
+  await dispatchSupportTelegramAlert(supabase, newRing);
 
   return newRing;
 }
@@ -656,7 +717,7 @@ export async function acceptRingForResponder(
     }
   );
 
-  void lockTelegramRingMessages(ring, params.responderName);
+  await lockTelegramRingMessages(ring, params.responderName);
   return { ok: true, status: 200, ring: updatedRing };
 }
 
@@ -1000,7 +1061,7 @@ export async function handleSupportAiRequest(req: any, res: any) {
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
-        timeout: 20_000,
+        timeout: 25_000,
         headers: {
           "User-Agent": "aistudio-build",
         },
@@ -1009,8 +1070,8 @@ export async function handleSupportAiRequest(req: any, res: any) {
 
     const recentTranscript = Array.isArray(history)
       ? history
-          .slice(-10)
-          .map((m: any) => `[${m.senderRole || "user"}]: ${m.text || ""}`)
+          .slice(-6)
+          .map((m: any) => `[${m.senderRole || "user"}]: ${String(m.text || "").slice(0, 240)}`)
           .join("\n")
       : "";
 
@@ -1038,47 +1099,43 @@ STRICT NON-ESCALATION RULE (DO NOT BOTHER ADMIN OR OPERATOR):
    - serviceCategory = "general"
    (Example: "SAR rate koto?", "100 VND te koto BDT?", "fee koto?", "telegram link dao", "facebook page ki?", "kivabe টাকা পাঠাবো?", "rate jana normal bisoy admin kno?", "amr balance koto?", "amr last order ki status?")
 3. ONLY set needsEscalation = true when a HUMAN genuinely must take action:
-   - targetRole = "operator" (Sub-Agent): stuck/delayed/unanswered/failed/wrong-amount add_money, cash_in, exchange, withdraw, or recharge order (paid but not credited, no response).
-   - targetRole = "admin" (Main Agent): KYC rejected/blocked, account suspended/locked, balance mismatch/missing money, refund dispute, complaint about an operator, security issue, or user explicitly demanding to talk to an Admin.
-4. When needsEscalation = true, briefly state in Bengali that you are attaching the issue details and ringing the Sub-Agent or Admin Agent right now, and write a concise issueTitle + informative issueSummary.
+   - targetRole = "operator" (Sub-Agent): stuck/delayed/unanswered/failed/wrong-amount add_money, cash_in, exchange, withdraw, or recharge order (paid but not credited, no response), OR when the user explicitly asks to talk to/call an operator, sub-agent, or agent (অপারেটর / সাব-এজেন্ট).
+   - targetRole = "admin" (Main Agent): KYC rejected/blocked, account suspended/locked, balance mismatch/missing money, refund dispute, complaint about an operator, security issue, or user explicitly demanding to talk to the Main Admin (অ্যাডমিন).
+4. When needsEscalation = true, briefly state in Bengali that you are attaching the issue details and ringing the Sub-Agent (অপারেটর) or Admin Agent right now, and write a concise issueTitle + informative issueSummary.
 5. Set relatedTxId to an exact transaction id from Recent Transactions if applicable, or empty string "" if none matches.`;
 
-    const promptInput = `LIVE APP DATA (Real-time from database):
-USD Base Rates (1 USD / 1 TC = X Currency): ${JSON.stringify(liveUsdRates)}
-Direct Cross-Rates (1 FROM = X TO): ${JSON.stringify(liveCrossRates)}
-Service Fees:
-- Exchange Fee Tiers: ${formatFeeTiersCompact(serviceFees.exchange)}
-- Withdraw/Send Fee Tiers: ${formatFeeTiersCompact(serviceFees.withdraw)}
-- Recharge Fee Tiers: ${formatFeeTiersCompact(serviceFees.recharge)}
-- Legacy Transfer Fee: ${globalSettings.transferFee || "N/A"} | Legacy Withdrawal Fee: ${globalSettings.withdrawalFee || "N/A"}
-- Pair Fee Overrides: ${pairFeeOverrides.length > 0 ? JSON.stringify(pairFeeOverrides) : "None"}
-Official Support Contacts:
-- Support Email: ${liveContacts.supportEmail || "Not configured"}
-- Facebook: ${liveContacts.facebook || "Not configured"}
-- Telegram: ${liveContacts.telegram || "Not configured"}
-- WhatsApp: ${liveContacts.whatsapp || "Not configured"}
-- Community Group: ${liveContacts.communityGroup || "Not configured"}
-Active Payment Methods (names only): ${JSON.stringify(activeMethodsByCountry)}
+    const compactTxs = txContext.slice(0, 5).map((t: any) => ({
+      id: t.id,
+      type: t.type,
+      status: t.status,
+      amt: t.amount,
+      cur: t.currency,
+      src: t.sourceAmount ? `${t.sourceAmount} ${t.sourceCurrency || ""}`.trim() : undefined,
+      dst: t.targetAmount ? `${t.targetAmount} ${t.targetCurrency || ""}`.trim() : undefined,
+      method: t.method || undefined,
+    }));
 
-User Profile:
-Name: ${userName}
-Account #: ${userProfile?.account_number || "N/A"}
-KYC Status: ${userProfile?.kyc_status || "none"}
-Account Status: ${userProfile?.status || "active"}
-Country: ${userCountry || "N/A"}
-Wallets: ${JSON.stringify((wallets || []).map((w: any) => ({ currency: w.currency, balance: w.balance, pendingLocked: w.pending_locked })))}
-Recent Transactions: ${JSON.stringify(txContext)}
+    const promptInput = `LIVE APP DATA:
+USD Base Rates (1 TC/USD = X): ${JSON.stringify(liveUsdRates)}
+Cross-Rates (1 FROM = X BDT): ${JSON.stringify(Object.fromEntries(Object.entries(liveCrossRates).map(([k, v]) => [k, v.BDT])))}
+Fees: Exchange=[${formatFeeTiersCompact(serviceFees.exchange)}], Withdraw=[${formatFeeTiersCompact(serviceFees.withdraw)}], Recharge=[${formatFeeTiersCompact(serviceFees.recharge)}]${pairFeeOverrides.length > 0 ? `, Overrides=${JSON.stringify(pairFeeOverrides)}` : ""}
+Contacts: Email=${liveContacts.supportEmail || "N/A"}, FB=${liveContacts.facebook || "N/A"}, TG=${liveContacts.telegram || "N/A"}, WA=${liveContacts.whatsapp || "N/A"}, Group=${liveContacts.communityGroup || "N/A"}
+Methods: ${JSON.stringify(activeMethodsByCountry)}
 
-Recent Conversation:
+User: ${userName} | #${userProfile?.account_number || "N/A"} | KYC:${userProfile?.kyc_status || "none"} | Status:${userProfile?.status || "active"} | Country:${userCountry || "N/A"}
+Wallets: ${JSON.stringify((wallets || []).map((w: any) => ({ c: w.currency, b: w.balance, p: w.pending_locked })))}
+Recent Txs: ${JSON.stringify(compactTxs)}
+
+History:
 ${recentTranscript || "(None)"}
 
-Latest User Message:
+User Message:
 ${userMessage}`;
 
-    const attempts: Array<{ model: string; thinkingLevel: "minimal" | "low"; timeoutMs: number }> = [
-      { model: "gemini-3.5-flash-lite", thinkingLevel: "minimal", timeoutMs: 12_000 },
-      { model: "gemini-3.5-flash-lite", thinkingLevel: "minimal", timeoutMs: 18_000 },
-      { model: "gemini-helium", thinkingLevel: "minimal", timeoutMs: 18_000 },
+    const attempts: Array<{ model: string; timeoutMs: number }> = [
+      { model: "gemini-3.5-flash-lite", timeoutMs: 15_000 },
+      { model: "gemini-3.5-flash-lite", timeoutMs: 15_000 },
+      { model: "gemini-helium", timeoutMs: 22_000 },
     ];
 
     let lastGeminiErr: any = null;
@@ -1095,9 +1152,6 @@ ${userMessage}`;
             model: cfg.model,
             input: promptInput,
             system_instruction: systemInstruction,
-            generation_config: {
-              thinking_level: cfg.thinkingLevel,
-            },
             store: false,
             response_format: {
               type: "text",
@@ -1196,16 +1250,28 @@ ${userMessage}`;
     // Server-side guard: never ring Admin/Operator for minor general/info queries
     const lowerUserMsg = userMessage.toLowerCase();
     const userExplicitlyAskedHuman =
-      /\b(agent|operator|admin|human|support team|manush|call|ring|live chat)\b/i.test(lowerUserMsg) &&
+      /\b(agent|operator|opperattor|oparetor|admin|human|support team|manush|call|ring|live chat)\b/i.test(lowerUserMsg) &&
       !/\b(admin kno|admin keno|operator kno|operator keno|dake kno|dake keno|call kno|normal bisoy)\b/i.test(
         lowerUserMsg
       );
-    const isMetaComplaintAboutAdmin =
-      /(admin|অ্যাডমিন|এডমিন).*(kno|keno|কেন|কনো|birokto|বিরক্ত|normal|সাধারণ)/i.test(userMessage);
+    const isMetaComplaintAboutRole =
+      /(admin|operator|opperattor|oparetor|অ্যাডমিন|এডমিন|অপারেটর).*(kno|keno|কেন|কনো|birokto|বিরক্ত|normal|সাধারণ)/i.test(
+        userMessage
+      );
+    const userAskedOperator =
+      /(operator|opperattor|oparetor|sub.?agent|অপারেটর|সাব.?এজেন্ট)/i.test(userMessage) &&
+      !/(admin|অ্যাডমিন|এডমিন)/i.test(userMessage) &&
+      !isMetaComplaintAboutRole;
 
-    if (
+    if (userAskedOperator) {
+      aiDecision.needsEscalation = true;
+      aiDecision.targetRole = "operator";
+      aiDecision.canSolve = false;
+      if (!aiDecision.issueTitle) aiDecision.issueTitle = "অপারেটর সহায়তার অনুরোধ";
+      if (!aiDecision.issueSummary) aiDecision.issueSummary = userMessage;
+    } else if (
       aiDecision.needsEscalation &&
-      (isMetaComplaintAboutAdmin ||
+      (isMetaComplaintAboutRole ||
         (aiDecision.serviceCategory === "general" &&
           aiDecision.targetRole === "admin" &&
           !userExplicitlyAskedHuman))
@@ -1250,6 +1316,16 @@ ${userMessage}`;
         urgency: aiDecision.urgency || "normal",
         recentTxs: txList,
       });
+
+      if (createdRing.targetRole === "operator" && /(অ্যাডমিন|এডমিন|admin)/i.test(aiDecision.reply)) {
+        aiDecision.reply =
+          "আপনার অনুরোধটি সাব-এজেন্ট (অপারেটর)-দের কাছে পাঠানো হয়েছে এবং টেলিগ্রাম গ্রুপে কল-অ্যাক্সেপ্ট অ্যালার্ট দেওয়া হয়েছে। অনুগ্রহ করে একটু অপেক্ষা করুন।";
+      } else if (userAskedOperator && !/(রিং|পাঠানো|অপেক্ষা)/i.test(aiDecision.reply)) {
+        aiDecision.reply =
+          createdRing.targetRole === "operator"
+            ? "আপনার অনুরোধটি সাব-এজেন্ট (অপারেটর)-এর কাছে পাঠানো হয়েছে এবং রিং করা হচ্ছে। অনুগ্রহ করে একটু অপেক্ষা করুন।"
+            : "বর্তমানে কোনো সক্রিয় অপারেটর না থাকায় আপনার অনুরোধটি অ্যাডমিন এজেন্টের কাছে পাঠানো হয়েছে। অনুগ্রহ করে একটু অপেক্ষা করুন।";
+      }
     }
 
     // Save AI reply into chat_messages so the full thread stays synced across User, Operator, and Admin
@@ -1381,7 +1457,7 @@ export async function handleSupportRingRequest(req: any, res: any) {
         }
       );
 
-      void dispatchSupportTelegramAlert(supabase, updatedRing);
+      await dispatchSupportTelegramAlert(supabase, updatedRing);
       return res.status(200).json({ success: true, ring: updatedRing });
     }
 

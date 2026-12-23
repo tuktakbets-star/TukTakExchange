@@ -721,14 +721,38 @@ export const supabaseService = {
       }
       const createdId = result[0][pkName];
 
-      // Auto-trigger Telegram group notification for new orders (deduplicated server-side by txId)
-      if (table === 'transactions' && createdId) {
-        const txType = String(data?.type || '').toLowerCase();
-        const txStatus = String(data?.status || 'pending').toLowerCase();
-        const isOrderType = ['deposit', 'add_money', 'cash_in', 'exchange', 'withdraw', 'recharge'].includes(txType);
-        const isInitialPending = ['pending', 'waiting_payment_info'].includes(txStatus);
-        if (isOrderType && isInitialPending) {
-          void this.sendTelegramNotification({ ...data, id: createdId });
+      // Auto-trigger Telegram group notifications (deduplicated server-side by eventType + ID)
+      if (createdId) {
+        if (table === 'transactions') {
+          const txType = String(data?.type || '').toLowerCase();
+          const txStatus = String(data?.status || 'pending').toLowerCase();
+          const isOrderType = [
+            'deposit',
+            'add_money',
+            'cash_in',
+            'cashin',
+            'cash_out',
+            'send_money',
+            'exchange',
+            'withdraw',
+            'recharge',
+          ].includes(txType);
+          const isInitialPending = ['pending', 'waiting_payment_info'].includes(txStatus);
+          if (isOrderType && isInitialPending) {
+            void this.sendTelegramNotification({ ...data, id: createdId, eventType: 'order' });
+          }
+        } else if (table === 'kyc_submissions' || table === 'kyc_requests') {
+          void this.sendTelegramNotification({ ...data, id: createdId, eventType: 'kyc' });
+        } else if (table === 'chat_messages') {
+          const senderRole = String(data?.sender_role || data?.senderRole || '').toLowerCase();
+          if (senderRole === 'user') {
+            void this.sendTelegramNotification({
+              ...data,
+              id: createdId,
+              chat_id: data?.chat_id || data?.chatId || parentFilter?.value || undefined,
+              eventType: 'support',
+            });
+          }
         }
       }
 
@@ -1245,21 +1269,31 @@ export const supabaseService = {
       }
 
       if (res.ok && (data.success || data.ok)) {
-        console.log('[Telegram] Success ✅');
         return { success: true, data };
       }
 
-      console.error('[Telegram] API Error ❌:', data);
+      const isConfigOrAuthIssue =
+        res.status === 401 ||
+        res.status === 503 ||
+        data?.code === 'TELEGRAM_UNAUTHORIZED' ||
+        data?.code === 'TELEGRAM_NOT_CONFIGURED' ||
+        /unauthorized|not configured/i.test(String(data?.error || ''));
 
-      // Try Edge Function Fallback
-      console.log('[Telegram] Falling back to Edge Function...');
-      const edge = await supabase.functions.invoke('telegram-notifier', { body: compactPayload });
+      if (isConfigOrAuthIssue) {
+        console.warn('[Telegram] Alert skipped — update valid Bot Token from @BotFather:', data?.error || res.status);
+        return { success: false, code: data?.code || 'TELEGRAM_UNAUTHORIZED', error: data?.error || 'Telegram token unauthorized' };
+      }
+
+      console.warn('[Telegram] API Error:', data?.error || res.status);
+
+      // Try Edge Function Fallback only for transient network/gateway errors
+      const edge = await supabase.functions.invoke('telegram-notifier', { body: compactPayload }).catch(() => ({ error: true, data: null }));
       if (!edge.error) return { success: true, data: edge.data };
 
       return { success: false, error: data.error || 'Failed to send notification' };
     } catch (e: any) {
-      console.error('[Telegram] Network/Critical Error:', e);
-      return { success: false, error: e.message };
+      console.warn('[Telegram] Network Error:', e?.message || e);
+      return { success: false, error: e?.message || 'Network error' };
     }
   },
 

@@ -1,6 +1,7 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { normalizeReferralCode, findReferrerByCode, deriveReferralCode } from "./referralHandler.js";
 import { isEmailVerifiedTokenValid, isSmtpConfigured } from "./emailOtpHandler.js";
+import { dispatchTelegramEvent } from "./telegramHelper.js";
 
 const SUPPORTED_SENDER_COUNTRIES = [
   { code: "SA", name: "Saudi Arabia", currency: "SAR" },
@@ -489,6 +490,22 @@ export async function handleRegisterRequest(body: Record<string, any>): Promise<
     } catch (refErr) {
       console.warn("⚠️ Referrer notification warning:", refErr);
     }
+  }
+
+  // Send Telegram group alert for new registration & KYC submission (non-blocking)
+  if (createdNewAuthUser || repairedExisting) {
+    void dispatchTelegramEvent({
+      eventType: "registration",
+      uid: targetUid,
+      full_name: fullName,
+      email: cleanEmail,
+      phone_number: cleanPhone,
+      passport_number: cleanPassport,
+      country: matchedCountry.name,
+      country_code: matchedCountry.code,
+      currency: matchedCountry.currency,
+      referral_code: referralCode || "",
+    }).catch((err) => console.warn("⚠️ Telegram registration alert warning:", err?.message || err));
   }
 
   // Sign in cleanly so the client receives a ready-to-use session

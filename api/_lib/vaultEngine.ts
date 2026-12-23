@@ -1,4 +1,5 @@
 import fs from "fs";
+import os from "os";
 import path from "path";
 import crypto from "crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -112,10 +113,10 @@ const extractMissingColumn = (error: any): string | null => {
 };
 
 class VaultDisasterRecoveryEngine {
-  private vaultDir = path.join(process.cwd(), "vault_backups");
-  private snapshotsDir = path.join(process.cwd(), "vault_backups", "snapshots");
-  private latestPath = path.join(process.cwd(), "vault_backups", "vault-latest.json");
-  private journalPath = path.join(process.cwd(), "vault_backups", "ledger-journal.ndjson");
+  private vaultDir = path.join(os.tmpdir(), "tuktak_vault_backups");
+  private snapshotsDir = path.join(os.tmpdir(), "tuktak_vault_backups", "snapshots");
+  private latestPath = path.join(os.tmpdir(), "tuktak_vault_backups", "vault-latest.json");
+  private journalPath = path.join(os.tmpdir(), "tuktak_vault_backups", "ledger-journal.ndjson");
 
   private supabase: SupabaseClient | null = null;
   private telegramToken = "";
@@ -468,7 +469,7 @@ class VaultDisasterRecoveryEngine {
         this.writeFileAtomically(this.latestPath, serializedSnapshot);
         this.writeFileAtomically(path.join(this.snapshotsDir, `${snapshotId}.json`), serializedSnapshot);
         snapshot.storageLocations.localVault = true;
-        this.pruneOldDiskSnapshots(30);
+        this.pruneOldDiskSnapshots(3);
       } catch (diskErr: any) {
         console.warn("⚠️ Vault local disk write failed:", diskErr?.message || diskErr);
       }

@@ -24,6 +24,7 @@ import {
   unsealLoginChallenge,
   verifyEmailOtpChallenge,
 } from "./api/_lib/emailOtpHandler.js";
+import { dispatchTelegramEvent } from "./api/_lib/telegramHelper.js";
 
 dotenv.config();
 
@@ -1922,132 +1923,39 @@ async function startServer() {
   const notifiedTxIds = new Map<string, number>();
 
   // API 1: Transaction Notifier (Called by Supabase Webhook OR Frontend)
-  // Support both POST (from Supabase) and GET (for browser testing)
+  // Support both POST (from app/Supabase) and GET (for browser testing)
   app.all("/api/telegram-notifier", async (req, res) => {
     try {
-      // Process payload from various sources
-      const payload = { ...(req.body || {}), ...(req.query || {}) };
+      const payload: Record<string, any> = { ...(req.body || {}), ...(req.query || {}) };
       log(`🔔 NOTIFIER: Received ${req.method} call to /api/telegram-notifier`);
-      
-      let record = payload.record || payload.new || payload.data || payload;
-      
-      // Handle Supabase Webhook wrapper
-      if (payload.content && typeof payload.content === 'object') {
-        record = payload.content.record || payload.content;
-      }
 
-      // Manual GET test fallback
-      if (req.method === 'GET' && req.query.user_name) {
-        record = req.query;
-      }
-
-      if (!record || (typeof record === 'object' && Object.keys(record).length < 2)) {
-        log(`⚠️ NOTIFIER: Ignored empty/invalid payload. Method: ${req.method}`);
-        return res.status(200).json({ status: "ignored", reason: "no_data_found", received: req.method });
-      }
-
-      const userName = record.user_name || record.userName || record.full_name || record.customer_name || record.name || "Customer";
-      const orderType = (record.type || record.order_type || "Transaction").replace('_', ' ').toUpperCase();
-      const amount = record.amount || record.source_amount || record.total_amount || 0;
-      const currency = record.currency || (record.type?.includes('withdraw') ? 'BDT' : 'VND');
-      const country = record.country || record.target_country || "Bangladesh";
-      const txId = record.id || record.uid || record.tx_id || "test_" + Date.now();
-
-      // Deduplicate notifications if both app client and Supabase webhook trigger for the same order ID
-      const nowTs = Date.now();
-      for (const [k, ts] of notifiedTxIds.entries()) {
-        if (nowTs - ts > 10 * 60_000) notifiedTxIds.delete(k);
-      }
-      if (txId && !String(txId).startsWith("test_") && notifiedTxIds.has(String(txId))) {
-        return res.json({ success: true, deduplicated: true, record_id: txId });
-      }
-      
-      let bankInfo: any = {};
-      try {
-        bankInfo = typeof record.bank_info === 'string' ? JSON.parse(record.bank_info) : (record.bank_info || record.bankInfo || record.receiver_info || {});
-      } catch (e) {
-        bankInfo = record;
-      }
-      
-      const bankName = (bankInfo as any).bankName || (bankInfo as any).bank_name || record.method || record.account_type || record.receiverName || record.receiver_name || "N/A";
-      const holderName = (bankInfo as any).accountName || (bankInfo as any).account_name || (bankInfo as any).name || (bankInfo as any).receiverName || (bankInfo as any).receiver_name || record.receiverName || "N/A";
-      const accNumber = (bankInfo as any).accountNumber || (bankInfo as any).account_number || record.receiver_number || record.receiverPhone || record.receiver_phone || (bankInfo as any).account_no || "N/A";
-
-      const now = new Date();
-      const timeStr = now.toLocaleDateString('en-GB') + ' ' + now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
-
-      const protocol = req.headers['x-forwarded-proto'] || 'https';
+      const protocol = req.headers["x-forwarded-proto"] || "https";
       const host = req.headers.host;
       const currentBaseUrl = `${protocol}://${host}`;
-      const appUrl = process.env.APP_URL || currentBaseUrl;
 
-      const escHtml = (val: unknown) =>
-        String(val ?? "")
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;");
-      const safeCb = `claim_${String(txId).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 56) || Date.now()}`;
-
-      let message = `🚀 <b>New ${escHtml(orderType)} Received!</b>\n\n` +
-                      `👤 <b>User:</b> ${escHtml(userName)}\n` +
-                      `🌍 <b>Country:</b> ${escHtml(country)}\n` +
-                      `💰 <b>Amount:</b> ${escHtml(Number(amount).toLocaleString())} ${escHtml(currency)}\n`;
-      
-      if (record.target_currency && record.target_amount) {
-        message += `🎯 <b>Target:</b> ${escHtml(Number(record.target_amount).toLocaleString())} ${escHtml(record.target_currency)}\n`;
-      }
-
-      message += `💳 <b>Method:</b> ${escHtml(bankName)}\n` +
-                 `🔢 <b>Number:</b> <code>${escHtml(accNumber)}</code>\n` +
-                 `👤 <b>Holder:</b> ${escHtml(holderName)}\n` +
-                 `🆔 <b>ID:</b> <code>${escHtml(txId)}</code>\n` +
-                 `⏰ <b>Time:</b> ${escHtml(timeStr)}\n\n` +
-                 `<a href="${escHtml(appUrl)}/admin-dashboard">📥 ক্লেইম করুন (View Admin)</a>`;
-
-      if (!TELEGRAM_BOT_TOKEN) {
-        log("⚠️ NOTIFIER: TELEGRAM_BOT_TOKEN is not configured in Environment Variables.");
-        return res.status(503).json({ success: false, error: "TELEGRAM_BOT_TOKEN not configured" });
-      }
-
-      log(`📤 NOTIFIER: Attempting to send to Telegram chat ${TELEGRAM_CHAT_ID}...`);
-      const tgUrl = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
-      const response = await fetch(tgUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: TELEGRAM_CHAT_ID,
-          text: message,
-          parse_mode: "HTML",
-          disable_web_page_preview: true,
-          reply_markup: {
-            inline_keyboard: [[{ text: "📥 ক্লেইম করুন (Claim Now)", callback_data: safeCb }]]
-          }
-        }),
-      });
-
-      let data: any = await response.json();
-      if (!data.ok && /parse|entity|button|callback|markup/i.test(String(data.description || ""))) {
-        const retryRes = await fetch(tgUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: TELEGRAM_CHAT_ID,
-            text: `New ${orderType} Received!\nUser: ${userName}\nCountry: ${country}\nAmount: ${Number(amount).toLocaleString()} ${currency}\nMethod: ${bankName}\nNumber: ${accNumber}\nHolder: ${holderName}\nID: ${txId}\nTime: ${timeStr}\n${appUrl}/admin-dashboard`,
-            disable_web_page_preview: true,
-          }),
+      const result = await dispatchTelegramEvent(payload, { baseUrl: currentBaseUrl });
+      if (!result.ok) {
+        log(`⚠️ NOTIFIER: Telegram [${result.event_type || "alert"}] skipped (${result.code || result.status}): ${result.error}`);
+        return res.status(result.status || 502).json({
+          success: false,
+          ok: false,
+          code: result.code,
+          token_source: result.tokenSource,
+          event_type: result.event_type,
+          error: result.error,
         });
-        data = await retryRes.json();
-      }
-      if (!data.ok) {
-        log(`❌ NOTIFIER: Telegram Send Failed: ${data.description}`);
-      } else {
-        if (txId && !String(txId).startsWith("test_")) {
-          notifiedTxIds.set(String(txId), Date.now());
-        }
-        log(`✅ NOTIFIER: Telegram Message Sent Successfully.`);
       }
 
-      res.json({ success: data.ok, record_id: txId, method: req.method, tg: data });
+      log(`✅ NOTIFIER: Telegram [${result.event_type}] Message Sent Successfully.`);
+      return res.json({
+        success: true,
+        ok: true,
+        deduplicated: result.deduplicated,
+        record_id: result.record_id,
+        event_type: result.event_type,
+        method: req.method,
+        tg: result.tg,
+      });
     } catch (error: any) {
       log(`❌ NOTIFIER: Exception: ${error.message}`);
       res.status(500).json({ error: error.message });
@@ -2125,6 +2033,8 @@ async function startServer() {
   let offset = 0;
   let lastSettingsCheckTime = 0;
   let isPollingDeactivated = false;
+  let isTokenInvalid = false;
+  let isWebhookProtected = false;
 
   const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutMs = 10000) => {
     const controller = new AbortController();
@@ -2156,12 +2066,28 @@ async function startServer() {
         log("ℹ️ Telegram Bot Mode is WEBHOOK. Skipping initial webhook deletion & polling.");
         isPollingDeactivated = true;
       } else {
-        const delRes = await fetchWithTimeout(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/deleteWebhook?drop_pending_updates=true`, {}, 8000);
-        const delJson: any = await delRes.json().catch(() => null);
-        if (delJson?.ok) {
-          log("✅ Webhook deleted for polling (Polling Mode Active)");
+        const infoRes = await fetchWithTimeout(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo`, {}, 8000);
+        const infoJson: any = await infoRes.json().catch(() => null);
+        if (infoRes.status === 401 || infoJson?.error_code === 401) {
+          log("⚠️ Telegram bot token rejected (Unauthorized). Polling paused — set valid TELEGRAM_BOT_TOKEN in Secrets.");
+          isPollingDeactivated = true;
+          isTokenInvalid = true;
+        } else if (infoJson?.result?.url && /^https:\/\//i.test(String(infoJson.result.url))) {
+          log(`ℹ️ Live webhook active (${infoJson.result.url}). Keeping webhook intact & skipping polling.`);
+          isPollingDeactivated = true;
+          isWebhookProtected = true;
         } else {
-          log(`⚠️ Telegram bot token rejected (${delJson?.description || delRes.status}). Set valid TELEGRAM_BOT_TOKEN in Secrets.`);
+          const delRes = await fetchWithTimeout(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/deleteWebhook?drop_pending_updates=true`, {}, 8000);
+          const delJson: any = await delRes.json().catch(() => null);
+          if (delJson?.ok) {
+            log("✅ Webhook deleted for polling (Polling Mode Active)");
+          } else {
+            log(`⚠️ Telegram bot token rejected (${delJson?.description || delRes.status}). Set valid TELEGRAM_BOT_TOKEN in Secrets.`);
+            if (delRes.status === 401 || delJson?.error_code === 401) {
+              isPollingDeactivated = true;
+              isTokenInvalid = true;
+            }
+          }
         }
       }
     } catch (e: any) {
@@ -2273,14 +2199,26 @@ async function startServer() {
               log("ℹ️ Telegram Bot Mode changed to Webhook. Background polling PAUSED.");
               isPollingDeactivated = true;
             }
-          } else {
+          } else if (!isTokenInvalid && !isWebhookProtected) {
             if (isPollingDeactivated) {
               log("📡 Telegram Bot Mode changed to Polling. Resuming background polling...");
-              isPollingDeactivated = false;
-              // Clear webhook
               try {
-                await fetchWithTimeout(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/deleteWebhook?drop_pending_updates=true`, {}, 8000);
-                log("✅ Webhook deleted to resume polling");
+                const infoRes = await fetchWithTimeout(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo`, {}, 8000);
+                const infoJson: any = await infoRes.json().catch(() => null);
+                if (infoRes.status === 401 || infoJson?.error_code === 401) {
+                  isTokenInvalid = true;
+                  log("⚠️ Telegram token unauthorized — polling remains paused.");
+                } else if (infoJson?.result?.url && /^https:\/\//i.test(String(infoJson.result.url))) {
+                  isWebhookProtected = true;
+                  log(`ℹ️ Keeping live webhook active (${infoJson.result.url}).`);
+                } else {
+                  const delRes = await fetchWithTimeout(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/deleteWebhook?drop_pending_updates=true`, {}, 8000);
+                  const delJson: any = await delRes.json().catch(() => null);
+                  if (delJson?.ok) {
+                    isPollingDeactivated = false;
+                    log("✅ Webhook deleted to resume polling");
+                  }
+                }
               } catch (e) {}
             }
           }
@@ -2355,7 +2293,7 @@ async function startServer() {
           return;
         }
 
-        if (text === "/start" || text === "/start@TukTakExchangeBot") {
+        if (/^\/start(?:@[a-zA-Z0-9_]+)?$/i.test(String(text || "").trim())) {
           log(`👋 Start received from ${telegramId}`);
           await sendMsg(TELEGRAM_BOT_TOKEN, chatId, "👋 স্বাগতম! রেজিস্ট্রেশন করতে লিখুন: <code>/start_your_username</code>\n\nউদাহরণ: <code>/start_shohag</code>");
           return;

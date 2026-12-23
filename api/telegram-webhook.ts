@@ -1,5 +1,7 @@
 import { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient } from '@supabase/supabase-js';
+import { getTelegramConfig } from './_lib/telegramHelper.js';
+import { acceptRingForResponder } from './_lib/supportAiHandler.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Add CORS headers
@@ -15,12 +17,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).end();
   }
 
-  const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-  const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
+  const { token: TELEGRAM_BOT_TOKEN, chatId: TELEGRAM_CHAT_ID } = getTelegramConfig();
 
   if (!TELEGRAM_BOT_TOKEN) {
-    console.error('Missing TELEGRAM_BOT_TOKEN on Vercel');
-    return res.status(500).json({ error: 'Missing TELEGRAM_BOT_TOKEN' });
+    console.warn('Missing TELEGRAM_BOT_TOKEN / TUKTAK_TELEGRAM_BOT_TOKEN on Vercel');
+    return res.status(503).json({ error: 'Missing TELEGRAM_BOT_TOKEN' });
   }
 
   // Support GET method to test if the webhook endpoint is up and running
@@ -90,7 +91,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(200).json({ success: true, processed: 'registration' });
       }
 
-      if (text === '/start' || text === '/start@TukTakExchangeBot') {
+      const trimmedText = String(text || '').trim();
+      if (/^\/start(?:@[a-zA-Z0-9_]+)?$/i.test(trimmedText)) {
         console.log(`👋 Start received from ${telegramId}`);
         await sendMsg(TELEGRAM_BOT_TOKEN, chatId, "👋 স্বাগতম! রেজিস্ট্রেশন করতে লিখুন: <code>/start_your_username</code>\n\nউদাহরণ: <code>/start_shohag</code>");
         return res.status(200).json({ success: true, processed: 'welcome' });
@@ -200,6 +202,35 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           console.error(`🔥 DB Update Error:`, upError);
           return res.status(500).json({ error: upError.message });
         }
+      }
+
+      if (cbData.startsWith('ringclaim_')) {
+        const ringId = cbData.replace('ringclaim_', '');
+        const { data: subAdmin } = await supabase
+          .from('sub_admins')
+          .select('id, full_name, username, status')
+          .eq('telegram_id', telegramId)
+          .maybeSingle();
+
+        if (!subAdmin || subAdmin.status !== 'active') {
+          await sendMsg(TELEGRAM_BOT_TOKEN, cb.from.id, "❌ আপনি নিবন্ধিত সক্রিয় অপারেটর নন! প্রাইভেট বটে <code>/start_username</code> লিখে রেজিস্ট্রেশন করুন।");
+          return res.status(200).json({ success: false, reason: 'unregistered_operator' });
+        }
+
+        const result = await acceptRingForResponder(supabase, {
+          ringId,
+          responderId: String(subAdmin.id),
+          responderName: subAdmin.full_name || subAdmin.username,
+          responderRole: 'sub_admin',
+        });
+
+        if (!result.ok) {
+          await sendMsg(TELEGRAM_BOT_TOKEN, cb.from.id, `⏳ ${result.error || 'অন্য অপারেটর ইতিমধ্যেই রিসিভ করেছেন।'}`);
+          return res.status(200).json({ success: false, reason: 'ring_unavailable' });
+        }
+
+        await sendMsg(TELEGRAM_BOT_TOKEN, cb.from.id, `✅ আপনি সাপোর্ট রিংটি রিসিভ করেছেন! এখন Operator Panel → Messages-এ গিয়ে ইউজারকে উত্তর দিন।`);
+        return res.status(200).json({ success: true, processed: 'ring_claimed' });
       }
     }
 
