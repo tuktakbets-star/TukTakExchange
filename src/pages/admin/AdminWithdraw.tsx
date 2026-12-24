@@ -345,15 +345,17 @@ export default function AdminWithdraw() {
                       </td>
                       <td className="px-8 py-6">
                         {tx.bankInfo?.qrCode ? (
-                          <a 
-                            href={tx.bankInfo.qrCode} 
-                            target="_blank" 
-                            rel="noreferrer" 
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setViewerSrc(tx.bankInfo.qrCode);
+                              setIsViewerOpen(true);
+                            }}
                             className="inline-flex items-center gap-2 text-red-500 hover:text-red-400 text-xs font-bold transition-colors"
                           >
                             <QrCode className="w-4 h-4" />
                             {t('qr_code')}
-                          </a>
+                          </button>
                         ) : (
                           <span className="text-slate-600 text-xs italic">{t('no_proof')}</span>
                         )}
@@ -435,14 +437,16 @@ export default function AdminWithdraw() {
                                 {t('completed')}
                               </span>
                               {tx.adminProof && (
-                                <a 
-                                  href={tx.adminProof} 
-                                  target="_blank" 
-                                  rel="noreferrer" 
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setViewerSrc(tx.adminProof);
+                                    setIsViewerOpen(true);
+                                  }}
                                   className="text-[10px] text-blue-400 hover:underline"
                                 >
                                   View Proof
-                                </a>
+                                </button>
                               )}
                             </div>
                           )}
@@ -546,9 +550,16 @@ export default function AdminWithdraw() {
                       View Details
                     </Button>
                     {tx.bankInfo?.qrCode && (
-                       <a href={tx.bankInfo.qrCode} target="_blank" rel="noreferrer" className="text-red-500 font-bold text-[10px] uppercase flex items-center">
+                       <button
+                         type="button"
+                         onClick={() => {
+                           setViewerSrc(tx.bankInfo.qrCode);
+                           setIsViewerOpen(true);
+                         }}
+                         className="text-red-500 font-bold text-[10px] uppercase flex items-center"
+                       >
                          <QrCode className="w-4 h-4 mr-1" /> QR CODE
-                       </a>
+                       </button>
                     )}
                   </div>
 

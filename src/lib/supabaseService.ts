@@ -1,6 +1,6 @@
 import { supabase } from './supabase';
 import { toast } from 'sonner';
-import { convertViaUsd, DEFAULT_USD_RATES, normalizeCountryIdentity, roundByCurrency } from './currencyConfig';
+import { computeCountryBdtProfitSplit, convertViaUsd, CountryBdtRateRule, DEFAULT_USD_RATES, isAllCountriesValue, normalizeCountryIdentity, roundByCurrency } from './currencyConfig';
 import { emitTableChanged, onTableChanged } from './liveBus';
 
 export { supabase };
@@ -1144,34 +1144,20 @@ export const supabaseService = {
 
   async processSubAdminCommission(tx: any, latestBalance?: number, usdRates: Record<string, number> = DEFAULT_USD_RATES) {
     if (!tx || (!tx.assignedSubAdminId && !tx.assigned_sub_admin_id)) return;
-    
+    if (tx.commission_processed === true || tx.commissionProcessed === true) {
+      return 0;
+    }
+
     const saId = tx.assignedSubAdminId || tx.assigned_sub_admin_id;
-    
-    // We still need the config from the document
     const { data: subAdmin } = await this.getDocument('sub_admins', saId);
     if (!subAdmin) return;
-    
-    const commissions = subAdmin.service_commissions || subAdmin.serviceCommissions || {};
+
     const serviceType = tx.type?.toLowerCase() || 'exchange';
-    const saCurrency = String(subAdmin.balanceType || subAdmin.balance_type || 'VND').toUpperCase();
-    
-    // Check both snake_case and camelCase for the service type config
-    const camelServiceType = serviceType.replace(/(_\w)/g, (m: string) => m[1].toUpperCase());
-    const config = commissions[serviceType] || commissions[camelServiceType];
-    
-    console.log(`[Commission] Service: ${serviceType}, SA Currency: ${saCurrency}, Config Found:`, config);
-    
-    // Support both 'value' and 'rate' keys for flexibility
-    const configValue = Number(config?.value ?? config?.rate ?? 0);
-    if (!config || configValue <= 0) {
-      console.warn(`[Commission] No valid configuration value found for ${serviceType}.`);
-      return;
-    }
-    
-    let commissionAmount = 0;
+    const saCurrency = String(subAdmin.balanceType || subAdmin.balance_type || 'USD').toUpperCase();
+
     let calculationAmount = Number(tx.amount || tx.source_amount || tx.sourceAmount || 0);
     let baseCurrency = String(tx.currency || 'USD').toUpperCase();
-    
+
     if (serviceType === 'exchange' || serviceType === 'exchange_money') {
        calculationAmount = Number(tx.amount || 0);
        baseCurrency = String(tx.currency || 'USD').toUpperCase();
@@ -1189,31 +1175,77 @@ export const supabaseService = {
        baseCurrency = String(tx.currency || 'USD').toUpperCase();
     }
 
-    if (config.type === 'percent' || config.type === 'percentage') {
-      const rawComm = (calculationAmount * configValue) / 100;
-      commissionAmount = roundByCurrency(convertViaUsd(rawComm, baseCurrency, saCurrency, usdRates), saCurrency);
-    } else {
-      commissionAmount = roundByCurrency(configValue, saCurrency);
+    let commissionAmount = 0;
+    let reasonText = `Commission for ${serviceType} #${tx.id}`;
+
+    // 1. Check Country BDT Auto-Profit Rule first (Admin sets Actual / Operator / Public BDT once per country)
+    try {
+      const ruleDocs = await this.getCollection('admin_settings', [where('key', '==', 'country_bdt_rate_rules')]);
+      const rulesMap: Record<string, CountryBdtRateRule> = ruleDocs?.[0]?.value || {};
+      const countryRule = rulesMap[baseCurrency];
+      if (countryRule && countryRule.enabled !== false && calculationAmount > 0) {
+        const split = computeCountryBdtProfitSplit(
+          countryRule,
+          Number(countryRule.bdtPerTc || usdRates?.BDT || 100)
+        );
+        if (split.isValid && split.operatorProfitTc > 0) {
+          const scale = calculationAmount / Number(countryRule.baseAmount);
+          const operatorProfitTc = split.operatorProfitTc * scale;
+          const adminProfitTc = split.adminProfitTc * scale;
+          const operatorProfitBdt = split.operatorProfitBdt * scale;
+          const adminProfitBdt = split.adminProfitBdt * scale;
+          const rawInSaCurr =
+            saCurrency === 'USD' || saCurrency === 'TC' || saCurrency === 'USDT'
+              ? operatorProfitTc
+              : convertViaUsd(operatorProfitTc, 'USD', saCurrency, usdRates);
+          commissionAmount = roundByCurrency(rawInSaCurr, saCurrency);
+          reasonText = `Auto-profit (${baseCurrency} rule): Op ৳${operatorProfitBdt.toFixed(2)} (${operatorProfitTc.toFixed(2)} TC) • Admin ৳${adminProfitBdt.toFixed(2)} (${adminProfitTc.toFixed(2)} TC) #${tx.id}`;
+          console.log(`[Commission][AutoRule] ${reasonText}`);
+        }
+      }
+    } catch (ruleErr) {
+      console.warn('[Commission] Country BDT rule lookup skipped:', ruleErr);
     }
-    
-    console.log(`[Commission] Base: ${calculationAmount} ${baseCurrency}, Value: ${configValue}, Result: ${commissionAmount} ${saCurrency}`);
-    
+
+    // 2. Fallback to per-operator service commission config if no country BDT auto-profit rule applied
+    if (commissionAmount <= 0) {
+      const commissions = subAdmin.service_commissions || subAdmin.serviceCommissions || {};
+      const camelServiceType = serviceType.replace(/(_\w)/g, (m: string) => m[1].toUpperCase());
+      const config = commissions[serviceType] || commissions[camelServiceType];
+
+      console.log(`[Commission] Service: ${serviceType}, SA Currency: ${saCurrency}, Config Found:`, config);
+
+      const configValue = Number(config?.value ?? config?.rate ?? 0);
+      if (!config || configValue <= 0) {
+        console.warn(`[Commission] No valid configuration value found for ${serviceType}.`);
+        return;
+      }
+
+      if (config.type === 'percent' || config.type === 'percentage') {
+        const rawComm = (calculationAmount * configValue) / 100;
+        commissionAmount = roundByCurrency(convertViaUsd(rawComm, baseCurrency, saCurrency, usdRates), saCurrency);
+      } else {
+        commissionAmount = roundByCurrency(configValue, saCurrency);
+      }
+      console.log(`[Commission] Base: ${calculationAmount} ${baseCurrency}, Value: ${configValue}, Result: ${commissionAmount} ${saCurrency}`);
+    }
+
     if (commissionAmount <= 0) {
       console.warn(`[Commission] Calculated amount is 0 or less.`);
       return;
     }
-    
+
     // Update sub admin balance
     const currentBalance = latestBalance !== undefined ? latestBalance : Number(subAdmin.walletBalance || subAdmin.wallet_balance || 0);
     const newBalance = roundByCurrency(currentBalance + commissionAmount, saCurrency);
-    
+
     await this.updateDocument('sub_admins', saId, {
       walletBalance: newBalance,
       wallet_balance: newBalance,
       ...(saCurrency === 'VND' ? { vndBalance: newBalance, vnd_balance: newBalance } : {}),
       updatedAt: new Date().toISOString()
     });
-    
+
     // Record commission transaction
     await this.addDocument('sub_admin_wallet_transactions', {
       subAdminId: saId,
@@ -1221,7 +1253,7 @@ export const supabaseService = {
       type: 'commission',
       amount: commissionAmount,
       currency: saCurrency,
-      reason: `Commission for ${serviceType} #${tx.id}`,
+      reason: reasonText,
       orderId: tx.id,
       balanceAfter: newBalance,
       balance_after: newBalance,
@@ -1309,7 +1341,23 @@ export const supabaseService = {
     availableBalance: number;
     requiredAmount: number;
     message?: string;
+    skipped?: boolean;
   }> {
+    const txType = String(tx?.type || '').toLowerCase();
+    // Withdraw & Exchange deduct from the user and credit the operator's wallet on completion,
+    // so operator wallet balance is not required to accept them.
+    if (txType === 'withdraw' || txType === 'exchange' || txType === 'exchange_money') {
+      return {
+        ok: true,
+        skipped: true,
+        opCurr: 'USD',
+        totalBalance: 0,
+        reservedBalance: 0,
+        availableBalance: 0,
+        requiredAmount: 0,
+      };
+    }
+
     const { data: opRow } = await (supabase as any)
       .from('sub_admins')
       .select('id, wallet_balance, walletBalance, vnd_balance, vndBalance, balance_type, balanceType')
@@ -1371,17 +1419,20 @@ export const supabaseService = {
         ? roundByCurrency(convertViaUsd(txUsd, 'USD', opCurr, rates), opCurr)
         : roundByCurrency(convertViaUsd(rawAmt, txCurr, opCurr, rates), opCurr);
 
-    // Reserve amounts already committed to other active orders assigned to this operator
+    // Reserve amounts already committed to other active orders that require operator balance
+    // (Exclude withdraw/exchange since those credit the operator's wallet instead of deducting it)
     let reservedBalance = 0;
     try {
       const { data: activeOrders } = await (supabase as any)
         .from('transactions')
-        .select('id, amount, source_amount, usd_amount, currency, source_currency, status')
+        .select('id, type, amount, source_amount, usd_amount, currency, source_currency, status')
         .eq('assigned_sub_admin_id', operatorId)
         .in('status', ['accepted', 'waiting_payment_info', 'waiting_user_payment', 'processing', 'waiting_confirmation']);
 
       for (const row of activeOrders || []) {
         if (String(row.id) === String(tx?.id)) continue;
+        const rType = String(row?.type || '').toLowerCase();
+        if (rType === 'withdraw' || rType === 'exchange' || rType === 'exchange_money') continue;
         const { rawAmt: rAmt, curr: rCurr, usdAmt: rUsd } = getTxAmountAndCurr(row);
         if (rUsd > 0 && rCurr !== opCurr) {
           reservedBalance += convertViaUsd(rUsd, 'USD', opCurr, rates);
@@ -1395,24 +1446,30 @@ export const supabaseService = {
     const availableBalance = Math.max(0, roundByCurrency(totalBalance - reservedBalance, opCurr));
 
     if (totalBalance <= 0 || availableBalance + 0.0001 < requiredAmount) {
+      const toTcMsg = (v: number) =>
+        opCurr === 'USD' || opCurr === 'TC' || opCurr === 'USDT'
+          ? v
+          : convertViaUsd(v, opCurr, 'USD', rates);
+      const fmtTcMsg = (v: number) =>
+        `${toTcMsg(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC`;
       const reservedNote =
         reservedBalance > 0
-          ? ` (অন্যান্য অর্ডারে রিজার্ভ: ${reservedBalance.toLocaleString()} ${opCurr})`
+          ? ` (অন্যান্য অর্ডারে রিজার্ভ: ${fmtTcMsg(reservedBalance)})`
           : '';
       return {
         ok: false,
-        opCurr,
+        opCurr: 'TC',
         totalBalance,
         reservedBalance,
         availableBalance,
         requiredAmount,
-        message: `পর্যাপ্ত ব্যালেন্স নেই! এই অর্ডারের জন্য প্রয়োজন ${requiredAmount.toLocaleString()} ${opCurr}, কিন্তু আপনার অ্যাভেইলেবল ব্যালেন্স ${availableBalance.toLocaleString()} ${opCurr}${reservedNote}। দয়া করে আগে ওয়ালেট রিফিল করুন।`,
+        message: `পর্যাপ্ত ব্যালেন্স নেই! এই অর্ডারের জন্য প্রয়োজন ${fmtTcMsg(requiredAmount)}, কিন্তু আপনার অ্যাভেইলেবল ব্যালেন্স ${fmtTcMsg(availableBalance)}${reservedNote}। দয়া করে আগে ওয়ালেট রিফিল করুন।`,
       };
     }
 
     return {
       ok: true,
-      opCurr,
+      opCurr: 'TC',
       totalBalance,
       reservedBalance,
       availableBalance,
@@ -1431,7 +1488,13 @@ export const supabaseService = {
     message?: string;
   }> {
     const txType = String(tx?.type || '').toLowerCase();
-    if (txType && txType !== 'add_money' && txType !== 'deposit') {
+    const needsSameCountry =
+      txType === 'add_money' ||
+      txType === 'deposit' ||
+      txType === 'withdraw' ||
+      txType === 'exchange' ||
+      txType === 'exchange_money';
+    if (txType && !needsSameCountry) {
       return { ok: true, skipped: true };
     }
 
@@ -1448,6 +1511,9 @@ export const supabaseService = {
       opRow?.countryCode ||
       opRow?.country ||
       '';
+    if (isAllCountriesValue(opRawCountry)) {
+      return { ok: true, skipped: true, operatorCountry: 'All Countries' };
+    }
     const opNorm = normalizeCountryIdentity(opRawCountry);
 
     if (!opNorm) {
@@ -1455,7 +1521,7 @@ export const supabaseService = {
         ok: false,
         operatorCountry: 'Not Set',
         message:
-          'আপনার প্রোফাইলে Current Country সেট করা নেই! Add Money অর্ডার অ্যাক্সেপ্ট করার আগে অ্যাডমিনকে দিয়ে আপনার Current Country আপডেট করুন।',
+          'আপনার প্রোফাইলে Current Country সেট করা নেই! এই অর্ডার অ্যাক্সেপ্ট করার আগে অ্যাডমিনকে দিয়ে আপনার Current Country আপডেট করুন।',
       };
     }
 
@@ -1463,7 +1529,7 @@ export const supabaseService = {
     const userUid = tx?.uid || tx?.user_id || tx?.userId;
     if (userUid) {
       try {
-        const { data: userProfile } = await this.getUserProfile(String(userUid));
+        const { data: userProfile } = await this.getDocument('users', String(userUid));
         userRawCountry =
           userProfile?.countryCode ||
           userProfile?.country_code ||
@@ -1496,16 +1562,22 @@ export const supabaseService = {
         operatorCountry: opNorm.label,
         userCountry: 'Unknown',
         message:
-          'ইউজারের বর্তমান দেশ (Country) যাচাই করা যায়নি, তাই এই Add Money অর্ডার অ্যাক্সেপ্ট করা যাচ্ছে না।',
+          'ইউজারের বর্তমান দেশ (Country) যাচাই করা যায়নি, তাই এই অর্ডার অ্যাক্সেপ্ট করা যাচ্ছে না।',
       };
     }
 
     if (opNorm.key !== userNorm.key) {
+      const typeLabel =
+        txType === 'withdraw'
+          ? 'Withdraw'
+          : txType === 'exchange' || txType === 'exchange_money'
+          ? 'Exchange'
+          : 'Add Money';
       return {
         ok: false,
         operatorCountry: opNorm.label,
         userCountry: userNorm.label,
-        message: `দেশ মিলেনি! এই Add Money অর্ডারের ইউজারের দেশ ${userNorm.label}, কিন্তু আপনার বর্তমান দেশ ${opNorm.label}। ইউজার ও অপারেটরের দেশ এক না হলে অর্ডার অ্যাক্সেপ্ট করা যাবে না।`,
+        message: `দেশ মিলেনি! এই ${typeLabel} অর্ডারের ইউজারের দেশ ${userNorm.label}, কিন্তু আপনার বর্তমান দেশ ${opNorm.label}। ইউজার ও অপারেটরের দেশ এক না হলে অর্ডার অ্যাক্সেপ্ট করা যাবে না।`,
       };
     }
 
@@ -1539,27 +1611,38 @@ export const supabaseService = {
         return { success: false, message: 'This order has already been claimed by another operator.' };
       }
 
-      // Enforce same-country rule for Add Money / Deposit orders BEFORE accepting
+      // Enforce same-country rule for Add Money / Deposit / Withdraw / Exchange orders BEFORE accepting
       const txType = tx.type?.toLowerCase();
-      if (txType === 'add_money' || txType === 'deposit') {
+      const requiresSameCountry =
+        txType === 'add_money' ||
+        txType === 'deposit' ||
+        txType === 'withdraw' ||
+        txType === 'exchange' ||
+        txType === 'exchange_money';
+      if (requiresSameCountry) {
         const countryCheck = await this.checkOperatorCountryMatch(operatorId, tx);
         if (!countryCheck.ok) {
           return {
             success: false,
             code: 'COUNTRY_MISMATCH',
-            message: countryCheck.message || 'User and operator country must match for Add Money orders.',
+            message: countryCheck.message || 'User and operator country must match for this order.',
           };
         }
       }
 
-      // Enforce fresh balance check (minus reserved active orders) BEFORE accepting so users never send money to underfunded operators
-      const balCheck = await this.checkOperatorAvailableBalance(operatorId, tx, usdRates);
-      if (!balCheck.ok) {
-        return {
-          success: false,
-          code: 'INSUFFICIENT_BALANCE',
-          message: balCheck.message || 'Insufficient operator wallet balance to accept this order.',
-        };
+      // Enforce fresh balance check ONLY for orders funded by the operator (NOT withdraw/exchange,
+      // which deduct from the user and credit the operator's wallet when completed)
+      const isOperatorCreditOrder =
+        txType === 'withdraw' || txType === 'exchange' || txType === 'exchange_money';
+      if (!isOperatorCreditOrder) {
+        const balCheck = await this.checkOperatorAvailableBalance(operatorId, tx, usdRates);
+        if (!balCheck.ok) {
+          return {
+            success: false,
+            code: 'INSUFFICIENT_BALANCE',
+            message: balCheck.message || 'Insufficient operator wallet balance to accept this order.',
+          };
+        }
       }
 
       let targetStatus = 'accepted';

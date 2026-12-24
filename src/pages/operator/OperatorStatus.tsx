@@ -105,7 +105,7 @@ export default function OperatorStatus() {
             </div>
             <div className="flex items-center justify-between py-2 border-b border-white/5">
               <span className="text-slate-500 font-bold text-xs">Amount</span>
-              <span className="text-2xl font-black text-white">{formatCurrencyAmount(request?.amount || 0, request?.balance_type || request?.balanceType || 'USD')} {request?.balance_type || request?.balanceType || ''}</span>
+              <span className="text-2xl font-black text-white">{formatCurrencyAmount(request?.amount || 0, 'USD')}</span>
             </div>
             <div className="flex items-center justify-between py-2 capitalize font-bold text-xs">
               <span className="text-slate-500 uppercase tracking-widest text-[9px]">Verified Status</span>

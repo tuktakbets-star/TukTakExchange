@@ -35,7 +35,7 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { supabaseService, where, orderBy } from '@/lib/supabaseService';
 import { useUsdRates } from '@/hooks/useUsdRates';
-import { formatCurrencyAmount, formatOrderTcValue, normalizeCountryIdentity, roundByCurrency } from '@/lib/currencyConfig';
+import { formatCurrencyAmount, formatOrderTcValue, isAllCountriesValue, normalizeCountryIdentity, roundByCurrency } from '@/lib/currencyConfig';
 import { hydrateOperatorSession } from '@/lib/operatorSession';
 
 export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_money' | 'cash_in' }) {
@@ -242,9 +242,12 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
 
   const getOrderCountryMismatch = (order: any) => {
     if (type !== 'add_money') return { mismatch: false, orderLabel: '', opLabel: '' };
-    const opNorm = normalizeCountryIdentity(
-      operator?.current_country || operator?.currentCountry || operator?.country_code || operator?.country
-    );
+    const opRaw =
+      operator?.current_country || operator?.currentCountry || operator?.country_code || operator?.country;
+    if (isAllCountriesValue(opRaw)) {
+      return { mismatch: false, missingOpCountry: false, orderLabel: '', opLabel: 'All Countries' };
+    }
+    const opNorm = normalizeCountryIdentity(opRaw);
     const orderNorm = normalizeCountryIdentity(
       order?.country_code || order?.countryCode || order?.country || order?.target_country || order?.currency
     );
@@ -681,7 +684,14 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                        <div className="flex flex-col">
                          {order.commission_amount || order.commissionAmount ? (
                            <span className="text-green-500 font-bold">
-                             {formatCurrencyAmount(order.commission_amount || order.commissionAmount, order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'VND')}
+                             {formatCurrencyAmount(
+                               convert(
+                                 Number(order.commission_amount || order.commissionAmount || 0),
+                                 String(order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'USD').toUpperCase(),
+                                 'USD'
+                               ),
+                               'USD'
+                             )}
                            </span>
                          ) : (
                            <span className="text-slate-500 text-xs">-</span>
@@ -871,7 +881,14 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                     <p className="text-[11px] font-bold text-amber-400 tabular-nums">= {formatOrderTcValue(order, usdRates)}</p>
                     {(order.commission_amount || order.commissionAmount) && (
                       <p className="text-[10px] text-green-500 font-bold mt-1 uppercase tracking-tighter">
-                        Earned: {formatCurrencyAmount(order.commission_amount || order.commissionAmount, order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'VND')}
+                        Earned: {formatCurrencyAmount(
+                          convert(
+                            Number(order.commission_amount || order.commissionAmount || 0),
+                            String(order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'USD').toUpperCase(),
+                            'USD'
+                          ),
+                          'USD'
+                        )}
                       </p>
                     )}
                   </div>
@@ -1190,15 +1207,16 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                  </div>
                  {selectedOrder && operator && (() => {
                    const txC = String(selectedOrder.currency || 'USD').toUpperCase();
-                   const opC = String(operator.balanceType || operator.balance_type || 'VND').toUpperCase();
-                   const needOp = roundByCurrency(convert(Number(selectedOrder.amount || 0), txC, opC), opC);
-                   const haveOp = Number(operator.walletBalance ?? operator.wallet_balance ?? 0);
-                   const low = haveOp + 0.0001 < needOp;
+                   const opC = String(operator.balanceType || operator.balance_type || 'USD').toUpperCase();
+                   const needTc = roundByCurrency(convert(Number(selectedOrder.amount || 0), txC, 'USD'), 'USD');
+                   const haveRaw = Number(operator.walletBalance ?? operator.wallet_balance ?? 0);
+                   const haveTc = (opC === 'USD' || opC === 'TC' || opC === 'USDT') ? haveRaw : convert(haveRaw, opC, 'USD');
+                   const low = haveTc + 0.0001 < needTc;
                    return (
                      <div className="pt-2 border-t border-white/10 flex justify-between items-center text-xs">
-                       <span className="text-slate-400">Your Wallet ({formatCurrencyAmount(haveOp, opC)} {opC})</span>
+                       <span className="text-slate-400">Your TC Wallet ({formatCurrencyAmount(haveTc, 'USD')})</span>
                        <span className={cn("font-bold tabular-nums", low ? "text-rose-400" : "text-emerald-400")}>
-                         −{formatCurrencyAmount(needOp, opC)} {opC}
+                         −{formatCurrencyAmount(needTc, 'USD')}
                        </span>
                      </div>
                    );

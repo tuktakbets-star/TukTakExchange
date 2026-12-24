@@ -62,15 +62,42 @@ export function ImageViewer({ isOpen, onClose, src, alt = "Image Viewer" }: Imag
               >
                 <RotateCw className="w-5 h-5" />
               </Button>
-              <a 
-                href={src} 
-                download 
-                target="_blank" 
-                rel="noreferrer"
-                className="w-10 h-10 bg-blue-600 hover:bg-blue-500 rounded-full flex items-center justify-center text-white transition-all shadow-lg shadow-blue-600/20"
+              <Button
+                variant="ghost"
+                size="icon"
+                className="bg-blue-600 hover:bg-blue-500 rounded-full w-10 h-10 text-white transition-all shadow-lg shadow-blue-600/20"
+                onClick={async () => {
+                  try {
+                    const link = document.createElement('a');
+                    if (src.startsWith('data:')) {
+                      link.href = src;
+                      link.download = `tuktak-proof-${Date.now()}.png`;
+                      document.body.appendChild(link);
+                      link.click();
+                      link.remove();
+                      return;
+                    }
+                    const resp = await fetch(src);
+                    const blob = await resp.blob();
+                    const blobUrl = URL.createObjectURL(blob);
+                    link.href = blobUrl;
+                    link.download = `tuktak-proof-${Date.now()}.png`;
+                    document.body.appendChild(link);
+                    link.click();
+                    link.remove();
+                    setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+                  } catch {
+                    const link = document.createElement('a');
+                    link.href = src;
+                    link.download = `tuktak-proof-${Date.now()}.png`;
+                    document.body.appendChild(link);
+                    link.click();
+                    link.remove();
+                  }
+                }}
               >
                 <Download className="w-5 h-5" />
-              </a>
+              </Button>
               <Button 
                 variant="ghost" 
                 size="icon" 

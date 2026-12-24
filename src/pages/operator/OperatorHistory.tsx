@@ -36,7 +36,7 @@ export default function OperatorHistory() {
   const [typeFilter, setTypeFilter] = useState('all');
   const [history, setHistory] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [opCurrency, setOpCurrency] = useState('VND');
+  const [opCurrency, setOpCurrency] = useState('USD');
   const [stats, setStats] = useState({ totalHandled: 0, totalAmount: 0, totalCommission: 0 });
   const [selectedOrder, setSelectedOrder] = useState<any>(null);
   const [isViewerOpen, setIsViewerOpen] = useState(false);
@@ -62,7 +62,7 @@ export default function OperatorHistory() {
       supabaseService.getCollection('transactions', constraints)
     ]);
     if (opDoc) {
-      setOpCurrency(opDoc.balanceType || opDoc.balance_type || 'VND');
+      setOpCurrency(opDoc.balanceType || opDoc.balance_type || 'USD');
     }
     setHistory(data || []);
     
@@ -136,7 +136,7 @@ export default function OperatorHistory() {
           <div className="relative flex items-center justify-between">
             <div className="space-y-1 sm:space-y-2">
               <p className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] leading-none mb-1">Total Commission</p>
-              <h3 className="text-2xl sm:text-3xl font-black text-green-500">{formatCurrencyAmount(stats.totalCommission || 0, opCurrency)} {opCurrency}</h3>
+              <h3 className="text-2xl sm:text-3xl font-black text-green-500">{formatCurrencyAmount(stats.totalCommission || 0, 'USD')}</h3>
               <p className="text-[10px] sm:text-xs font-bold text-slate-600 italic">Earnings summary</p>
             </div>
             <div className="w-12 h-12 sm:w-16 sm:h-16 bg-green-600/10 rounded-2xl sm:rounded-3xl flex items-center justify-center border border-green-500/20">
@@ -235,7 +235,7 @@ export default function OperatorHistory() {
                     </td>
                     <td className="px-6 py-4">
                        <span className="text-xs font-bold text-green-500">
-                         +{(row.commission_amount || row.commissionAmount) ? formatCurrencyAmount(row.commission_amount || row.commissionAmount, row.commission_currency || row.commissionCurrency || opCurrency) : '0'} {row.commission_currency || row.commissionCurrency || opCurrency}
+                         +{(row.commission_amount || row.commissionAmount) ? formatCurrencyAmount(row.commission_amount || row.commissionAmount, 'USD') : '0.00 TC'}
                        </span>
                     </td>
                     <td className="px-6 py-4">
@@ -296,7 +296,7 @@ export default function OperatorHistory() {
                   <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">#{row.id.substring(0, 8).toUpperCase()}</p>
                   <p className="text-lg font-black text-white">{formatCurrencyAmount(row.amount || 0, row.currency || 'USD')} {row.currency || ''}</p>
                   <p className="text-[11px] font-bold text-amber-400 tabular-nums">= {formatOrderTcValue(row, usdRates)}</p>
-                  <p className="text-[10px] font-bold text-green-500">Commission: +{(row.commission_amount || row.commissionAmount) ? formatCurrencyAmount(row.commission_amount || row.commissionAmount, row.commission_currency || row.commissionCurrency || opCurrency) : '0'} {row.commission_currency || row.commissionCurrency || opCurrency}</p>
+                  <p className="text-[10px] font-bold text-green-500">Commission: +{(row.commission_amount || row.commissionAmount) ? formatCurrencyAmount(row.commission_amount || row.commissionAmount, 'USD') : '0.00 TC'}</p>
                 </div>
                 <div className={cn(
                   "px-3 py-1 rounded-full text-[9px] font-bold uppercase tracking-wider border",
@@ -394,7 +394,7 @@ export default function OperatorHistory() {
                     <div className="p-5 bg-green-500/10 border border-green-500/20 rounded-3xl space-y-1 col-span-2">
                       <p className="text-[10px] font-black text-green-500 uppercase tracking-widest leading-none mb-1">Commission Earned</p>
                       <h4 className="text-xl font-black text-green-500">
-                        +{formatCurrencyAmount(selectedOrder.commission_amount || selectedOrder.commissionAmount, selectedOrder.commission_currency || selectedOrder.commissionCurrency || opCurrency)} {selectedOrder.commission_currency || selectedOrder.commissionCurrency || opCurrency}
+                        +{formatCurrencyAmount(selectedOrder.commission_amount || selectedOrder.commissionAmount, 'USD')}
                       </h4>
                     </div>
                   )}

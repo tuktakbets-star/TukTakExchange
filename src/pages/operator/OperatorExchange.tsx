@@ -38,7 +38,7 @@ import {
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { supabaseService, where, orderBy } from '@/lib/supabaseService';
-import { formatCurrencyAmount, formatOrderTcValue } from '@/lib/currencyConfig';
+import { convertViaUsd, formatCurrencyAmount, formatOrderTcValue, isAllCountriesValue, normalizeCountryIdentity } from '@/lib/currencyConfig';
 import { useUsdRates } from '@/hooks/useUsdRates';
 import { hydrateOperatorSession } from '@/lib/operatorSession';
 
@@ -60,6 +60,7 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
   const [orders, setOrders] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [operator, setOperator] = useState<any>(null);
+  const [userCountryMap, setUserCountryMap] = useState<Record<string, string>>({});
   const [showWarning, setShowWarning] = useState(false);
 
   useEffect(() => {
@@ -92,14 +93,79 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
 
     // Live realtime subscription (fixes needing manual page refresh on Exchange, Withdraw, Recharge)
     const unsubOrders = supabaseService.subscribeToCollection('transactions', constraints, (data) => {
-      setOrders(data || []);
+      const list = data || [];
+      setOrders(list);
       setLoading(false);
+      // Resolve user countries for same-country check badges
+      const uids = Array.from(new Set(list.map((o: any) => String(o.uid || o.user_id || o.userId || '')).filter(Boolean)));
+      if (uids.length > 0) {
+        Promise.all(
+          uids.map(async (uid) => {
+            try {
+              const { data: u } = await supabaseService.getDocument('users', uid);
+              const raw =
+                u?.countryCode ||
+                u?.country_code ||
+                u?.country ||
+                u?.kycData?.countryCode ||
+                u?.kycData?.country_code ||
+                u?.kycData?.country ||
+                u?.kyc_data?.countryCode ||
+                u?.kyc_data?.country_code ||
+                u?.kyc_data?.country ||
+                '';
+              return [uid, raw] as const;
+            } catch {
+              return [uid, ''] as const;
+            }
+          })
+        ).then((entries) => {
+          setUserCountryMap((prev) => {
+            const next = { ...prev };
+            entries.forEach(([id, val]) => {
+              if (val) next[id] = val;
+            });
+            return next;
+          });
+        });
+      }
     });
 
     return () => {
       unsubOrders();
     };
   }, [mode, statusFilter]);
+
+  const getOrderCountryMismatch = (order: any): { mismatched: boolean; userLabel: string; opLabel: string } => {
+    if (mode !== 'withdraw' && mode !== 'exchange') {
+      return { mismatched: false, userLabel: '', opLabel: '' };
+    }
+    const opRaw =
+      operator?.currentCountry ||
+      operator?.current_country ||
+      operator?.countryCode ||
+      operator?.country_code ||
+      operator?.country ||
+      '';
+    if (isAllCountriesValue(opRaw)) {
+      return { mismatched: false, userLabel: '', opLabel: 'All Countries' };
+    }
+    const opNorm = normalizeCountryIdentity(opRaw);
+    const uid = String(order?.uid || order?.user_id || order?.userId || '');
+    const userRaw =
+      userCountryMap[uid] ||
+      order?.countryCode ||
+      order?.country_code ||
+      order?.country ||
+      order?.currency ||
+      order?.sourceCurrency ||
+      order?.source_currency ||
+      '';
+    const userNorm = normalizeCountryIdentity(userRaw);
+    if (!opNorm) return { mismatched: true, userLabel: userNorm?.label || 'Unknown', opLabel: 'Not Set' };
+    if (!userNorm) return { mismatched: true, userLabel: 'Unknown', opLabel: opNorm.label };
+    return { mismatched: opNorm.key !== userNorm.key, userLabel: userNorm.label, opLabel: opNorm.label };
+  };
 
   const fetchData = async () => {
     const session = hydrateOperatorSession();
@@ -280,6 +346,14 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
       <div>
         <h1 className="text-2xl sm:text-3xl font-display font-black tracking-tight text-white capitalize">{mode} Requests</h1>
         <p className="text-slate-500 mt-1 font-medium text-[10px] sm:text-sm uppercase tracking-widest">Verify and process transfers</p>
+        {(mode === 'withdraw' || mode === 'exchange') && (
+          <div className="mt-3 inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs font-bold">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>
+              ব্যালেন্স ছাড়াই {mode === 'withdraw' ? 'Withdraw' : 'Exchange'} অর্ডার নেওয়া যাবে (কমপ্লিট হলে আপনার TC ওয়ালেটে যুক্ত হবে)। তবে ইউজার ও আপনার দেশ একই হতে হবে এবং অ্যাক্সেপ্ট করার ১৫ মিনিটের মধ্যে কমপ্লিট না করলে অর্ডার অটো-রিলিজ হয়ে অন্য অপারেটরের কাছে চলে যাবে।
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Filters */}
@@ -411,7 +485,15 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                     <div className="flex flex-col">
                       {order.commission_amount || order.commissionAmount ? (
                         <span className="text-green-500 font-bold text-xs">
-                          {formatCurrencyAmount(order.commission_amount || order.commissionAmount, order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'VND')}
+                          {formatCurrencyAmount(
+                            convertViaUsd(
+                              Number(order.commission_amount || order.commissionAmount || 0),
+                              String(order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'USD').toUpperCase(),
+                              'USD',
+                              usdRates
+                            ),
+                            'USD'
+                          )}
                         </span>
                       ) : (
                         <span className="text-slate-500 text-[10px]">-</span>
@@ -437,12 +519,27 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                   </td>
                   <td className="px-6 py-5 text-right">
                     <div className="flex justify-end gap-2">
-                       {order.status === 'pending' && !(order.assigned_sub_admin_id || order.assignedSubAdminId) && (
-                         <>
-                           <Button onClick={() => { setSelectedOrder(order); setIsAcceptConfirmOpen(true); }} className="h-9 px-4 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold">Accept</Button>
-                           <Button onClick={() => { setSelectedOrder(order); setIsRejectModalOpen(true); }} variant="dark" className="h-9 px-4 bg-red-600/10 text-red-500 hover:bg-red-600/20 rounded-xl text-xs font-bold ring-1 ring-red-500/20 shadow-lg shadow-red-600/5">Reject</Button>
-                         </>
-                       )}
+                       {order.status === 'pending' && !(order.assigned_sub_admin_id || order.assignedSubAdminId) && (() => {
+                         const cm = getOrderCountryMismatch(order);
+                         return (
+                           <>
+                             {cm.mismatched && (
+                               <span className="px-2 py-1 rounded-lg bg-red-500/10 border border-red-500/25 text-red-400 text-[10px] font-bold self-center">
+                                 🌍 {cm.userLabel} ≠ {cm.opLabel}
+                               </span>
+                             )}
+                             <Button
+                               onClick={() => { setSelectedOrder(order); setIsAcceptConfirmOpen(true); }}
+                               disabled={cm.mismatched}
+                               title={cm.mismatched ? `Country mismatch: ${cm.userLabel} vs ${cm.opLabel}` : 'Accept order'}
+                               className="h-9 px-4 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white rounded-xl text-xs font-bold"
+                             >
+                               Accept
+                             </Button>
+                             <Button onClick={() => { setSelectedOrder(order); setIsRejectModalOpen(true); }} variant="dark" className="h-9 px-4 bg-red-600/10 text-red-500 hover:bg-red-600/20 rounded-xl text-xs font-bold ring-1 ring-red-500/20 shadow-lg shadow-red-600/5">Reject</Button>
+                           </>
+                         );
+                       })()}
                        {order.status === 'pending' && (order.assigned_sub_admin_id === operator?.id || order.assignedSubAdminId === operator?.id) && (
                          <>
                            <Button onClick={() => { setSelectedOrder(order); setIsAcceptConfirmOpen(true); }} className="h-9 px-4 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold">Confirm Claim</Button>
@@ -537,7 +634,15 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                       <p className="text-[11px] font-bold text-amber-400 tabular-nums">= {formatOrderTcValue(order, usdRates)}</p>
                       {(order.commission_amount || order.commissionAmount) && (
                         <p className="text-[10px] text-green-500 font-bold mt-1">
-                          Comm: {formatCurrencyAmount(order.commission_amount || order.commissionAmount, order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'VND')}
+                          Comm: {formatCurrencyAmount(
+                            convertViaUsd(
+                              Number(order.commission_amount || order.commissionAmount || 0),
+                              String(order.commission_currency || order.commissionCurrency || operator?.balanceType || operator?.balance_type || 'USD').toUpperCase(),
+                              'USD',
+                              usdRates
+                            ),
+                            'USD'
+                          )}
                         </p>
                       )}
                       {mode === 'exchange' && (
@@ -603,12 +708,28 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                 <div className="flex gap-2 pt-3 border-t border-white/5">
                   {(order.status === 'pending' || order.status === 'accepted' || order.status === 'processing') && (
                     <>
-                      {order.status === 'pending' && !(order.assigned_sub_admin_id || order.assignedSubAdminId) && (
-                        <>
-                          <Button onClick={() => { setSelectedOrder(order); setIsAcceptConfirmOpen(true); }} className="flex-1 h-11 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold">Accept</Button>
-                          <Button onClick={() => { setSelectedOrder(order); setIsRejectModalOpen(true); }} className="flex-1 h-11 bg-red-600/10 text-red-500 hover:bg-red-600/20 rounded-xl text-xs font-bold ring-1 ring-red-500/20">Reject</Button>
-                        </>
-                      )}
+                      {order.status === 'pending' && !(order.assigned_sub_admin_id || order.assignedSubAdminId) && (() => {
+                        const cm = getOrderCountryMismatch(order);
+                        return (
+                          <div className="w-full space-y-2">
+                            {cm.mismatched && (
+                              <div className="px-3 py-1.5 rounded-xl bg-red-500/10 border border-red-500/25 text-red-400 text-[10px] font-bold text-center">
+                                🌍 দেশ মিলেনি: ইউজার ({cm.userLabel}) ≠ আপনার দেশ ({cm.opLabel})
+                              </div>
+                            )}
+                            <div className="flex gap-2">
+                              <Button
+                                onClick={() => { setSelectedOrder(order); setIsAcceptConfirmOpen(true); }}
+                                disabled={cm.mismatched}
+                                className="flex-1 h-11 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white rounded-xl text-xs font-bold"
+                              >
+                                Accept
+                              </Button>
+                              <Button onClick={() => { setSelectedOrder(order); setIsRejectModalOpen(true); }} className="flex-1 h-11 bg-red-600/10 text-red-500 hover:bg-red-600/20 rounded-xl text-xs font-bold ring-1 ring-red-500/20">Reject</Button>
+                            </div>
+                          </div>
+                        );
+                      })()}
                       {order.status === 'pending' && (order.assigned_sub_admin_id === operator?.id || order.assignedSubAdminId === operator?.id) && (
                         <>
                           <Button onClick={() => { setSelectedOrder(order); setIsAcceptConfirmOpen(true); }} className="flex-1 h-11 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold">Confirm Claim</Button>

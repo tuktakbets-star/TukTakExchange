@@ -157,7 +157,7 @@ export default function AdminLayout() {
         }
       }
 
-      if (document.visibilityState === 'visible' && unassignedOrdersRef.current.length > 0 && now - lastTelegramPing >= 60_000) {
+      if (document.visibilityState === 'visible' && now - lastTelegramPing >= 60_000) {
         lastTelegramPing = now;
         void fetch('/api/telegram-remind', { method: 'POST' }).catch(() => {});
       }

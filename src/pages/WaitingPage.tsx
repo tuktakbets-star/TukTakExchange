@@ -311,7 +311,9 @@ export default function WaitingPage() {
       if (saId && tx.sub_admin_action !== 'finalize_completed') {
         const { data: subAdmin } = await supabaseService.getDocument('sub_admins', saId);
         if (subAdmin) {
-          const currentBal = Number(subAdmin.walletBalance || 0);
+          const currentBal = Number(
+            subAdmin.walletBalance ?? subAdmin.wallet_balance ?? subAdmin.vndBalance ?? subAdmin.vnd_balance ?? 0
+          );
           const saCurrency = String(subAdmin.balanceType || subAdmin.balance_type || tx.currency || 'USD').toUpperCase();
 
           // Logic: Add Money/Cash In = Debit (Decrease), Exchange/Withdraw/Recharge = Credit (Increase)
@@ -328,7 +330,9 @@ export default function WaitingPage() {
           const newSaBalance = roundByCurrency(currentBal + delta, saCurrency);
 
           await supabaseService.updateDocument('sub_admins', saId, {
+            walletBalance: newSaBalance,
             wallet_balance: newSaBalance,
+            ...(saCurrency === 'VND' ? { vndBalance: newSaBalance, vnd_balance: newSaBalance } : {}),
             last_order_id: txId,
             updated_at: new Date().toISOString()
           });
@@ -338,6 +342,7 @@ export default function WaitingPage() {
             sub_admin_id: saId,
             type: isDebit ? 'debit' : 'credit',
             amount: Math.abs(delta),
+            currency: saCurrency,
             reason: `Order #${txId} completed (${baseAmount} ${sourceCurr} -> ${Math.abs(impactAmount)} ${saCurrency})`,
             order_id: txId,
             balance_after: newSaBalance,

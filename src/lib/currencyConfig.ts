@@ -205,12 +205,26 @@ const EXTRA_COUNTRY_ALIASES: Array<{ key: string; label: string; aliases: string
   { key: 'GB', label: 'United Kingdom', aliases: ['GB', 'UK', 'GBP', 'UNITED KINGDOM', 'BRITAIN', 'ENGLAND'] },
 ];
 
+export function isAllCountriesValue(input?: string | null): boolean {
+  if (!input) return false;
+  const norm = String(input).trim().toUpperCase().replace(/\s+/g, ' ');
+  return (
+    norm === 'ALL' ||
+    norm === 'ALL COUNTRY' ||
+    norm === 'ALL COUNTRIES' ||
+    norm === 'ALL COUNTRIES (GLOBAL)' ||
+    norm === 'GLOBAL' ||
+    norm === 'ANY' ||
+    norm === '*'
+  );
+}
+
 export function normalizeCountryIdentity(input?: string | null): { key: string; label: string } | null {
   if (!input) return null;
   const raw = String(input).trim();
   if (!raw) return null;
   const norm = raw.toUpperCase().replace(/\s+/g, ' ');
-  if (norm === 'GLOBAL' || norm === 'UNKNOWN' || norm === 'N/A' || norm === 'NOT SET') {
+  if (norm === 'GLOBAL' || norm === 'UNKNOWN' || norm === 'N/A' || norm === 'NOT SET' || isAllCountriesValue(norm)) {
     return null;
   }
 
@@ -507,3 +521,127 @@ export function usdLimitToLocal(
 ): number {
   return roundByCurrency(convertViaUsd(usdLimit, 'USD', localCurrency, usdRates), localCurrency);
 }
+
+export interface CountryBdtRateRule {
+  countryCode: string;
+  currency: string;
+  baseAmount: number;
+  actualBdt: number;
+  operatorBdt: number;
+  publicBdt: number;
+  bdtPerTc: number;
+  enabled?: boolean;
+  updatedAt?: string;
+}
+
+export interface CountryBdtProfitSplit {
+  isValid: boolean;
+  errorMessage?: string;
+  bdtPerTc: number;
+  publicHubRate: number;
+  actualHubRate: number;
+  operatorHubRate: number;
+  publicTc: number;
+  operatorTc: number;
+  actualTc: number;
+  operatorProfitBdt: number;
+  adminProfitBdt: number;
+  totalSpreadBdt: number;
+  operatorProfitTc: number;
+  adminProfitTc: number;
+  operatorCommissionPercent: number;
+  adminProfitPercent: number;
+}
+
+export function getSuggestedBaseAmount(currencyCode: string): number {
+  const code = String(currencyCode || '').toUpperCase();
+  if (code === 'VND' || code === 'IDR') return 1000000;
+  if (code === 'KRW' || code === 'JPY') return 10000;
+  if (code === 'IQD' || code === 'LBP') return 100000;
+  if (code === 'OMR' || code === 'KWD' || code === 'BHD' || code === 'JOD') return 10;
+  return 100;
+}
+
+/**
+ * Computes exact public TC rate, operator profit, and admin profit from simple BDT inputs.
+ * Example (1 TC = 100 BDT):
+ *   VND: base=1,000,000, actual=5,000, operator=4,950, public=4,900
+ *     -> publicHubRate: 1 TC = 20,408.1633 VND (user gets 49.00 TC = 4,900 BDT)
+ *     -> operatorProfit: 50 BDT (0.50 TC)
+ *     -> adminProfit:    50 BDT (0.50 TC)
+ */
+export function computeCountryBdtProfitSplit(
+  rule: Partial<CountryBdtRateRule>,
+  fallbackBdtPerTc: number = 100
+): CountryBdtProfitSplit {
+  const baseAmount = Number(rule.baseAmount || 0);
+  const actualBdt = Number(rule.actualBdt || 0);
+  const operatorBdt = Number(rule.operatorBdt || 0);
+  const publicBdt = Number(rule.publicBdt || 0);
+  const bdtPerTc = Number(rule.bdtPerTc || fallbackBdtPerTc || 100);
+
+  const empty: CountryBdtProfitSplit = {
+    isValid: false,
+    bdtPerTc: bdtPerTc > 0 ? bdtPerTc : 100,
+    publicHubRate: 0,
+    actualHubRate: 0,
+    operatorHubRate: 0,
+    publicTc: 0,
+    operatorTc: 0,
+    actualTc: 0,
+    operatorProfitBdt: 0,
+    adminProfitBdt: 0,
+    totalSpreadBdt: 0,
+    operatorProfitTc: 0,
+    adminProfitTc: 0,
+    operatorCommissionPercent: 0,
+    adminProfitPercent: 0,
+  };
+
+  if (bdtPerTc <= 0 || baseAmount <= 0 || actualBdt <= 0 || operatorBdt <= 0 || publicBdt <= 0) {
+    return { ...empty, errorMessage: 'সব ঘরে ০-এর চেয়ে বড় সংখ্যা লিখুন।' };
+  }
+  if (publicBdt > operatorBdt) {
+    return { ...empty, errorMessage: 'পাবলিক রেট অপারেটর রেটের চেয়ে বেশি হতে পারবে না।' };
+  }
+  if (operatorBdt > actualBdt) {
+    return { ...empty, errorMessage: 'অপারেটর রেট আসল রেটের চেয়ে বেশি হতে পারবে না।' };
+  }
+
+  const publicHubRate = Number(((baseAmount * bdtPerTc) / publicBdt).toFixed(6));
+  const operatorHubRate = Number(((baseAmount * bdtPerTc) / operatorBdt).toFixed(6));
+  const actualHubRate = Number(((baseAmount * bdtPerTc) / actualBdt).toFixed(6));
+
+  const publicTc = publicBdt / bdtPerTc;
+  const operatorTc = operatorBdt / bdtPerTc;
+  const actualTc = actualBdt / bdtPerTc;
+
+  const operatorProfitBdt = operatorBdt - publicBdt;
+  const adminProfitBdt = actualBdt - operatorBdt;
+  const totalSpreadBdt = actualBdt - publicBdt;
+
+  const operatorProfitTc = operatorProfitBdt / bdtPerTc;
+  const adminProfitTc = adminProfitBdt / bdtPerTc;
+
+  const operatorCommissionPercent = publicBdt > 0 ? (operatorProfitBdt / publicBdt) * 100 : 0;
+  const adminProfitPercent = publicBdt > 0 ? (adminProfitBdt / publicBdt) * 100 : 0;
+
+  return {
+    isValid: true,
+    bdtPerTc,
+    publicHubRate,
+    actualHubRate,
+    operatorHubRate,
+    publicTc,
+    operatorTc,
+    actualTc,
+    operatorProfitBdt,
+    adminProfitBdt,
+    totalSpreadBdt,
+    operatorProfitTc,
+    adminProfitTc,
+    operatorCommissionPercent,
+    adminProfitPercent,
+  };
+}
+

@@ -185,13 +185,17 @@ async function postDeviceApi(
         ...headers,
       },
       body: JSON.stringify(payload),
+      ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? { signal: AbortSignal.timeout(8000) }
+        : {}),
     });
     const data = (await res.json().catch(() => ({ ok: false, error: 'Invalid response' }))) as DeviceApiResponse;
     return { status: res.status, data };
   } catch (err: any) {
+    const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
     return {
       status: 0,
-      data: { ok: false, error: err?.message || 'Network error' },
+      data: { ok: false, error: isTimeout ? 'Request timeout' : err?.message || 'Network error' },
     };
   }
 }

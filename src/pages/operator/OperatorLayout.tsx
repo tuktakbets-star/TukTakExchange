@@ -23,7 +23,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { supabaseService, where, orderBy, limit } from '@/lib/supabaseService';
-import { formatCurrencyAmount } from '@/lib/currencyConfig';
+import { convertViaUsd, DEFAULT_USD_RATES, formatCurrencyAmount } from '@/lib/currencyConfig';
 import SupportRingOverlay from '@/components/SupportRingOverlay';
 import { PWAInstallButton } from '@/components/PWAInstallButton';
 import { clearOperatorSession, hydrateOperatorSession } from '@/lib/operatorSession';
@@ -219,12 +219,22 @@ export default function OperatorLayout() {
 
       publicOrdersRef.current = publicOrders;
 
-      // Prune reminder timestamps for orders that were accepted or closed
+      // Prune reminder and seen timestamps for orders that were accepted or closed
+      // so if a Withdraw/Exchange order is auto-released after 15m, operator apps alert again
       Object.keys(lastRemindedMapRef.current).forEach((id) => {
         if (!currentPendingIds.has(id)) {
           delete lastRemindedMapRef.current[id];
         }
       });
+      if (seenPendingOrderIdsRef.current) {
+        const seenSet = seenPendingOrderIdsRef.current;
+        Array.from(seenSet).forEach((id) => {
+          const idStr = String(id);
+          if (!currentPendingIds.has(idStr)) {
+            seenSet.delete(idStr);
+          }
+        });
+      }
 
       const allActive = [...publicOrders, ...myOrders];
       setPendingOrdersCount(allActive.length);
@@ -268,8 +278,8 @@ export default function OperatorLayout() {
         }
       }
 
-      // Ping backend reminder route every 60s when tab is active so Vercel serverless also sends 5-min Telegram alerts
-      if (document.visibilityState === 'visible' && publicOrdersRef.current.length > 0 && now - lastTelegramPing >= 60_000) {
+      // Ping backend reminder/auto-release route every 60s when tab is active so 5-min alerts & 15-min Withdraw/Exchange auto-release run reliably
+      if (document.visibilityState === 'visible' && now - lastTelegramPing >= 60_000) {
         lastTelegramPing = now;
         void fetch('/api/telegram-remind', { method: 'POST' }).catch(() => {});
       }
@@ -385,8 +395,12 @@ export default function OperatorLayout() {
   };
 
   const isExpanded = (path: string) => expandedItems.includes(path);
-  const opCurrency = operator?.balanceType || operator?.balance_type || 'VND';
-  const currentOpBalance = ledgerBalance !== null ? ledgerBalance : (operator?.walletBalance ?? operator?.wallet_balance ?? 0);
+  const opCurrency = String(operator?.balanceType || operator?.balance_type || 'USD').toUpperCase();
+  const rawOpBalance = ledgerBalance !== null ? ledgerBalance : (operator?.walletBalance ?? operator?.wallet_balance ?? 0);
+  const currentOpBalanceTc =
+    opCurrency === 'USD' || opCurrency === 'TC' || opCurrency === 'USDT'
+      ? Number(rawOpBalance || 0)
+      : convertViaUsd(Number(rawOpBalance || 0), opCurrency, 'USD', DEFAULT_USD_RATES);
 
   if (!operatorSession?.id) {
     return <Navigate to="/operator/login" replace />;
@@ -523,7 +537,7 @@ export default function OperatorLayout() {
             </div>
             <div className="pt-3 border-t border-white/5">
                <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest mb-1">Wallet Balance</p>
-               <p className="text-sm font-black text-white">{formatCurrencyAmount(currentOpBalance, opCurrency)} {opCurrency}</p>
+               <p className="text-sm font-black text-white">{formatCurrencyAmount(currentOpBalanceTc, 'USD')}</p>
             </div>
           </div>
           <Button
@@ -594,9 +608,9 @@ export default function OperatorLayout() {
             </button>
             <div className="h-8 w-[1px] bg-white/5 mx-2" />
             <div className="text-right">
-              <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-1">{opCurrency} Balance</p>
+              <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-1">TC Balance</p>
               <p className="text-lg font-black text-blue-500 leading-none">
-                {formatCurrencyAmount(currentOpBalance, opCurrency)} {opCurrency}
+                {formatCurrencyAmount(currentOpBalanceTc, 'USD')}
               </p>
             </div>
           </div>
@@ -615,9 +629,9 @@ export default function OperatorLayout() {
           <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             {operator && (
               <div className="flex flex-col items-end max-w-[115px] sm:max-w-[150px]">
-                <span className="text-[8px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-0.5">Wallet</span>
+                <span className="text-[8px] font-bold text-slate-500 uppercase tracking-widest leading-none mb-0.5">TC Wallet</span>
                 <span className="text-[11px] sm:text-xs font-black text-blue-400 truncate max-w-full tabular-nums">
-                  {formatCurrencyAmount(currentOpBalance, opCurrency)} {opCurrency}
+                  {formatCurrencyAmount(currentOpBalanceTc, 'USD')}
                 </span>
               </div>
             )}

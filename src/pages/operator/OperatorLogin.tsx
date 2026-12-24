@@ -29,8 +29,34 @@ export default function OperatorLogin() {
     setLoading(true);
 
     try {
-      // 1. Check login attempts/lockout logic
-      const { data: attempts } = await supabaseService.getDocument('sub_admin_login_attempts', username);
+      const cleanUsername = username.trim();
+      const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+        Promise.race([
+          promise,
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`${label} timeout — ইন্টারনেট বা ডাটাবেস ধীর, আবার চেষ্টা করুন।`)), ms)
+          ),
+        ]);
+
+      // 1 & 2. Check lockout and fetch sub_admin in parallel with strict timeouts
+      const [attemptsRes, subAdminRes] = await Promise.all([
+        withTimeout(
+          supabaseService.getDocument('sub_admin_login_attempts', cleanUsername).catch(() => ({ data: null })),
+          6000,
+          'Lockout check'
+        ),
+        withTimeout(
+          (supabase as any)
+            .from('sub_admins')
+            .select('*')
+            .eq('username', cleanUsername)
+            .maybeSingle(),
+          10000,
+          'Operator lookup'
+        ),
+      ]);
+
+      const attempts = attemptsRes?.data;
       if (attempts && attempts.locked_until && new Date(attempts.locked_until) > new Date()) {
         const remaining = Math.ceil((new Date(attempts.locked_until).getTime() - Date.now()) / (1000 * 60));
         toast.error(`Account locked. Try again in ${remaining} minutes.`);
@@ -38,12 +64,7 @@ export default function OperatorLogin() {
         return;
       }
 
-      // 2. Fetch sub admin by username
-      const { data: subAdmin, error } = await supabase
-        .from('sub_admins')
-        .select('*')
-        .eq('username', username)
-        .maybeSingle();
+      const { data: subAdmin, error } = (subAdminRes || {}) as any;
 
       if (error) {
         if (error.code === '42P01') {
@@ -63,36 +84,33 @@ export default function OperatorLogin() {
       // 3. Verify password
       const isMatch = await bcrypt.compare(password, subAdmin.password);
       if (!isMatch) {
-        // Handle failed attempt
+        // Handle failed attempt in background
         const currentAttempts = (attempts?.attempts || 0) + 1;
         if (currentAttempts >= 5) {
           const lockedUntil = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-          await supabaseService.setDocument('sub_admin_login_attempts', username, {
+          supabaseService.setDocument('sub_admin_login_attempts', cleanUsername, {
             attempts: 0,
             last_attempt: new Date().toISOString(),
             locked_until: lockedUntil
-          });
+          }).catch(() => {});
         } else {
-          await supabaseService.setDocument('sub_admin_login_attempts', username, {
+          supabaseService.setDocument('sub_admin_login_attempts', cleanUsername, {
             attempts: currentAttempts,
             last_attempt: new Date().toISOString()
-          });
+          }).catch(() => {});
         }
         throw new Error('Invalid username or password');
       }
 
-      // 4. Reset attempts on success
-      await supabaseService.setDocument('sub_admin_login_attempts', username, {
+      // 4. Reset attempts on success (non-blocking)
+      supabaseService.setDocument('sub_admin_login_attempts', cleanUsername, {
         attempts: 0,
         last_attempt: new Date().toISOString(),
         locked_until: null
-      });
+      }).catch(() => {});
 
-      // 5. Register device with server (captures real IP, blocks banned devices, issues verified sessionToken)
-      let regRes = await registerOperatorDevice(username, password);
-      if (!regRes.data?.ok && regRes.status !== 403 && regRes.status !== 401) {
-        regRes = await registerOperatorDevice(username, password);
-      }
+      // 5. Register device with server (8s timeout inside deviceTracker; never double-hang on timeout)
+      const regRes = await registerOperatorDevice(cleanUsername, password);
       if (regRes.status === 403 || regRes.status === 401) {
         throw new Error(regRes.data?.error || 'এই ডিভাইসটি ব্লক করা আছে। অন্য ডিভাইস থেকে আনব্লক করুন।');
       }
@@ -100,22 +118,7 @@ export default function OperatorLogin() {
       const issuedSessionToken = regRes.data?.ok ? regRes.data.sessionToken : undefined;
       const detectedIp = regRes.data?.device?.ip || 'Unknown';
 
-      // Best-effort legacy log insert for admin sub_admin_logs
-      await supabaseService.addDocument('sub_admin_devices', {
-        sub_admin_id: subAdmin.id,
-        device_name: regRes.data?.device?.label || navigator.platform,
-        ip_address: detectedIp,
-        browser: navigator.userAgent,
-        logged_in_at: new Date().toISOString(),
-        is_current: true
-      }).catch(() => {});
-
-      // 6. Set persistent session & mark online
-      await supabase
-        .from('sub_admins')
-        .update({ is_online: true, updated_at: new Date().toISOString() })
-        .eq('id', subAdmin.id);
-
+      // 6. Save persistent session immediately so operator enters dashboard without waiting for logs
       saveOperatorSession({
         id: subAdmin.id,
         username: subAdmin.username,
@@ -125,6 +128,22 @@ export default function OperatorLogin() {
         sessionToken: issuedSessionToken,
         at: Date.now()
       });
+
+      // Best-effort background log insert & online status update (non-blocking)
+      supabaseService.addDocument('sub_admin_devices', {
+        sub_admin_id: subAdmin.id,
+        device_name: regRes.data?.device?.label || navigator.platform,
+        ip_address: detectedIp,
+        browser: navigator.userAgent,
+        logged_in_at: new Date().toISOString(),
+        is_current: true
+      }).catch(() => {});
+
+      (supabase as any)
+        .from('sub_admins')
+        .update({ is_online: true, updated_at: new Date().toISOString() })
+        .eq('id', subAdmin.id)
+        .then(() => {}, () => {});
 
       toast.success('Welcome back, Operator!');
       navigate('/operator/dashboard');

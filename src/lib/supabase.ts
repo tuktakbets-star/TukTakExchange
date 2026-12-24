@@ -49,31 +49,53 @@ const supabaseFetch: typeof fetch = async (input, init) => {
   const method = String(init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
 
   const isAuthUserGet = method === 'GET' && /\/auth\/v1\/user(?:\?|$)/.test(urlStr);
-  if (isAuthUserGet) {
-    if (primedAuthUser && Date.now() < primedAuthUser.expiresAt) {
-      const authHeader =
-        getHeaderValue(init?.headers, 'authorization') ||
-        (input instanceof Request ? input.headers.get('authorization') || '' : '');
-      if (authHeader === `Bearer ${primedAuthUser.token}`) {
-        return new Response(JSON.stringify(primedAuthUser.user), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-    }
-
-    if (!init?.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-      return fetch(input, { ...init, signal: AbortSignal.timeout(12000) });
+  if (isAuthUserGet && primedAuthUser && Date.now() < primedAuthUser.expiresAt) {
+    const authHeader =
+      getHeaderValue(init?.headers, 'authorization') ||
+      (input instanceof Request ? input.headers.get('authorization') || '' : '');
+    if (authHeader === `Bearer ${primedAuthUser.token}`) {
+      return new Response(JSON.stringify(primedAuthUser.user), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
   }
 
+  const isAuthEndpoint = /\/auth\/v1\//.test(urlStr);
+  if (isAuthEndpoint && !init?.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return fetch(input, { ...init, signal: AbortSignal.timeout(12000) });
+  }
+
   return fetch(input, init);
+};
+
+// In-process serialized lock queue so suspended background tabs can never deadlock login on navigator.locks
+const processLockQueues = new Map<string, Promise<any>>();
+const runProcessLock = async <R>(name: string, fn: () => Promise<R>): Promise<R> => {
+  const prev = processLockQueues.get(name) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  processLockQueues.set(name, next);
+  try {
+    return await next;
+  } finally {
+    if (processLockQueues.get(name) === next) {
+      processLockQueues.delete(name);
+    }
+  }
 };
 
 // Create a dummy client if not configured to prevent crashes during module initialization
 export const supabase = isSupabaseConfigured 
   ? createClient(supabaseUrl, supabaseAnonKey, {
       global: { fetch: supabaseFetch },
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+        lock: async <R>(name: string, _acquireTimeout: number, fn: () => Promise<R>): Promise<R> => {
+          return runProcessLock(name, fn);
+        },
+      },
     })
   : {
       auth: {

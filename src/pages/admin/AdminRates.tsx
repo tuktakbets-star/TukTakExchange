@@ -27,6 +27,9 @@ import {
   PAYOUT_CURRENCIES,
   ALL_CURRENCIES,
   DEFAULT_USD_RATES,
+  CountryBdtRateRule,
+  computeCountryBdtProfitSplit,
+  getSuggestedBaseAmount,
   convertViaUsd,
   getCurrencySymbol,
   formatCurrencyAmount
@@ -46,6 +49,29 @@ export default function AdminRates() {
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [confirmConfig, setConfirmConfig] = useState<any>(null);
 
+  // Country BDT Auto-Profit Rate Rules state
+  const [bdtRulesDocId, setBdtRulesDocId] = useState<string | null>(null);
+  const [bdtRules, setBdtRules] = useState<Record<string, CountryBdtRateRule>>({});
+  const [savingBdtRule, setSavingBdtRule] = useState(false);
+  const [syncWithdrawRate, setSyncWithdrawRate] = useState(true);
+  const [bdtForm, setBdtForm] = useState<{
+    countryCode: string;
+    currency: string;
+    baseAmount: string;
+    actualBdt: string;
+    operatorBdt: string;
+    publicBdt: string;
+    bdtPerTc: string;
+  }>({
+    countryCode: 'VN',
+    currency: 'VND',
+    baseAmount: '1000000',
+    actualBdt: '5000',
+    operatorBdt: '4950',
+    publicBdt: '4900',
+    bdtPerTc: '100',
+  });
+
   useEffect(() => {
     setHubRates(prev => ({ ...DEFAULT_USD_RATES, ...prev, ...usdRates }));
   }, [usdRates]);
@@ -56,8 +82,189 @@ export default function AdminRates() {
       setRates(data);
       setLoading(false);
     });
-    return () => unsubRates();
+    const unsubBdtRules = supabaseService.subscribeToCollection(
+      'admin_settings',
+      [where('key', '==', 'country_bdt_rate_rules')],
+      (docs) => {
+        const doc = docs?.[0];
+        if (doc) {
+          setBdtRulesDocId(doc.id);
+          setBdtRules((doc.value && typeof doc.value === 'object') ? doc.value : {});
+        } else {
+          setBdtRulesDocId(null);
+          setBdtRules({});
+        }
+      }
+    );
+    return () => {
+      unsubRates();
+      unsubBdtRules();
+    };
   }, []);
+
+  const handleSelectBdtCountry = (currencyCode: string) => {
+    const country = SENDER_COUNTRIES.find(c => c.currency === currencyCode);
+    const existing = bdtRules[currencyCode];
+    if (existing) {
+      setBdtForm({
+        countryCode: existing.countryCode || country?.code || currencyCode,
+        currency: existing.currency,
+        baseAmount: String(existing.baseAmount),
+        actualBdt: String(existing.actualBdt),
+        operatorBdt: String(existing.operatorBdt),
+        publicBdt: String(existing.publicBdt),
+        bdtPerTc: String(existing.bdtPerTc || hubRates.BDT || 100),
+      });
+    } else {
+      setBdtForm({
+        countryCode: country?.code || currencyCode,
+        currency: currencyCode,
+        baseAmount: String(getSuggestedBaseAmount(currencyCode)),
+        actualBdt: '',
+        operatorBdt: '',
+        publicBdt: '',
+        bdtPerTc: String(Number(hubRates.BDT) > 0 ? Math.round(Number(hubRates.BDT) * 100) / 100 : 100),
+      });
+    }
+  };
+
+  const liveBdtSplit = computeCountryBdtProfitSplit({
+    baseAmount: parseFloat(bdtForm.baseAmount) || 0,
+    actualBdt: parseFloat(bdtForm.actualBdt) || 0,
+    operatorBdt: parseFloat(bdtForm.operatorBdt) || 0,
+    publicBdt: parseFloat(bdtForm.publicBdt) || 0,
+    bdtPerTc: parseFloat(bdtForm.bdtPerTc) || 100,
+  });
+
+  const handleSaveBdtRule = async () => {
+    if (!liveBdtSplit.isValid) {
+      toast.error(liveBdtSplit.errorMessage || 'সঠিক সংখ্যা দিন');
+      return;
+    }
+    setSavingBdtRule(true);
+    try {
+      const now = new Date().toISOString();
+      const curr = bdtForm.currency.toUpperCase();
+      const newRule: CountryBdtRateRule = {
+        countryCode: bdtForm.countryCode,
+        currency: curr,
+        baseAmount: parseFloat(bdtForm.baseAmount),
+        actualBdt: parseFloat(bdtForm.actualBdt),
+        operatorBdt: parseFloat(bdtForm.operatorBdt),
+        publicBdt: parseFloat(bdtForm.publicBdt),
+        bdtPerTc: liveBdtSplit.bdtPerTc,
+        enabled: true,
+        updatedAt: now,
+      };
+      const updatedRules = { ...bdtRules, [curr]: newRule };
+
+      // 1. Save rule in admin_settings -> country_bdt_rate_rules
+      if (bdtRulesDocId) {
+        await supabaseService.updateDocument('admin_settings', bdtRulesDocId, {
+          value: updatedRules,
+          updated_at: now,
+        });
+      } else {
+        const res = await supabaseService.addDocument('admin_settings', {
+          key: 'country_bdt_rate_rules',
+          value: updatedRules,
+          updated_at: now,
+        });
+        if (res?.id) setBdtRulesDocId(res.id);
+      }
+
+      // 2. Auto-update Universal Rate Hub (global_settings.value.usdRates)
+      const nextUsdRates: Record<string, number> = {
+        ...DEFAULT_USD_RATES,
+        ...hubRates,
+        USD: 1,
+        USDT: 1,
+        BDT: liveBdtSplit.bdtPerTc,
+        [curr]: liveBdtSplit.publicHubRate,
+      };
+      if (globalSettingsDoc?.id) {
+        await supabaseService.updateDocument('admin_settings', globalSettingsDoc.id, {
+          value: {
+            ...(globalSettingsDoc.value || {}),
+            usdRates: nextUsdRates,
+          },
+          updated_at: now,
+        });
+      } else {
+        await supabaseService.addDocument('admin_settings', {
+          key: 'global_settings',
+          value: { usdRates: nextUsdRates },
+          updated_at: now,
+        });
+      }
+      setHubRates(nextUsdRates);
+
+      // 3. Optionally sync operator_withdraw_rates so 1 TC = bdtPerTc BDT matches
+      if (syncWithdrawRate) {
+        const allSettings = await supabaseService.getCollection('admin_settings', []);
+        const wdDoc = allSettings?.find((s: any) => s.key === 'operator_withdraw_rates');
+        const currentWd = (wdDoc?.value && typeof wdDoc.value === 'object') ? wdDoc.value : {};
+        const nextWd = {
+          ...currentWd,
+          [bdtForm.countryCode]: {
+            rateToBdt: liveBdtSplit.bdtPerTc,
+            currency: curr,
+            updatedAt: now,
+          },
+          USD: {
+            rateToBdt: liveBdtSplit.bdtPerTc,
+            currency: 'USD',
+            updatedAt: now,
+          },
+        };
+        if (wdDoc?.id) {
+          await supabaseService.updateDocument('admin_settings', wdDoc.id, {
+            value: nextWd,
+            updated_at: now,
+          });
+        } else {
+          await supabaseService.addDocument('admin_settings', {
+            key: 'operator_withdraw_rates',
+            value: nextWd,
+            updated_at: now,
+          });
+        }
+      }
+
+      setBdtRules(updatedRules);
+      toast.success(`${curr} অটো-রেট ও লাভ সেভ হয়েছে! পাবলিক: 1 TC = ${liveBdtSplit.publicHubRate.toFixed(2)} ${curr}`);
+    } catch (err) {
+      console.error('BDT rule save error:', err);
+      toast.error('রেট সেভ করতে সমস্যা হয়েছে');
+    } finally {
+      setSavingBdtRule(false);
+    }
+  };
+
+  const handleDeleteBdtRule = (curr: string) => {
+    setConfirmConfig({
+      title: `${curr} অটো-লাভ রুল মুছে ফেলবেন?`,
+      description: 'মুছে ফেললে এই দেশের অর্ডারে আর অটো BDT-রুলের কমিশন যুক্ত হবে না (অপারেটরের ব্যক্তিগত কমিশন চালু থাকবে)।',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          const next = { ...bdtRules };
+          delete next[curr];
+          if (bdtRulesDocId) {
+            await supabaseService.updateDocument('admin_settings', bdtRulesDocId, {
+              value: next,
+              updated_at: new Date().toISOString(),
+            });
+          }
+          setBdtRules(next);
+          toast.success(`${curr} রুল মুছে ফেলা হয়েছে`);
+        } catch {
+          toast.error('মুছতে সমস্যা হয়েছে');
+        }
+      },
+    });
+    setIsConfirmOpen(true);
+  };
 
   const handleSaveUsdHub = async () => {
     setSavingHub(true);
@@ -213,6 +420,226 @@ export default function AdminRates() {
           <p className="text-slate-400 mt-1">{t('realTimeStats')}</p>
         </div>
       </div>
+
+      {/* Country BDT Auto-Profit Rate Manager (Zero TC Math Needed) */}
+      <Card className="glass-dark border-emerald-500/20 rounded-[2.5rem] p-6 sm:p-8 shadow-2xl shadow-emerald-500/5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 bg-emerald-500/15 rounded-2xl flex items-center justify-center text-emerald-400">
+              <Calculator className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-xl font-display font-bold text-white">সহজ BDT অটো-লাভ ও রেট সেটআপ</h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                শুধু <span className="text-white font-bold">আসল BDT</span>, <span className="text-amber-300 font-bold">অপারেটর BDT</span> আর <span className="text-emerald-300 font-bold">পাবলিক BDT</span> লিখুন — অ্যাপ নিজে থেকেই TC রেট, অপারেটরের কমিশন ও আপনার লাভ অটো হিসাব করবে।
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 bg-black/30 border border-white/10 rounded-2xl px-3 py-2 shrink-0">
+            <span className="text-[11px] font-bold text-slate-400 whitespace-nowrap">1 TC =</span>
+            <Input
+              type="number"
+              step="any"
+              value={bdtForm.bdtPerTc}
+              onChange={(e) => setBdtForm(prev => ({ ...prev, bdtPerTc: e.target.value }))}
+              className="h-8 w-20 bg-white/5 border-white/10 rounded-lg font-mono font-bold text-sm text-amber-300 text-center px-2"
+            />
+            <span className="text-[11px] font-bold text-amber-300">৳ BDT</span>
+            {Number(bdtForm.bdtPerTc) !== 100 && (
+              <button
+                type="button"
+                onClick={() => setBdtForm(prev => ({ ...prev, bdtPerTc: '100' }))}
+                className="text-[10px] font-black text-emerald-400 hover:text-emerald-300 px-2 py-1 rounded-lg bg-emerald-500/10 whitespace-nowrap"
+              >
+                ১০০ করুন
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-5">
+          <div className="space-y-1.5">
+            <Label className="text-[10px] uppercase tracking-widest text-slate-400">দেশ নির্বাচন করুন</Label>
+            <select
+              value={bdtForm.currency}
+              onChange={(e) => handleSelectBdtCountry(e.target.value)}
+              className="w-full h-12 bg-black/40 border border-white/10 rounded-2xl px-3 text-sm font-bold text-white outline-none focus:ring-2 focus:ring-emerald-500/30"
+            >
+              {SENDER_COUNTRIES.map((c) => (
+                <option key={c.code} value={c.currency}>
+                  {c.flag} {c.name} ({c.currency})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-[10px] uppercase tracking-widest text-slate-400">বেস পরিমাণ ({bdtForm.currency})</Label>
+            <Input
+              type="number"
+              step="any"
+              placeholder="1000000"
+              value={bdtForm.baseAmount}
+              onChange={(e) => setBdtForm(prev => ({ ...prev, baseAmount: e.target.value }))}
+              className="h-12 bg-black/40 border-white/10 rounded-2xl font-mono font-bold text-white"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-[10px] uppercase tracking-widest text-blue-300">আসল রেট (৳ BDT)</Label>
+            <Input
+              type="number"
+              step="any"
+              placeholder="5000"
+              value={bdtForm.actualBdt}
+              onChange={(e) => setBdtForm(prev => ({ ...prev, actualBdt: e.target.value }))}
+              className="h-12 bg-blue-500/5 border-blue-500/25 rounded-2xl font-mono font-bold text-blue-200"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-[10px] uppercase tracking-widest text-amber-300">অপারেটর রেট (৳ BDT)</Label>
+            <Input
+              type="number"
+              step="any"
+              placeholder="4950"
+              value={bdtForm.operatorBdt}
+              onChange={(e) => setBdtForm(prev => ({ ...prev, operatorBdt: e.target.value }))}
+              className="h-12 bg-amber-500/5 border-amber-500/25 rounded-2xl font-mono font-bold text-amber-200"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-[10px] uppercase tracking-widest text-emerald-300">পাবলিক রেট (৳ BDT)</Label>
+            <Input
+              type="number"
+              step="any"
+              placeholder="4900"
+              value={bdtForm.publicBdt}
+              onChange={(e) => setBdtForm(prev => ({ ...prev, publicBdt: e.target.value }))}
+              className="h-12 bg-emerald-500/5 border-emerald-500/25 rounded-2xl font-mono font-bold text-emerald-200"
+            />
+          </div>
+        </div>
+
+        {/* Live 3-way auto profit split preview */}
+        {liveBdtSplit.isValid ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
+            <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25">
+              <p className="text-[10px] font-black uppercase tracking-widest text-emerald-300">পাবলিক পাবে (প্রতি {Number(bdtForm.baseAmount).toLocaleString()} {bdtForm.currency})</p>
+              <p className="text-2xl font-black text-white mt-1">৳{Number(bdtForm.publicBdt).toLocaleString()}</p>
+              <p className="text-xs font-bold text-emerald-300 mt-0.5 tabular-nums">
+                = {liveBdtSplit.publicTc.toFixed(2)} TC (1 TC = {liveBdtSplit.publicHubRate.toFixed(2)} {bdtForm.currency})
+              </p>
+            </div>
+            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25">
+              <p className="text-[10px] font-black uppercase tracking-widest text-amber-300">অপারেটরের অটো লাভ (কমিশন)</p>
+              <p className="text-2xl font-black text-white mt-1">+৳{liveBdtSplit.operatorProfitBdt.toLocaleString(undefined, { maximumFractionDigits: 2 })}</p>
+              <p className="text-xs font-bold text-amber-300 mt-0.5 tabular-nums">
+                = +{liveBdtSplit.operatorProfitTc.toFixed(2)} TC (≈ {liveBdtSplit.operatorCommissionPercent.toFixed(2)}%)
+              </p>
+            </div>
+            <div className="p-4 rounded-2xl bg-blue-500/10 border border-blue-500/25">
+              <p className="text-[10px] font-black uppercase tracking-widest text-blue-300">আপনার (এডমিন) লাভ</p>
+              <p className="text-2xl font-black text-white mt-1">+৳{liveBdtSplit.adminProfitBdt.toLocaleString(undefined, { maximumFractionDigits: 2 })}</p>
+              <p className="text-xs font-bold text-blue-300 mt-0.5 tabular-nums">
+                = +{liveBdtSplit.adminProfitTc.toFixed(2)} TC (মোট স্প্রেড ৳{liveBdtSplit.totalSpreadBdt.toLocaleString(undefined, { maximumFractionDigits: 2 })})
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-xs font-bold text-rose-300 mb-5">
+            {liveBdtSplit.errorMessage}
+          </div>
+        )}
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={syncWithdrawRate}
+              onChange={(e) => setSyncWithdrawRate(e.target.checked)}
+              className="w-4 h-4 rounded accent-emerald-500"
+            />
+            <span>অপারেটর Withdraw TK Rate-ও অটো সিঙ্ক করুন (1 TC = ৳{liveBdtSplit.bdtPerTc})</span>
+          </label>
+          <Button
+            type="button"
+            onClick={handleSaveBdtRule}
+            disabled={savingBdtRule || !liveBdtSplit.isValid}
+            className="h-12 px-6 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-2xl shadow-lg shadow-emerald-500/20"
+          >
+            <Save className="w-4 h-4 mr-2" />
+            {savingBdtRule ? 'সেভ হচ্ছে...' : 'সেভ করুন ও অটো-রেট চালু করুন'}
+          </Button>
+        </div>
+
+        {/* Saved Country BDT Auto-Profit Rules */}
+        {Object.keys(bdtRules).length > 0 && (
+          <div className="mt-6 pt-6 border-t border-white/10 space-y-3">
+            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">সেভ করা দেশের অটো-লাভ রুল ({Object.keys(bdtRules).length})</p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {(Object.entries(bdtRules) as Array<[string, CountryBdtRateRule]>).map(([currKey, r]) => {
+                const country = SENDER_COUNTRIES.find(c => c.currency === currKey);
+                const sp = computeCountryBdtProfitSplit(r, r.bdtPerTc || 100);
+                return (
+                  <div key={currKey} className="p-4 rounded-2xl bg-white/5 border border-white/10 flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-lg">{country?.flag || '🌍'}</span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-black text-white truncate">
+                            {country?.name || currKey} ({currKey})
+                          </p>
+                          <p className="text-[10px] text-slate-400">
+                            প্রতি {Number(r.baseAmount).toLocaleString()} {currKey} • 1 TC = ৳{r.bdtPerTc || 100}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => handleSelectBdtCountry(currKey)}
+                          className="h-8 px-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-slate-200"
+                        >
+                          এডিট
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          onClick={() => handleDeleteBdtRule(currKey)}
+                          className="h-8 w-8 rounded-xl text-slate-500 hover:text-rose-400 hover:bg-rose-500/10"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-[11px] pt-2 border-t border-white/5">
+                      <div>
+                        <span className="text-slate-500 block">আসল / অপারেটর / পাবলিক</span>
+                        <span className="font-bold text-white tabular-nums">
+                          ৳{r.actualBdt} / ৳{r.operatorBdt} / ৳{r.publicBdt}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-amber-400 block">অপারেটর লাভ</span>
+                        <span className="font-bold text-amber-300 tabular-nums">
+                          +৳{sp.operatorProfitBdt.toFixed(0)} ({sp.operatorProfitTc.toFixed(2)} TC)
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-blue-400 block">আপনার লাভ</span>
+                        <span className="font-bold text-blue-300 tabular-nums">
+                          +৳{sp.adminProfitBdt.toFixed(0)} ({sp.adminProfitTc.toFixed(2)} TC)
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </Card>
 
       {/* Universal 1 TC = 1 Tuktak Coin Hub */}
       <Card className="glass-dark border-white/10 rounded-[2.5rem] p-8">

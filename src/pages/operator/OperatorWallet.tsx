@@ -30,10 +30,12 @@ import { Label } from '@/components/ui/label';
 import { ImageViewer } from '@/components/ImageViewer';
 
 import { useNavigate } from 'react-router-dom';
-import { SENDER_COUNTRIES, PAYOUT_CURRENCIES, formatCurrencyAmount } from '@/lib/currencyConfig';
+import { SENDER_COUNTRIES, formatCurrencyAmount, normalizeCountryIdentity } from '@/lib/currencyConfig';
+import { useUsdRates } from '@/hooks/useUsdRates';
 
 export default function OperatorWallet() {
   const navigate = useNavigate();
+  const { convert } = useUsdRates();
   const [operator, setOperator] = useState<any>(null);
   const [transactions, setTransactions] = useState<any[]>([]);
   const [filterType, setFilterType] = useState<'all' | 'debit' | 'credit'>('all');
@@ -42,7 +44,7 @@ export default function OperatorWallet() {
   const [requestForm, setRequestForm] = useState({
     amount: '',
     country: 'Bangladesh',
-    balanceType: 'VND',
+    balanceType: 'USD', // Internally USD = 1 TC; always shown as TC
     accountType: 'Bkash',
     withdrawalAccountName: '',
     withdrawalAccountNumber: '',
@@ -54,6 +56,7 @@ export default function OperatorWallet() {
   const [password, setPassword] = useState('');
   const [adminBankSettings, setAdminBankSettings] = useState<any>(null);
   const [adminBanks, setAdminBanks] = useState<any[]>([]);
+  const [withdrawRates, setWithdrawRates] = useState<Record<string, { rateToBdt: number; currency?: string }>>({});
 
   useEffect(() => {
     const sessionStr = sessionStorage.getItem('operator_session');
@@ -67,8 +70,17 @@ export default function OperatorWallet() {
     const unsubOp = supabaseService.subscribeToDocument('sub_admins', session.id, (data) => {
       if (data) {
         setOperator(data);
-        const cur = data.balanceType || data.balance_type;
-        if (cur) setRequestForm(prev => ({ ...prev, balanceType: cur }));
+        const opCountry = data.currentCountry || data.current_country;
+        setRequestForm(prev => ({
+          ...prev,
+          balanceType: 'USD',
+          ...(opCountry &&
+          String(opCountry).trim().toUpperCase() !== 'ALL' &&
+          String(opCountry).trim().toUpperCase() !== 'GLOBAL' &&
+          prev.country === 'Bangladesh'
+            ? { country: opCountry }
+            : {}),
+        }));
       }
     });
 
@@ -103,6 +115,25 @@ export default function OperatorWallet() {
     if (settings) {
       setAdminBankSettings(settings.value);
     }
+    const rateSettings = data?.find((s: any) => s.key === 'operator_withdraw_rates');
+    if (rateSettings?.value && typeof rateSettings.value === 'object') {
+      setWithdrawRates(rateSettings.value);
+    }
+  };
+
+  const getActiveWithdrawRate = (countryInput?: string, currInput?: string): { rate: number; source: string } => {
+    const norm = normalizeCountryIdentity(countryInput);
+    if (norm && withdrawRates[norm.key]?.rateToBdt > 0) {
+      return { rate: Number(withdrawRates[norm.key].rateToBdt), source: norm.label };
+    }
+    const currUpper = String(currInput || '').toUpperCase();
+    const byCurr = (Object.entries(withdrawRates) as [string, any][]).find(
+      ([k, v]) => (v?.currency || '').toUpperCase() === currUpper || k.toUpperCase() === currUpper
+    );
+    if (byCurr && Number(byCurr[1]?.rateToBdt) > 0) {
+      return { rate: Number(byCurr[1].rateToBdt), source: currUpper };
+    }
+    return { rate: 0, source: '' };
   };
 
   const flow = getTotalFlow();
@@ -131,10 +162,15 @@ export default function OperatorWallet() {
       }
 
       const numAmount = Number(requestForm.amount);
-      const ledgerBalance = flow.credit - flow.debit;
+      const rawOpCurr = String(operator?.balanceType || operator?.balance_type || 'USD').toUpperCase();
+      const rawLedgerBalance = flow.credit - flow.debit;
+      const ledgerBalanceTc =
+        rawOpCurr === 'USD' || rawOpCurr === 'TC' || rawOpCurr === 'USDT'
+          ? rawLedgerBalance
+          : convert(rawLedgerBalance, rawOpCurr, 'USD');
       
-      if (requestDialog.type === 'withdraw' && numAmount > ledgerBalance) {
-        toast.error('Insufficient balance for withdrawal');
+      if (requestDialog.type === 'withdraw' && numAmount > ledgerBalanceTc) {
+        toast.error('Insufficient TC balance for withdrawal');
         setIsSubmitting(false);
         return;
       }
@@ -144,19 +180,35 @@ export default function OperatorWallet() {
         proofUrl = await supabaseService.uploadFile(proofFile);
       }
 
+      const activeRate = getActiveWithdrawRate(requestForm.country, requestForm.balanceType);
+      const estimatedBdt =
+        requestDialog.type === 'withdraw' && activeRate.rate > 0
+          ? Math.round(numAmount * activeRate.rate * 100) / 100
+          : 0;
+
       const requestPayload = {
         sub_admin_id: operator.id,
         username: operator.username,
         type: requestDialog.type,
         amount: numAmount,
         country: requestForm.country,
-        balance_type: requestForm.balanceType,
+        balance_type: 'USD', // Stored as USD (1:1 TC)
         account_type: requestForm.accountType,
         withdrawal_account_name: requestForm.withdrawalAccountName,
         withdrawal_account_number: requestForm.withdrawalAccountNumber,
         proof_url: proofUrl,
         tx_id: requestForm.tx_id || '',
-        admin_bank_info: adminBanks[0] || null,
+        admin_bank_info:
+          requestDialog.type === 'withdraw'
+            ? {
+                ...(adminBanks[0] || {}),
+                withdraw_rate_bdt: activeRate.rate || null,
+                estimated_bdt_amount: estimatedBdt || null,
+                operator_full_name: operator.fullName || operator.full_name || '',
+                operator_phone: operator.phone || '',
+                operator_country: operator.currentCountry || operator.current_country || requestForm.country,
+              }
+            : adminBanks[0] || null,
         status: 'pending',
         created_at: new Date().toISOString()
       };
@@ -167,7 +219,7 @@ export default function OperatorWallet() {
       setRequestDialog(prev => ({ ...prev, open: false }));
       
       // Navigate using the saved state or params
-      navigate(`/operator/status?id=${operator.id}&type=${requestDialog.type}&amount=${numAmount}&currency=${requestForm.balanceType}`);
+      navigate(`/operator/status?id=${operator.id}&type=${requestDialog.type}&amount=${numAmount}&currency=TC`);
     } catch (e) {
       toast.error('Failed to send request');
     } finally {
@@ -186,14 +238,20 @@ export default function OperatorWallet() {
     </div>;
   }
 
-  const opCurrency = operator?.balanceType || operator?.balance_type || 'VND';
+  const opRawCurrency = String(operator?.balanceType || operator?.balance_type || 'USD').toUpperCase();
+  const toTc = (val: number, curr?: string | null) => {
+    const code = String(curr || opRawCurrency || 'USD').toUpperCase();
+    if (!code || code === 'USD' || code === 'TC' || code === 'USDT') return Number(val || 0);
+    return convert(Number(val || 0), code, 'USD');
+  };
+  const fmtTc = (val: number, curr?: string | null) => formatCurrencyAmount(toTc(val, curr), 'USD');
 
   return (
     <div className="space-y-8 pb-20">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-display font-black tracking-tight text-white font-black">My Operator Wallet</h1>
-          <p className="text-slate-500 mt-1 font-medium text-[10px] sm:text-sm uppercase tracking-widest">Balance & Transactions</p>
+          <p className="text-slate-500 mt-1 font-medium text-[10px] sm:text-sm uppercase tracking-widest">Balance & Transactions (TC)</p>
         </div>
       </div>
 
@@ -213,10 +271,10 @@ export default function OperatorWallet() {
                       <div className="w-8 h-8 sm:w-10 sm:h-10 bg-blue-600/20 rounded-xl flex items-center justify-center border border-blue-500/30">
                         <Wallet className="w-4 h-4 sm:w-5 sm:h-5 text-blue-500" />
                       </div>
-                      <span className="text-[10px] sm:text-xs font-black text-slate-500 uppercase tracking-[0.2em] sm:tracking-[0.3em]">Current Working Balance</span>
+                      <span className="text-[10px] sm:text-xs font-black text-slate-500 uppercase tracking-[0.2em] sm:tracking-[0.3em]">Current Working Balance (TC)</span>
                    </div>
                    <div className="flex items-baseline gap-2">
-                     <span className="text-3xl sm:text-6xl font-black text-white tracking-tighter shadow-blue-500/20">{formatCurrencyAmount(flow.credit - flow.debit, opCurrency)} {opCurrency}</span>
+                     <span className="text-3xl sm:text-6xl font-black text-white tracking-tighter shadow-blue-500/20">{fmtTc(flow.credit - flow.debit, opRawCurrency)}</span>
                    </div>
                    <div className="inline-flex items-center gap-2 px-3 py-1 bg-green-500/10 border border-green-500/20 rounded-full">
                       <ShieldCheck className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-green-500" />
@@ -266,11 +324,11 @@ export default function OperatorWallet() {
                  <div className="space-y-2">
                     <div className="flex justify-between items-center">
                        <span className="text-white/60 text-[10px] sm:text-xs font-bold tracking-tight">Total Credit (+)</span>
-                       <span className="text-base sm:text-lg font-black text-white">+{formatCurrencyAmount(flow.credit, opCurrency)} {opCurrency}</span>
+                       <span className="text-base sm:text-lg font-black text-white">+{fmtTc(flow.credit, opRawCurrency)}</span>
                     </div>
                     <div className="flex justify-between items-center pt-2 border-t border-white/10">
                        <span className="text-white/60 text-[10px] sm:text-xs font-bold tracking-tight">Total Debit (-)</span>
-                       <span className="text-base sm:text-lg font-black text-white">-{formatCurrencyAmount(flow.debit, opCurrency)} {opCurrency}</span>
+                       <span className="text-base sm:text-lg font-black text-white">-{fmtTc(flow.debit, opRawCurrency)}</span>
                     </div>
                  </div>
               </div>
@@ -353,7 +411,7 @@ export default function OperatorWallet() {
                             <span className={cn(
                                isCredit ? "text-green-500" : "text-red-500"
                             )}>
-                               {isCredit ? '+' : '-'}{formatCurrencyAmount(Number(tx.amount || 0), tx.currency || opCurrency)} {tx.currency || opCurrency}
+                               {isCredit ? '+' : '-'}{fmtTc(Number(tx.amount || 0), tx.currency || opRawCurrency)}
                             </span>
                          </td>
                          <td className="px-6 py-4">
@@ -380,7 +438,7 @@ export default function OperatorWallet() {
                             )}
                          </td>
                          <td className="px-6 py-4 text-right">
-                             <span className="font-black text-white">{formatCurrencyAmount(tx.balanceAfter || 0, tx.currency || opCurrency)} {tx.currency || opCurrency}</span>
+                             <span className="font-black text-white">{fmtTc(Number(tx.balanceAfter || 0), tx.currency || opRawCurrency)}</span>
                          </td>
                       </tr>
                       );
@@ -400,7 +458,7 @@ export default function OperatorWallet() {
           setRequestForm({
             amount: '',
             country: 'Bangladesh',
-            balanceType: opCurrency,
+            balanceType: 'USD',
             accountType: 'Bkash',
             withdrawalAccountName: '',
             withdrawalAccountNumber: '',
@@ -456,24 +514,14 @@ export default function OperatorWallet() {
                   </div>
                   <div className="space-y-2">
                     <Label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Wallet Type</Label>
-                    <select 
-                      value={requestForm.balanceType}
-                      onChange={(e) => setRequestForm(prev => ({ ...prev, balanceType: e.target.value }))}
-                      className="w-full h-12 bg-[#161b22] border border-white/10 px-4 rounded-xl text-xs font-bold appearance-none transition-all focus:ring-blue-500 text-white"
-                    >
-                      <option value="USD">🪙 TC (Tuktak Coin)</option>
-                      {SENDER_COUNTRIES.map((c) => (
-                        <option key={c.currency} value={c.currency}>{c.currency} Wallet ({c.name})</option>
-                      ))}
-                      {PAYOUT_CURRENCIES.map((p) => (
-                        <option key={p.code} value={p.code}>{p.code} Wallet ({p.name})</option>
-                      ))}
-                    </select>
+                    <div className="w-full h-12 bg-amber-500/10 border border-amber-500/25 px-4 rounded-xl flex items-center text-xs font-black text-amber-300">
+                      🪙 TC (Tuktak Coin)
+                    </div>
                   </div>
                 </div>
 
                 <div className="space-y-2">
-                  <Label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Amount ({requestForm.balanceType === 'USD' ? 'TC' : requestForm.balanceType})</Label>
+                  <Label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Amount (TC)</Label>
                   <Input 
                     type="number"
                     placeholder="0.00"
@@ -485,10 +533,50 @@ export default function OperatorWallet() {
 
                 {requestDialog.type === 'withdraw' && (
                   <div className="space-y-4">
+                    {(() => {
+                      const activeRate = getActiveWithdrawRate(requestForm.country, 'USD');
+                      const amt = Number(requestForm.amount || 0);
+                      const estBdt = amt > 0 && activeRate.rate > 0 ? amt * activeRate.rate : 0;
+                      return (
+                        <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-xs space-y-1">
+                          <div className="flex justify-between items-center">
+                            <span className="text-emerald-300 font-bold">Withdraw TK Rate ({requestForm.country})</span>
+                            <span className="text-white font-black font-mono">
+                              {activeRate.rate > 0
+                                ? `1 TC = ৳${activeRate.rate}`
+                                : 'Admin rate not set'}
+                            </span>
+                          </div>
+                          {estBdt > 0 && (
+                            <div className="flex justify-between items-center pt-1 border-t border-emerald-500/15">
+                              <span className="text-emerald-200/80 font-semibold">আপনি পাবেন (আনুমানিক)</span>
+                              <span className="text-emerald-400 font-black text-sm">
+                                ৳{estBdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} BDT
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                    <div className="space-y-2">
+                      <Label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Payment Method</Label>
+                      <select
+                        value={requestForm.accountType}
+                        onChange={(e) => setRequestForm(prev => ({ ...prev, accountType: e.target.value }))}
+                        className="w-full h-12 bg-[#161b22] border border-white/10 px-4 rounded-xl text-xs font-bold text-white"
+                      >
+                        <option value="Bkash">Bkash</option>
+                        <option value="Nagad">Nagad</option>
+                        <option value="Rocket">Rocket</option>
+                        <option value="Upay">Upay</option>
+                        <option value="Bank Transfer">Bank Transfer</option>
+                      </select>
+                    </div>
                     <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-2">
                         <Label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Account Holder</Label>
                         <Input 
+                          placeholder="Full name"
                           value={requestForm.withdrawalAccountName}
                           onChange={(e) => setRequestForm(prev => ({ ...prev, withdrawalAccountName: e.target.value }))}
                           className="h-12 bg-white/5 border-white/10 rounded-xl text-xs font-bold"
@@ -497,6 +585,7 @@ export default function OperatorWallet() {
                       <div className="space-y-2">
                         <Label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Account No</Label>
                         <Input 
+                          placeholder="01XXXXXXXXX"
                           value={requestForm.withdrawalAccountNumber}
                           onChange={(e) => setRequestForm(prev => ({ ...prev, withdrawalAccountNumber: e.target.value }))}
                           className="h-12 bg-white/5 border-white/10 rounded-xl text-xs font-bold"
@@ -587,7 +676,7 @@ export default function OperatorWallet() {
                       <div className="p-6 bg-red-500/5 border border-red-500/10 rounded-3xl space-y-4">
                         <div className="flex justify-between text-sm">
                           <span className="text-slate-500 font-bold">Withdraw Amount</span>
-                          <span className="text-white font-black">{Number(requestForm.amount).toLocaleString()} {requestForm.balanceType}</span>
+                          <span className="text-white font-black">{Number(requestForm.amount).toLocaleString()} TC</span>
                         </div>
                         <Input 
                           type="password"
@@ -697,7 +786,7 @@ export default function OperatorWallet() {
                    </div>
                    <div className="space-y-4">
                      <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1 italic">Amount</p>
-                     <p className="text-sm font-black text-white italic">{formatCurrencyAmount(Number(selectedTx?.amount || 0), selectedTx?.currency || opCurrency)} {selectedTx?.currency || opCurrency}</p>
+                     <p className="text-sm font-black text-white italic">{fmtTc(Number(selectedTx?.amount || 0), selectedTx?.currency || opRawCurrency)}</p>
                    </div>
               </div>
 

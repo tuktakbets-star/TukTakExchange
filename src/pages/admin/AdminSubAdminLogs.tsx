@@ -372,7 +372,7 @@ export default function AdminSubAdminLogs() {
                           <div className="space-y-1">
                             <p className="text-[10px] font-black text-slate-500 uppercase">Wallet Credit</p>
                             <p className="text-sm font-black text-green-500 tabular-nums italic">
-                              {formatCurrencyAmount(logDetails.subAdmin?.wallet_balance || 0, logDetails.subAdmin?.balance_type || logDetails.subAdmin?.balanceType || 'VND')} {logDetails.subAdmin?.balance_type || logDetails.subAdmin?.balanceType || ''}
+                              {formatCurrencyAmount(logDetails.subAdmin?.wallet_balance || 0, 'USD')}
                             </p>
                           </div>
                         </div>

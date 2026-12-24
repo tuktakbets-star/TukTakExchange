@@ -324,8 +324,13 @@ export default function OperatorDashboard() {
     };
   }, [operator?.id, fetchData, navigate]);
 
-  const opCurrency = operator?.balanceType || operator?.balance_type || 'VND';
-  const currentBalance = operator?.walletBalance ?? operator?.wallet_balance ?? 0;
+  const opCurrency = String(operator?.balanceType || operator?.balance_type || 'USD').toUpperCase();
+  const rawBalance = Number(operator?.walletBalance ?? operator?.wallet_balance ?? 0);
+  const toTcDash = (val: number) =>
+    opCurrency === 'USD' || opCurrency === 'TC' || opCurrency === 'USDT'
+      ? Number(val || 0)
+      : Number(val || 0) / Number(usdRates[opCurrency] || 1);
+  const currentBalance = toTcDash(rawBalance);
   const allowedServices = operator?.allowedServices || operator?.allowed_services || [];
   const canAccess = (type: string) => !allowedServices.length || allowedServices.includes(type);
 
@@ -522,8 +527,7 @@ export default function OperatorDashboard() {
               {t('current_total_balance')}
             </p>
             <p className="text-2xl sm:text-3xl font-display font-black tracking-tight tabular-nums break-words">
-              {formatCurrencyAmount(currentBalance, opCurrency)}{' '}
-              <span className="text-sm sm:text-base font-bold text-blue-300">{opCurrency}</span>
+              {formatCurrencyAmount(currentBalance, 'USD')}
             </p>
           </div>
 
@@ -534,8 +538,7 @@ export default function OperatorDashboard() {
                 <span className="text-[10px] font-bold truncate">{t('total_credit')}</span>
               </div>
               <p className="text-sm sm:text-lg font-black text-emerald-400 tabular-nums truncate">
-                +{formatCurrencyAmount(walletFlow.credit, opCurrency)}{' '}
-                <span className="text-[10px] sm:text-xs font-bold">{opCurrency}</span>
+                +{formatCurrencyAmount(toTcDash(walletFlow.credit), 'USD')}
               </p>
             </div>
 
@@ -545,8 +548,7 @@ export default function OperatorDashboard() {
                 <span className="text-[10px] font-bold truncate">{t('total_debit')}</span>
               </div>
               <p className="text-sm sm:text-lg font-black text-rose-400 tabular-nums truncate">
-                -{formatCurrencyAmount(walletFlow.debit, opCurrency)}{' '}
-                <span className="text-[10px] sm:text-xs font-bold">{opCurrency}</span>
+                -{formatCurrencyAmount(toTcDash(walletFlow.debit), 'USD')}
               </p>
             </div>
           </div>

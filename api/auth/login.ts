@@ -15,12 +15,20 @@ const getSupabaseConfig = () => {
   return { supabaseUrl, serviceRoleKey, anonKey };
 };
 
+const fetchWithTimeout: typeof fetch = (input, init) => {
+  if (!init?.signal && typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    return fetch(input, { ...init, signal: AbortSignal.timeout(10000) });
+  }
+  return fetch(input, init);
+};
+
 const getSupabaseAdmin = () => {
   const { supabaseUrl, serviceRoleKey, anonKey } = getSupabaseConfig();
   const key = serviceRoleKey || anonKey;
   if (!supabaseUrl || !key) return null;
   return createClient(supabaseUrl, key, {
     auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: fetchWithTimeout },
   });
 };
 
@@ -265,6 +273,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const ephemeralAuthClient = createClient(supabaseUrl, authKey, {
       auth: { persistSession: false, autoRefreshToken: false },
+      global: { fetch: fetchWithTimeout },
     });
 
     const { data, error } = await ephemeralAuthClient.auth.signInWithPassword({
@@ -324,11 +333,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       message: otpRes.message,
     });
   } catch (err: any) {
+    const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError" || /timeout|522|524/i.test(String(err?.message || ""));
     console.error("❌ /api/auth/login error:", err);
-    return res.status(500).json({
+    return res.status(isTimeout ? 504 : 500).json({
       ok: false,
       success: false,
-      error: err?.message || "Authentication failed",
+      error: isTimeout
+        ? "ডাটাবেস বা সার্ভার (Supabase) সাড়া দিতে দেরি করছে। একটু পর আবার চেষ্টা করুন।"
+        : err?.message || "Authentication failed",
     });
   }
 }

@@ -139,8 +139,12 @@ export default function OperatorProfile() {
     fullName: operator?.full_name || operator?.fullName || '...',
     email: operator?.email || '...',
     phone: operator?.phone || '...',
-    country: operator?.current_country || 'Not Set',
-    balanceType: operator?.balance_type || 'VND',
+    country:
+      String(operator?.current_country || operator?.currentCountry || '').trim().toUpperCase() === 'ALL' ||
+      String(operator?.current_country || operator?.currentCountry || '').trim().toUpperCase() === 'GLOBAL'
+        ? 'All Countries (Global)'
+        : operator?.current_country || operator?.currentCountry || 'Not Set',
+    balanceType: 'TC (Tuktak Coin)',
     avatar: null
   };
 

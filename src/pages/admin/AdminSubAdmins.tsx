@@ -17,7 +17,11 @@ import {
   Phone,
   Calculator,
   Trash2,
-  Save
+  Save,
+  Copy,
+  CheckCheck,
+  Globe2,
+  Coins
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -40,7 +44,11 @@ import {
   OPERATOR_COUNTRY_OPTIONS,
   formatCurrencyAmount,
   roundByCurrency,
+  isAllCountriesValue,
+  normalizeCountryIdentity,
+  getCountryByCodeOrName,
 } from '@/lib/currencyConfig';
+import { ImageViewer } from '@/components/ImageViewer';
 
 export default function AdminSubAdmins() {
   const { convert } = useUsdRates();
@@ -52,6 +60,7 @@ export default function AdminSubAdmins() {
   const [isRequestDetailsModalOpen, setIsRequestDetailsModalOpen] = useState(false);
   const [isAdminBankModalOpen, setIsAdminBankModalOpen] = useState(false);
   const [isCommissionModalOpen, setIsCommissionModalOpen] = useState(false);
+  const [isWithdrawRateModalOpen, setIsWithdrawRateModalOpen] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [subAdminToDelete, setSubAdminToDelete] = useState<any>(null);
   const [selectedSubAdmin, setSelectedSubAdmin] = useState<any>(null);
@@ -59,6 +68,8 @@ export default function AdminSubAdmins() {
   const [editingCountry, setEditingCountry] = useState<string>('');
   const [selectedRequest, setSelectedRequest] = useState<any>(null);
   const [editingServices, setEditingServices] = useState<string[] | null>(null);
+  const [withdrawRates, setWithdrawRates] = useState<Record<string, { rateToBdt: number; currency: string; updatedAt?: string }>>({});
+  const [editingWithdrawRates, setEditingWithdrawRates] = useState<Record<string, string>>({});
   const [adminBankSettings, setAdminBankSettings] = useState<any>({
     bankName: '',
     accountNumber: '',
@@ -76,13 +87,71 @@ export default function AdminSubAdmins() {
     phone: '',
     passportPhoto: '',
     currentCountry: '',
-    balanceType: 'VND', // Default
+    balanceType: 'USD', // Internally USD = 1 TC; always displayed as TC
     allowedServices: ['add_money', 'cash_in', 'exchange', 'withdraw', 'recharge']
   });
   const [loading, setLoading] = useState(false);
   const [subAdmins, setSubAdmins] = useState<any[]>([]);
   const [requests, setRequests] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState<'operators' | 'requests'>('operators');
+  const [viewerSrc, setViewerSrc] = useState<string | null>(null);
+  const [isViewerOpen, setIsViewerOpen] = useState(false);
+  const [proofImgError, setProofImgError] = useState(false);
+
+  const openInAppImage = (src?: string | null) => {
+    const clean = String(src || '').trim();
+    if (!clean) return;
+    setViewerSrc(clean);
+    setIsViewerOpen(true);
+  };
+
+  const parseJsonObject = (val: any): Record<string, any> => {
+    if (!val) return {};
+    if (typeof val === 'object') return val;
+    if (typeof val === 'string') {
+      try {
+        const parsed = JSON.parse(val);
+        return parsed && typeof parsed === 'object' ? parsed : {};
+      } catch {
+        return {};
+      }
+    }
+    return {};
+  };
+
+  const formatDateSafe = (val: any): string => {
+    if (!val) return 'N/A';
+    try {
+      const d = new Date(val);
+      return Number.isNaN(d.getTime()) ? 'N/A' : d.toLocaleString();
+    } catch {
+      return 'N/A';
+    }
+  };
+
+  const toTcAmount = (amount: any, curr?: string | null): number => {
+    const num = Number(amount || 0);
+    if (!Number.isFinite(num)) return 0;
+    const code = String(curr || 'USD').trim().toUpperCase();
+    if (!code || code === 'USD' || code === 'TC' || code === 'USDT') return num;
+    return convert(num, code, 'USD');
+  };
+
+  const formatTcBalance = (amount: any, curr?: string | null): string => {
+    const tcVal = toTcAmount(amount, curr);
+    return `${tcVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC`;
+  };
+
+  const formatAmountLabel = (amount: any, curr?: string | null): string => {
+    return formatTcBalance(amount, curr);
+  };
+
+  const formatCountryLabel = (rawCountry?: string | null): string => {
+    const clean = String(rawCountry || '').trim();
+    if (!clean) return '';
+    if (isAllCountriesValue(clean)) return 'All Countries';
+    return normalizeCountryIdentity(clean)?.label || clean;
+  };
 
   useEffect(() => {
     fetchSubAdmins();
@@ -124,6 +193,100 @@ export default function AdminSubAdmins() {
     if (settings) {
       setAdminBankSettings(settings.value);
     }
+    const rateSettings = data?.find((s: any) => s.key === 'operator_withdraw_rates');
+    if (rateSettings?.value && typeof rateSettings.value === 'object') {
+      setWithdrawRates(rateSettings.value);
+    }
+  };
+
+  const getCurrencyForCountryOption = (code: string): string => {
+    const match = getCountryByCodeOrName(code);
+    if (match?.currency) return match.currency;
+    if (code === 'BD') return 'BDT';
+    if (code === 'IN') return 'INR';
+    if (code === 'PK') return 'PKR';
+    if (code === 'NP') return 'NPR';
+    return 'USD';
+  };
+
+  const openWithdrawRateModal = () => {
+    const initial: Record<string, string> = {};
+    OPERATOR_COUNTRY_OPTIONS.forEach((c) => {
+      const existing = withdrawRates[c.code]?.rateToBdt;
+      initial[c.code] = existing && existing > 0 ? String(existing) : '';
+    });
+    initial['USD'] = withdrawRates['USD']?.rateToBdt ? String(withdrawRates['USD'].rateToBdt) : '';
+    setEditingWithdrawRates(initial);
+    setIsWithdrawRateModalOpen(true);
+  };
+
+  const handleSaveWithdrawRates = async () => {
+    setLoading(true);
+    try {
+      const now = new Date().toISOString();
+      const payload: Record<string, { rateToBdt: number; currency: string; updatedAt: string }> = {};
+      OPERATOR_COUNTRY_OPTIONS.forEach((c) => {
+        const val = Number(editingWithdrawRates[c.code] || 0);
+        if (Number.isFinite(val) && val > 0) {
+          payload[c.code] = { rateToBdt: val, currency: getCurrencyForCountryOption(c.code), updatedAt: now };
+        }
+      });
+      const usdVal = Number(editingWithdrawRates['USD'] || 0);
+      if (Number.isFinite(usdVal) && usdVal > 0) {
+        payload['USD'] = { rateToBdt: usdVal, currency: 'USD', updatedAt: now };
+      }
+
+      const data = await supabaseService.getCollection('admin_settings', []);
+      const existing = data?.find((s: any) => s.key === 'operator_withdraw_rates');
+      if (existing) {
+        await supabaseService.updateDocument('admin_settings', existing.id, {
+          value: payload,
+          updated_at: now,
+        });
+      } else {
+        await supabaseService.addDocument('admin_settings', {
+          key: 'operator_withdraw_rates',
+          value: payload,
+          updated_at: now,
+        });
+      }
+      setWithdrawRates(payload);
+      toast.success('Country-based Operator Withdraw TK Rates saved!');
+      setIsWithdrawRateModalOpen(false);
+    } catch {
+      toast.error('Failed to save withdraw rates');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const getRequestWithdrawRateInfo = (req: any): { rate: number; bdtAmount: number; curr: string; country: string } => {
+    const curr = String(req?.balanceType || req?.balance_type || 'USD').toUpperCase();
+    const savedInfo = parseJsonObject(req?.adminBankInfo || req?.admin_bank_info);
+    const country = String(req?.country || savedInfo?.operator_country || '').trim();
+    const amt = Number(req?.amount || 0);
+    const savedRate = Number(savedInfo?.withdraw_rate_bdt || 0);
+    if (savedRate > 0) {
+      return {
+        rate: savedRate,
+        bdtAmount: Math.round(amt * savedRate * 100) / 100,
+        curr,
+        country,
+      };
+    }
+    const norm = normalizeCountryIdentity(country);
+    if (norm && withdrawRates[norm.key]?.rateToBdt > 0) {
+      const r = Number(withdrawRates[norm.key].rateToBdt);
+      return { rate: r, bdtAmount: Math.round(amt * r * 100) / 100, curr, country: norm.label };
+    }
+    const byCurr = (Object.entries(withdrawRates) as [string, any][]).find(
+      ([k, v]) => (v?.currency || '').toUpperCase() === curr || k.toUpperCase() === curr
+    );
+    if (byCurr && Number(byCurr[1]?.rateToBdt) > 0) {
+      const r = Number(byCurr[1].rateToBdt);
+      return { rate: r, bdtAmount: Math.round(amt * r * 100) / 100, curr, country };
+    }
+    return { rate: 0, bdtAmount: 0, curr, country };
   };
 
   const handleSaveAdminBank = async () => {
@@ -301,7 +464,7 @@ export default function AdminSubAdmins() {
         phone: newSubAdmin.phone,
         passport_photo: newSubAdmin.passportPhoto,
         current_country: newSubAdmin.currentCountry,
-        balance_type: newSubAdmin.balanceType,
+        balance_type: 'USD', // Stored as USD (1:1 TC)
         allowed_services: newSubAdmin.allowedServices,
         allowedServices: newSubAdmin.allowedServices,
         service_commissions: {
@@ -337,7 +500,7 @@ export default function AdminSubAdmins() {
           phone: '', 
           passportPhoto: '', 
           currentCountry: '', 
-          balanceType: 'VND',
+          balanceType: 'USD',
           allowedServices: ['add_money', 'cash_in', 'exchange', 'withdraw', 'recharge']
         });
         fetchSubAdmins();
@@ -368,10 +531,11 @@ export default function AdminSubAdmins() {
 
     setLoading(true);
     try {
-      const amount = Number(depositAmount);
-      const saCurr = String(selectedSubAdmin.balanceType || selectedSubAdmin.balance_type || 'VND').toUpperCase();
+      const tcAmount = Number(depositAmount);
+      const saCurr = String(selectedSubAdmin.balanceType || selectedSubAdmin.balance_type || 'USD').toUpperCase();
       const currentBalance = Number(selectedSubAdmin.walletBalance ?? selectedSubAdmin.wallet_balance ?? 0);
-      const newBalance = roundByCurrency(currentBalance + amount, saCurr);
+      const deltaInSaCurr = saCurr === 'USD' || saCurr === 'TC' ? tcAmount : roundByCurrency(convert(tcAmount, 'USD', saCurr), saCurr);
+      const newBalance = roundByCurrency(currentBalance + deltaInSaCurr, saCurr);
 
       // 1. Update sub admin balance
       await supabaseService.updateDocument('sub_admins', selectedSubAdmin.id, {
@@ -385,14 +549,14 @@ export default function AdminSubAdmins() {
       await supabaseService.addDocument('sub_admin_wallet_transactions', {
         sub_admin_id: selectedSubAdmin.id,
         type: 'deposit',
-        amount: roundByCurrency(amount, saCurr),
+        amount: deltaInSaCurr,
         currency: saCurr,
-        reason: 'Admin top-up',
+        reason: `Admin top-up (${tcAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC)`,
         balance_after: newBalance,
         created_at: new Date().toISOString()
       });
 
-      toast.success(`${formatCurrencyAmount(amount, saCurr)} ${saCurr} added to ${selectedSubAdmin.username}'s wallet`);
+      toast.success(`${tcAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TC added to ${selectedSubAdmin.username}'s wallet`);
       setIsWalletModalOpen(false);
       setDepositAmount('');
       fetchSubAdmins();
@@ -569,15 +733,25 @@ export default function AdminSubAdmins() {
           )}
         </button>
 
-        {activeTab === 'requests' && (
-          <Button 
-            onClick={() => setIsAdminBankModalOpen(true)}
+        <div className="flex items-center gap-2 ml-auto">
+          <Button
+            onClick={openWithdrawRateModal}
             variant="ghost"
-            className="pb-4 h-auto text-[10px] font-black uppercase tracking-[0.2em] text-amber-500 hover:text-amber-400 hover:bg-transparent"
+            className="pb-4 h-auto text-[10px] font-black uppercase tracking-[0.2em] text-emerald-400 hover:text-emerald-300 hover:bg-transparent inline-flex items-center gap-1.5"
           >
-            Refill Bank Settings
+            <Coins className="w-3.5 h-3.5" />
+            Withdraw TK Rates
           </Button>
-        )}
+          {activeTab === 'requests' && (
+            <Button 
+              onClick={() => setIsAdminBankModalOpen(true)}
+              variant="ghost"
+              className="pb-4 h-auto text-[10px] font-black uppercase tracking-[0.2em] text-amber-500 hover:text-amber-400 hover:bg-transparent"
+            >
+              Refill Bank Settings
+            </Button>
+          )}
+        </div>
       </div>
 
       {activeTab === 'operators' ? (
@@ -617,19 +791,50 @@ export default function AdminSubAdmins() {
                                     {(sub.username || 'U')[0]}
                                  </div>
                                  <div className="flex flex-col">
-                                    <span className="text-sm font-bold text-white tracking-tight">{sub.fullName}</span>
-                                    <span className="text-xs font-bold text-slate-600 mt-1 italic">@{sub.username}</span>
+                                    <span className="text-sm font-bold text-white tracking-tight">{sub.fullName || sub.full_name}</span>
+                                    <span className="text-xs font-bold text-slate-600 mt-0.5 italic">@{sub.username}</span>
+                                    {(() => {
+                                      const rawCountry = sub.currentCountry || sub.current_country || '';
+                                      const isAllCountry = isAllCountriesValue(rawCountry);
+                                      const normalizedCountry = formatCountryLabel(rawCountry);
+                                      const svcList = sub.allowedServices || sub.allowed_services || [];
+                                      const svcCount = Array.isArray(svcList) ? svcList.length : 0;
+                                      return (
+                                        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                                          {normalizedCountry && (
+                                            <span className={cn(
+                                              "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold",
+                                              isAllCountry
+                                                ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/30"
+                                                : "bg-blue-500/10 text-blue-400 border-blue-500/20"
+                                            )}>
+                                              <Globe2 className="w-2.5 h-2.5" />
+                                              {normalizedCountry}
+                                            </span>
+                                          )}
+                                          <span className={cn(
+                                            "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold",
+                                            svcCount >= 5
+                                              ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                                              : "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                                          )}>
+                                            <CheckCheck className="w-2.5 h-2.5" />
+                                            {svcCount >= 5 ? 'All Services (5/5)' : `${svcCount}/5 Services`}
+                                          </span>
+                                        </div>
+                                      );
+                                    })()}
                                  </div>
                               </div>
                            </td>
                            <td className="px-8 py-6">
                               {(() => {
-                                const saCurr = sub.balanceType || sub.balance_type || 'VND';
+                                const saCurr = sub.balanceType || sub.balance_type || 'USD';
                                 const bal = sub.walletBalance ?? sub.wallet_balance ?? sub.vndBalance ?? sub.vnd_balance ?? 0;
                                 return (
                                   <div>
-                                    <span className="text-lg font-black text-white">{formatCurrencyAmount(bal, saCurr)} {saCurr === 'USD' ? 'TC' : saCurr}</span>
-                                    <p className="text-[10px] text-slate-500 font-mono">≈ {convert(Number(bal), saCurr, 'USD').toFixed(2)} TC</p>
+                                    <span className="text-lg font-black text-white">{formatTcBalance(bal, saCurr)}</span>
+                                    <p className="text-[10px] text-amber-400/80 font-bold uppercase tracking-wider">TC Wallet</p>
                                   </div>
                                 );
                               })()}
@@ -767,41 +972,73 @@ export default function AdminSubAdmins() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
-                  {requests.map((req) => (
+                  {requests.map((req) => {
+                    const reqCurr = String(req.balanceType || req.balance_type || 'USD').toUpperCase();
+                    const reqMethod = req.accountType || req.account_type || '';
+                    const reqAccNum = req.withdrawalAccountNumber || req.withdrawal_account_number || '';
+                    const reqProof = req.proofUrl || req.proof_url || '';
+                    const rateInfo = req.type === 'withdraw' ? getRequestWithdrawRateInfo(req) : null;
+                    return (
                     <tr key={req.id} className="hover:bg-white/[0.02] transition-colors font-medium">
-                      <td className="px-8 py-6">
+                      <td className="px-6 py-5">
                         <div className="flex flex-col">
                           <span className="text-sm font-black text-white">@{req.username}</span>
-                          <span className="text-[10px] font-bold text-slate-600 mt-1">{new Date(req.createdAt).toLocaleString()}</span>
+                          {req.country && (
+                            <span className="text-[10px] font-bold text-blue-400 mt-0.5">
+                              {isAllCountriesValue(req.country) ? '🌐 All Countries' : `🌍 ${req.country}`}
+                            </span>
+                          )}
+                          <span className="text-[10px] font-bold text-slate-600 mt-0.5">{formatDateSafe(req.createdAt || req.created_at)}</span>
                         </div>
                       </td>
-                      <td className="px-8 py-6">
-                        <span className={cn(
-                          "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border",
-                          req.type === 'refill' ? "bg-green-500/10 text-green-500 border-green-500/20" : "bg-red-500/10 text-red-500 border-red-500/20"
-                        )}>
-                          {req.type}
-                        </span>
+                      <td className="px-6 py-5">
+                        <div className="flex flex-col items-start gap-1">
+                          <span className={cn(
+                            "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border",
+                            req.type === 'refill' ? "bg-green-500/10 text-green-500 border-green-500/20" : "bg-red-500/10 text-red-500 border-red-500/20"
+                          )}>
+                            {req.type}
+                          </span>
+                          {req.type === 'withdraw' && (reqMethod || reqAccNum) && (
+                            <span className="text-[10px] text-slate-400 font-mono">
+                              {reqMethod}{reqAccNum ? ` • ${reqAccNum}` : ''}
+                            </span>
+                          )}
+                        </div>
                       </td>
-                      <td className="px-8 py-6">
-                        <span className="text-lg font-black text-white">{formatCurrencyAmount(req.amount, req.balanceType || req.balance_type || 'USD')} {req.balanceType || req.balance_type || ''}</span>
+                      <td className="px-6 py-5">
+                        <div className="flex flex-col">
+                          <span className="text-lg font-black text-white">{formatAmountLabel(req.amount, reqCurr)}</span>
+                          {rateInfo && rateInfo.rate > 0 && (
+                            <span className="text-[11px] font-bold text-emerald-400">
+                              ৳{rateInfo.bdtAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} BDT (1={rateInfo.rate}৳)
+                            </span>
+                          )}
+                        </div>
                       </td>
-                      <td className="px-8 py-6 text-center">
+                      <td className="px-6 py-5 text-center">
                         <div className="flex items-center justify-center gap-2">
-                          {req.proofUrl && (
-                            <a href={req.proofUrl} target="_blank" rel="noopener noreferrer" className="p-2 inline-block bg-white/5 rounded-xl hover:bg-white/10 transition-all">
-                               <Eye className="w-4 h-4 text-blue-500" />
-                            </a>
+                          {reqProof && (
+                            <button
+                              type="button"
+                              onClick={() => openInAppImage(reqProof)}
+                              className="p-2 inline-flex items-center justify-center bg-white/5 rounded-xl hover:bg-white/10 transition-all"
+                              title="View Proof"
+                            >
+                              <Eye className="w-4 h-4 text-blue-500" />
+                            </button>
                           )}
                           <Button
+                            type="button"
                             onClick={() => {
+                              setProofImgError(false);
                               setSelectedRequest(req);
                               setIsRequestDetailsModalOpen(true);
                             }}
                             variant="ghost"
-                            className="p-2 h-auto inline-block bg-white/5 rounded-xl hover:bg-white/10 transition-all"
+                            className="px-3 py-1.5 h-auto inline-flex items-center gap-1.5 bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all"
                           >
-                             <MoreVertical className="w-4 h-4 text-slate-400" />
+                             <Eye className="w-3.5 h-3.5" /> Details
                           </Button>
                         </div>
                       </td>
@@ -835,7 +1072,8 @@ export default function AdminSubAdmins() {
                         )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                   {requests.length === 0 && (
                     <tr>
                       <td colSpan={6} className="px-8 py-20 text-center text-slate-500 font-bold italic uppercase tracking-widest">
@@ -852,7 +1090,7 @@ export default function AdminSubAdmins() {
 
       {/* Add Sub Admin Modal */}
       <Dialog open={isAddModalOpen} onOpenChange={setIsAddModalOpen}>
-        <DialogContent className="max-w-xl bg-slate-900 border-slate-800 text-white rounded-[2.5rem] p-0 overflow-hidden shadow-[0_0_80px_rgba(239,68,68,0.1)]">
+        <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto bg-slate-900 border-slate-800 text-white rounded-[2.5rem] p-0 shadow-[0_0_80px_rgba(239,68,68,0.1)]">
            <div className="p-8 bg-gradient-to-br from-red-600/20 to-orange-600/20 border-b border-white/5 relative">
               <div className="absolute top-0 right-0 w-32 h-32 bg-white/5 blur-3xl rounded-full translate-x-16 -translate-y-16" />
               <DialogTitle className="text-2xl font-display font-black tracking-tight">Create New Sub Admin</DialogTitle>
@@ -931,42 +1169,74 @@ export default function AdminSubAdmins() {
                     <Label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Current Country</Label>
                     <select
                       value={newSubAdmin.currentCountry}
-                      onChange={(e) => setNewSubAdmin({ ...newSubAdmin, currentCountry: e.target.value })}
+                      onChange={(e) => {
+                        const selectedName = e.target.value;
+                        if (selectedName === 'ALL') {
+                          setNewSubAdmin({
+                            ...newSubAdmin,
+                            currentCountry: 'ALL',
+                            balanceType: 'USD',
+                          });
+                          return;
+                        }
+                        const matched = OPERATOR_COUNTRY_OPTIONS.find((c) => c.name === selectedName);
+                        setNewSubAdmin({
+                          ...newSubAdmin,
+                          currentCountry: matched ? matched.name : selectedName,
+                          balanceType: 'USD',
+                        });
+                      }}
                       className="w-full bg-slate-900 border border-white/10 h-12 rounded-2xl px-5 text-sm font-medium text-white focus:ring-red-500 transition-all"
                     >
                       <option value="" className="bg-slate-900 text-slate-400">Select Country...</option>
+                      <option value="ALL" className="bg-slate-900 text-cyan-300 font-bold">
+                        🌐 All Countries (Global Operator)
+                      </option>
                       {OPERATOR_COUNTRY_OPTIONS.map((c) => (
                         <option key={c.code} value={c.name} className="bg-slate-900 text-white">
                           {c.flag} {c.name}
                         </option>
                       ))}
                     </select>
+                    {isAllCountriesValue(newSubAdmin.currentCountry) && (
+                      <p className="text-[10px] font-bold text-cyan-300 ml-1">
+                        🌐 এই অপারেটর সব দেশের অর্ডার গ্রহণ করতে পারবে।
+                      </p>
+                    )}
                  </div>
               </div>
 
               <div className="space-y-2">
                  <Label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Balance Type</Label>
-                 <select 
-                   value={newSubAdmin.balanceType}
-                   onChange={(e) => setNewSubAdmin({...newSubAdmin, balanceType: e.target.value})}
-                   className="w-full bg-slate-900 border border-white/10 h-12 rounded-2xl px-5 text-sm font-medium focus:ring-red-500 transition-all"
-                 >
-                   {SENDER_COUNTRIES.map((c) => (
-                     <option key={c.code} value={c.currency} className="bg-slate-900 text-white">
-                       {c.flag} {c.currency} — {c.name}
-                     </option>
-                   ))}
-                   <option value="USD" className="bg-slate-900 text-white">🪙 TC (Tuktak Coin)</option>
-                   {PAYOUT_CURRENCIES.map((p) => (
-                     <option key={p.code} value={p.code} className="bg-slate-900 text-white">
-                       {p.flag} {p.code} — {p.name}
-                     </option>
-                   ))}
-                 </select>
+                 <div className="w-full bg-amber-500/10 border border-amber-500/25 h-12 rounded-2xl px-5 flex items-center justify-between">
+                   <span className="text-sm font-black text-amber-300">🪙 TC (Tuktak Coin)</span>
+                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Fixed for all operators</span>
+                 </div>
                </div>
 
                <div className="space-y-4 pt-2">
-                 <Label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Allowed Services (Service Limitations)</Label>
+                 <div className="flex items-center justify-between gap-2">
+                   <Label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">Allowed Services ({newSubAdmin.allowedServices.length}/5)</Label>
+                   <div className="flex items-center gap-2">
+                     <button
+                       type="button"
+                       onClick={() => setNewSubAdmin(prev => ({
+                         ...prev,
+                         allowedServices: ['add_money', 'cash_in', 'exchange', 'withdraw', 'recharge']
+                       }))}
+                       className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[9px] font-black uppercase tracking-wider text-emerald-400 hover:bg-emerald-500/25"
+                     >
+                       Select All
+                     </button>
+                     <button
+                       type="button"
+                       onClick={() => setNewSubAdmin(prev => ({ ...prev, allowedServices: [] }))}
+                       className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-[9px] font-black uppercase tracking-wider text-slate-400 hover:bg-white/10"
+                     >
+                       Clear
+                     </button>
+                   </div>
+                 </div>
                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                    {[
                      { id: 'add_money', label: 'Add Money' },
@@ -1019,11 +1289,10 @@ export default function AdminSubAdmins() {
                 <div>
                   <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Current Balance</p>
                   <p className="text-xl font-black text-white mt-1">
-                    {formatCurrencyAmount(
+                    {formatTcBalance(
                       selectedSubAdmin?.walletBalance ?? selectedSubAdmin?.wallet_balance ?? selectedSubAdmin?.vndBalance ?? selectedSubAdmin?.vnd_balance ?? 0,
-                      selectedSubAdmin?.balanceType || selectedSubAdmin?.balance_type || 'VND'
-                    )}{' '}
-                    {selectedSubAdmin?.balanceType || selectedSubAdmin?.balance_type || 'VND'}
+                      selectedSubAdmin?.balanceType || selectedSubAdmin?.balance_type || 'USD'
+                    )}
                   </p>
                 </div>
                 <div className="w-12 h-12 bg-green-600/20 rounded-xl flex items-center justify-center">
@@ -1033,7 +1302,7 @@ export default function AdminSubAdmins() {
 
                <div className="space-y-2">
                  <Label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">
-                   Deposit Amount ({selectedSubAdmin?.balanceType || selectedSubAdmin?.balance_type || 'VND'})
+                   Deposit Amount (TC)
                  </Label>
                  <Input 
                    type="number"
@@ -1094,7 +1363,11 @@ export default function AdminSubAdmins() {
                            className="flex-1 bg-slate-950 border border-white/10 h-10 rounded-xl px-3 text-xs font-bold text-white focus:ring-blue-500 outline-none"
                          >
                            <option value="" className="bg-slate-900 text-slate-400">Select Country...</option>
+                           <option value="ALL" className="bg-slate-900 text-cyan-300 font-bold">
+                             🌐 All Countries (Global)
+                           </option>
                            {editingCountry &&
+                             !isAllCountriesValue(editingCountry) &&
                              !OPERATOR_COUNTRY_OPTIONS.some(
                                (c) => c.name.toLowerCase() === editingCountry.toLowerCase()
                              ) && (
@@ -1126,9 +1399,13 @@ export default function AdminSubAdmins() {
                     <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-1">
                        <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Passport / NID Photo</p>
                        {selectedSubAdmin?.passport_photo ? (
-                          <a href={selectedSubAdmin.passport_photo} target="_blank" rel="noopener noreferrer" className="text-xs font-bold text-blue-400 hover:underline flex items-center gap-1 mt-1">
+                          <button
+                            type="button"
+                            onClick={() => openInAppImage(selectedSubAdmin.passport_photo)}
+                            className="text-xs font-bold text-blue-400 hover:underline flex items-center gap-1 mt-1"
+                          >
                              View Document <ChevronRight className="w-3 h-3" />
-                          </a>
+                          </button>
                        ) : (
                           <p className="text-xs text-slate-500 italic mt-1">No document uploaded</p>
                        )}
@@ -1147,9 +1424,24 @@ export default function AdminSubAdmins() {
 
               {/* Service Management */}
               <div className="space-y-4">
-                 <div className="flex items-center justify-between">
+                 <div className="flex items-center justify-between gap-2">
                     <Label className="text-xs font-bold text-slate-400 uppercase tracking-widest">Active Services (Management)</Label>
-                    <ShieldCheck className="w-4 h-4 text-blue-500" />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingServices(['add_money', 'cash_in', 'exchange', 'withdraw', 'recharge'])}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[9px] font-black uppercase tracking-wider text-emerald-400 hover:bg-emerald-500/25"
+                      >
+                        Enable All (5)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingServices([])}
+                        className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-[9px] font-black uppercase tracking-wider text-slate-400 hover:bg-white/10"
+                      >
+                        Disable All
+                      </button>
+                    </div>
                  </div>
                  <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                     {[
@@ -1360,113 +1652,330 @@ export default function AdminSubAdmins() {
 
       {/* Request Details Modal */}
       <Dialog open={isRequestDetailsModalOpen} onOpenChange={setIsRequestDetailsModalOpen}>
-        <DialogContent className="max-w-md bg-slate-900 border-slate-800 text-white rounded-[2.5rem] p-0 overflow-hidden shadow-2xl">
-           <div className={cn(
-             "p-8 border-b border-white/5 relative",
-             selectedRequest?.type === 'refill' ? "bg-gradient-to-br from-green-600/20 to-emerald-600/20" : "bg-gradient-to-br from-red-600/20 to-pink-600/20"
-           )}>
-              <DialogTitle className="text-2xl font-display font-black tracking-tight">{selectedRequest?.type?.toUpperCase()} Request</DialogTitle>
-              <p className={cn(
-                "text-sm font-bold mt-1 uppercase tracking-widest",
-                selectedRequest?.type === 'refill' ? "text-green-500" : "text-red-500"
-              )}>Operator: @{selectedRequest?.username}</p>
-           </div>
-           
-           <div className="p-8 space-y-6">
-              <div className="grid grid-cols-2 gap-4">
-                 <div className="p-4 bg-white/5 rounded-2xl border border-white/10">
-                    <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Amount</p>
-                    <p className="text-xl font-black text-white">{selectedRequest?.amount?.toLocaleString()} {selectedRequest?.balanceType}</p>
+        <DialogContent className="max-w-lg max-h-[88vh] overflow-y-auto bg-slate-900 border-slate-800 text-white rounded-[2.5rem] p-0 shadow-2xl">
+           {(() => {
+             const req = selectedRequest;
+             if (!req) {
+               return (
+                 <div className="p-8 text-center">
+                   <DialogTitle className="text-lg font-bold text-white">Request Details</DialogTitle>
+                   <p className="text-xs text-slate-400 mt-2">No request selected.</p>
                  </div>
-                 <div className="p-4 bg-white/5 rounded-2xl border border-white/10">
-                    <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Status</p>
+               );
+             }
+             const opId = req.subAdminId || req.sub_admin_id;
+             const opRecord = subAdmins.find((s) => String(s.id) === String(opId));
+             const savedInfo = parseJsonObject(req.adminBankInfo || req.admin_bank_info);
+             const reqCurr = String(req.balanceType || req.balance_type || opRecord?.balanceType || opRecord?.balance_type || 'USD').toUpperCase();
+             const reqMethod = req.accountType || req.account_type || 'N/A';
+             const reqAccName = req.withdrawalAccountName || req.withdrawal_account_name || 'N/A';
+             const reqAccNum = req.withdrawalAccountNumber || req.withdrawal_account_number || 'N/A';
+             const reqTxId = req.txId || req.tx_id || '';
+             const reqProof = req.proofUrl || req.proof_url || '';
+             const reqDate = req.createdAt || req.created_at;
+             const rawReqCountry = req.country || savedInfo?.operator_country || opRecord?.currentCountry || opRecord?.current_country || '';
+             const reqCountry = formatCountryLabel(rawReqCountry) || 'N/A';
+             const opBal = Number(opRecord?.walletBalance ?? opRecord?.wallet_balance ?? opRecord?.vndBalance ?? opRecord?.vnd_balance ?? 0);
+             const opCurr = String(opRecord?.balanceType || opRecord?.balance_type || reqCurr).toUpperCase();
+             const rateInfo = req.type === 'withdraw' ? getRequestWithdrawRateInfo(req) : null;
+
+             return (
+               <>
+                 <div className={cn(
+                   "p-7 border-b border-white/5 relative",
+                   req.type === 'refill' ? "bg-gradient-to-br from-green-600/20 to-emerald-600/20" : "bg-gradient-to-br from-red-600/20 to-pink-600/20"
+                 )}>
+                    <DialogTitle className="text-2xl font-display font-black tracking-tight">{String(req.type || '').toUpperCase()} Request Details</DialogTitle>
                     <p className={cn(
-                      "text-xs font-black uppercase tracking-widest",
-                      selectedRequest?.status === 'pending' ? "text-amber-500" :
-                      selectedRequest?.status === 'approved' ? "text-green-500" : "text-red-500"
-                    )}>{selectedRequest?.status}</p>
+                      "text-xs font-bold mt-1 uppercase tracking-widest",
+                      req.type === 'refill' ? "text-green-400" : "text-red-400"
+                    )}>
+                      Operator: {opRecord?.fullName || opRecord?.full_name || savedInfo?.operator_full_name || ''} (@{req.username}) • ID #{String(req.id || '').slice(0, 8)}
+                    </p>
                  </div>
+                 
+                 <div className="p-7 space-y-5">
+                    {/* Amount & Status */}
+                    <div className="grid grid-cols-2 gap-3">
+                       <div className="p-4 bg-white/5 rounded-2xl border border-white/10">
+                          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Requested Amount</p>
+                          <p className="text-xl font-black text-white mt-0.5">{formatAmountLabel(req.amount, reqCurr)}</p>
+                       </div>
+                       <div className="p-4 bg-white/5 rounded-2xl border border-white/10">
+                          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Status</p>
+                          <p className={cn(
+                            "text-sm font-black uppercase tracking-widest mt-1",
+                            req.status === 'pending' ? "text-amber-400" :
+                            req.status === 'approved' ? "text-green-400" : "text-red-400"
+                          )}>{req.status}</p>
+                       </div>
+                    </div>
+
+                    {/* Country-based BDT Payout Calculation for Withdraw */}
+                    {req.type === 'withdraw' && (
+                      <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 space-y-2">
+                        <div className="flex justify-between items-center text-xs">
+                          <span className="text-emerald-200 font-bold">TK Rate ({reqCountry})</span>
+                          <span className="text-white font-mono font-black">
+                            {rateInfo && rateInfo.rate > 0
+                              ? `1 TC = ৳${rateInfo.rate}`
+                              : 'Not Configured'}
+                          </span>
+                        </div>
+                        <div className="flex justify-between items-center pt-2 border-t border-emerald-500/20">
+                          <span className="text-xs text-emerald-300 font-bold">Total Payout (৳ BDT)</span>
+                          <span className="text-lg font-black text-emerald-400">
+                            {rateInfo && rateInfo.rate > 0
+                              ? `৳${rateInfo.bdtAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} BDT`
+                              : 'Set rate in Withdraw TK Rates'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Operator Profile Summary */}
+                    <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-2.5 text-xs">
+                      <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Operator Information</p>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <p className="text-slate-500 text-[10px] uppercase">Full Name</p>
+                          <p className="font-bold text-white">{opRecord?.fullName || opRecord?.full_name || savedInfo?.operator_full_name || 'N/A'}</p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500 text-[10px] uppercase">Country</p>
+                          <p className="font-bold text-blue-300">{reqCountry}</p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500 text-[10px] uppercase">Phone</p>
+                          <p className="font-bold text-white font-mono">{opRecord?.phone || savedInfo?.operator_phone || 'N/A'}</p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500 text-[10px] uppercase">Current Balance</p>
+                          <p className="font-bold text-amber-300">{formatAmountLabel(opBal, opCurr)}</p>
+                        </div>
+                        {opRecord?.email && (
+                          <div className="col-span-2">
+                            <p className="text-slate-500 text-[10px] uppercase">Email</p>
+                            <p className="font-bold text-slate-200 break-all">{opRecord.email}</p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Withdrawal Account Details */}
+                    {req.type === 'withdraw' && (
+                      <div className="space-y-2">
+                         <Label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Withdrawal Account Details</Label>
+                         <div className="p-4 bg-white/5 rounded-2xl border border-white/10 space-y-3">
+                            <div className="flex justify-between items-center border-b border-white/5 pb-2">
+                              <span className="text-xs text-slate-500">Payment Method</span>
+                              <span className="text-sm font-black text-white">{reqMethod}</span>
+                            </div>
+                            <div className="flex justify-between items-center border-b border-white/5 pb-2">
+                              <span className="text-xs text-slate-500">Account Holder</span>
+                              <span className="text-sm font-bold text-white">{reqAccName}</span>
+                            </div>
+                            <div className="flex justify-between items-center bg-blue-600/10 p-3 rounded-xl border border-blue-500/20 gap-2">
+                              <div className="min-w-0">
+                                <span className="text-[10px] text-blue-300 uppercase block">Account Number</span>
+                                <span className="text-sm font-black text-blue-400 select-all break-all">{reqAccNum}</span>
+                              </div>
+                              {reqAccNum && reqAccNum !== 'N/A' && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(String(reqAccNum));
+                                    toast.success('Account number copied');
+                                  }}
+                                  className="h-8 px-2.5 bg-blue-500/20 hover:bg-blue-500/30 text-blue-200 rounded-lg shrink-0"
+                                >
+                                  <Copy className="w-3.5 h-3.5 mr-1" /> Copy
+                                </Button>
+                              )}
+                            </div>
+                         </div>
+                      </div>
+                    )}
+
+                    {reqTxId && (
+                      <div className="p-4 bg-white/5 rounded-2xl border border-white/10 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Transaction / Ref ID</p>
+                          <p className="text-sm font-black text-white mt-0.5 select-all break-all">{reqTxId}</p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            navigator.clipboard.writeText(String(reqTxId));
+                            toast.success('Ref ID copied');
+                          }}
+                          className="h-8 px-2.5 bg-white/10 hover:bg-white/20 text-white rounded-lg shrink-0"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                    )}
+
+                    {reqProof && (
+                      <div className="space-y-2">
+                        <Label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Attached Photo / Proof</Label>
+                        <button
+                          type="button"
+                          onClick={() => openInAppImage(reqProof)}
+                          className="w-full aspect-video bg-white/5 rounded-2xl border border-white/10 overflow-hidden group relative block"
+                        >
+                          {!proofImgError ? (
+                            <img
+                              src={reqProof}
+                              alt="Proof"
+                              onError={() => setProofImgError(true)}
+                              className="w-full h-full object-contain bg-black/40"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 text-xs font-bold gap-1">
+                              <span>Preview load করা যায়নি</span>
+                              <span className="text-[10px] text-blue-400">Tap করে পুনরায় দেখুন</span>
+                            </div>
+                          )}
+                          <span className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white font-bold gap-2">
+                            <Eye className="w-5 h-5" /> View Full Size
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="p-4 bg-white/5 rounded-2xl border border-white/10">
+                      <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Requested Date</p>
+                      <p className="text-xs text-slate-300 font-bold mt-1">{formatDateSafe(reqDate)}</p>
+                    </div>
+
+                    {req.status === 'pending' ? (
+                      <div className="grid grid-cols-2 gap-3 pt-1">
+                        <Button 
+                          onClick={() => {
+                            handleRequestAction(req, 'approved');
+                            setIsRequestDetailsModalOpen(false);
+                          }}
+                          className="h-12 bg-green-600 hover:bg-green-500 text-white rounded-2xl font-bold"
+                        >
+                          Approve Request
+                        </Button>
+                        <Button 
+                          onClick={() => {
+                            handleRequestAction(req, 'rejected');
+                            setIsRequestDetailsModalOpen(false);
+                          }}
+                          variant="ghost" 
+                          className="h-12 bg-red-600/10 hover:bg-red-600 text-red-500 hover:text-white rounded-2xl font-bold"
+                        >
+                          Reject Request
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button 
+                        onClick={() => setIsRequestDetailsModalOpen(false)}
+                        className="w-full h-12 bg-slate-800 hover:bg-slate-700 text-white rounded-2xl font-bold"
+                      >
+                        Close Details
+                      </Button>
+                    )}
+                 </div>
+               </>
+             );
+           })()}
+        </DialogContent>
+      </Dialog>
+
+      {/* Country-Based Operator Withdraw TK Rates Modal */}
+      <Dialog open={isWithdrawRateModalOpen} onOpenChange={setIsWithdrawRateModalOpen}>
+        <DialogContent className="max-w-2xl max-h-[88vh] overflow-y-auto bg-slate-900 border-slate-800 text-white rounded-[2.5rem] p-0 shadow-2xl">
+           <div className="p-7 bg-gradient-to-br from-emerald-600/20 to-teal-600/20 border-b border-white/5 relative">
+              <DialogTitle className="text-2xl font-display font-black tracking-tight flex items-center gap-2">
+                <Coins className="w-6 h-6 text-emerald-400" />
+                Operator Withdraw TK Rates
+              </DialogTitle>
+              <p className="text-xs text-emerald-300/90 font-bold mt-1">
+                প্রতিটি দেশের অপারেটরের Withdraw-এর জন্য 1 স্থানীয় কারেন্সি / 1 TC সমান কত টাকা (৳ BDT) হবে সেট করুন।
+              </p>
+           </div>
+
+           <div className="p-7 space-y-3">
+              {/* TC Global Rate */}
+              <div className="p-4 bg-amber-500/10 border border-amber-500/25 rounded-2xl flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-black text-white">🪙 TC (Tuktak Coin)</p>
+                  <p className="text-[10px] text-amber-300 font-bold">1 TC সমান কত টাকা (৳ BDT)</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-slate-400 font-bold">৳</span>
+                  <Input
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="e.g. 122"
+                    value={editingWithdrawRates['USD'] ?? ''}
+                    onChange={(e) => setEditingWithdrawRates((prev) => ({ ...prev, USD: e.target.value }))}
+                    className="w-32 h-10 bg-slate-950 border-white/15 rounded-xl text-right font-mono font-bold text-white"
+                  />
+                </div>
               </div>
 
-              {selectedRequest?.type === 'withdraw' && (
-                <div className="space-y-4">
-                   <Label className="text-xs font-bold text-slate-500 uppercase tracking-widest">Withdrawal Account Details</Label>
-                   <div className="p-6 bg-white/5 rounded-2xl border border-white/10 space-y-4">
-                      <div className="flex justify-between items-center border-b border-white/5 pb-2">
-                        <span className="text-xs text-slate-500">Method</span>
-                        <span className="text-sm font-bold text-white">{selectedRequest?.accountType}</span>
-                      </div>
-                      <div className="flex justify-between items-center border-b border-white/5 pb-2">
-                        <span className="text-xs text-slate-500">Account Name</span>
-                        <span className="text-sm font-bold text-white">{selectedRequest?.withdrawalAccountName || 'N/A'}</span>
-                      </div>
-                      <div className="flex justify-between items-center bg-blue-600/10 p-3 rounded-xl border border-blue-500/20">
-                        <span className="text-xs text-blue-400">Account No.</span>
-                        <span className="text-sm font-black text-blue-500 select-all">{selectedRequest?.withdrawalAccountNumber}</span>
-                      </div>
-                   </div>
-                </div>
-              )}
-
-              {selectedRequest?.txId && (
-                <div className="p-4 bg-white/5 rounded-2xl border border-white/10">
-                  <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Transaction / Ref ID</p>
-                  <p className="text-sm font-black text-white mt-1 select-all">{selectedRequest?.txId}</p>
-                </div>
-              )}
-
-              {selectedRequest?.proofUrl && (
-                <div className="space-y-2">
-                  <Label className="text-xs font-bold text-slate-500 uppercase tracking-widest">Payment Proof</Label>
-                  <div className="aspect-video bg-white/5 rounded-2xl border border-white/10 overflow-hidden group relative">
-                    <img src={selectedRequest.proofUrl} alt="Proof" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                    <a 
-                      href={selectedRequest.proofUrl} 
-                      target="_blank" 
-                      rel="noopener noreferrer"
-                      className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white font-bold gap-2"
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                {OPERATOR_COUNTRY_OPTIONS.map((c) => {
+                  const curr = getCurrencyForCountryOption(c.code);
+                  return (
+                    <div
+                      key={c.code}
+                      className="p-3.5 bg-white/5 border border-white/10 rounded-2xl flex items-center justify-between gap-3"
                     >
-                      <Eye className="w-5 h-5" /> View Large Proof
-                    </a>
-                  </div>
-                </div>
-              )}
-
-              <div className="p-4 bg-white/5 rounded-2xl border border-white/10">
-                <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Requested Date</p>
-                <p className="text-xs text-slate-400 font-bold mt-1">{new Date(selectedRequest?.createdAt).toLocaleString()}</p>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white truncate">
+                          {c.flag} {c.name}
+                        </p>
+                        <p className="text-[10px] text-slate-400 font-mono">1 {curr} = ? ৳ BDT</p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[11px] text-slate-500 font-bold">৳</span>
+                        <Input
+                          type="number"
+                          step="any"
+                          min="0"
+                          placeholder="0.00"
+                          value={editingWithdrawRates[c.code] ?? ''}
+                          onChange={(e) =>
+                            setEditingWithdrawRates((prev) => ({ ...prev, [c.code]: e.target.value }))
+                          }
+                          className="w-24 h-9 bg-slate-950 border-white/15 rounded-xl text-right font-mono text-xs font-bold text-white"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
+           </div>
 
-              {selectedRequest?.status === 'pending' ? (
-                <div className="grid grid-cols-2 gap-4">
-                  <Button 
-                    onClick={() => {
-                      handleRequestAction(selectedRequest, 'approved');
-                      setIsRequestDetailsModalOpen(false);
-                    }}
-                    className="h-14 bg-green-600 hover:bg-green-500 text-white rounded-2xl font-bold"
-                  >
-                    Approve Request
-                  </Button>
-                  <Button 
-                    onClick={() => {
-                      handleRequestAction(selectedRequest, 'rejected');
-                      setIsRequestDetailsModalOpen(false);
-                    }}
-                    variant="ghost" 
-                    className="h-14 bg-red-600/10 hover:bg-red-600 text-red-500 hover:text-white rounded-2xl font-bold"
-                  >
-                    Reject Request
-                  </Button>
-                </div>
-              ) : (
-                <Button 
-                  onClick={() => setIsRequestDetailsModalOpen(false)}
-                  className="w-full h-14 bg-slate-800 hover:bg-slate-700 text-white rounded-2xl font-bold"
-                >
-                  Close Details
-                </Button>
-              )}
+           <div className="p-6 border-t border-white/5 bg-slate-950/60 flex gap-3 sticky bottom-0">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setIsWithdrawRateModalOpen(false)}
+                className="flex-1 h-12 rounded-2xl font-bold"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                onClick={handleSaveWithdrawRates}
+                disabled={loading}
+                className="flex-[2] h-12 bg-emerald-600 hover:bg-emerald-500 text-white rounded-2xl font-bold shadow-xl shadow-emerald-600/20"
+              >
+                {loading ? 'Saving...' : 'Save Withdraw TK Rates'}
+              </Button>
            </div>
         </DialogContent>
       </Dialog>
@@ -1534,7 +2043,7 @@ export default function AdminSubAdmins() {
                             placeholder="0"
                          />
                          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-[10px] font-black text-slate-600">
-                            {editingCommissions[service.id]?.type === 'percent' ? '%' : (selectedSubAdmin?.balanceType || selectedSubAdmin?.balance_type || 'VND')}
+                            {editingCommissions[service.id]?.type === 'percent' ? '%' : 'TC'}
                          </span>
                       </div>
                    </div>
@@ -1599,6 +2108,13 @@ export default function AdminSubAdmins() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ImageViewer
+        isOpen={isViewerOpen}
+        onClose={() => setIsViewerOpen(false)}
+        src={viewerSrc}
+        alt="Document / Proof Preview"
+      />
     </div>
   );
 }

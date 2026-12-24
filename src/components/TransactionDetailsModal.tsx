@@ -220,7 +220,9 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
             </div>
 
             <div className="mt-8 flex justify-end gap-3">
-              {tx.status === 'pending' && (
+              {tx.status === 'pending' &&
+                !window.location.pathname.startsWith('/admin-dashboard') &&
+                !window.location.pathname.startsWith('/operator') && (
                 <Button 
                   onClick={() => window.location.href = `/waiting/${tx.id}`}
                   className="bg-blue-600 hover:bg-blue-500 text-white border-0 py-6 px-12 rounded-2xl font-bold"

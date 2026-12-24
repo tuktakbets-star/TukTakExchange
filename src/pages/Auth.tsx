@@ -282,6 +282,7 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ identifier: cleanIdentifier, password }),
+          signal: AbortSignal.timeout(22000),
         });
         const resJson = await resp.json().catch(() => null);
 
@@ -313,18 +314,29 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
           throw new Error('Login failed');
         }
 
-        const { data: sessData, error: sessError } = await supabase.auth.setSession({
-          access_token: resJson.session.access_token,
-          refresh_token: resJson.session.refresh_token,
-        });
-        if (sessError) throw sessError;
-        const sbUser = sessData.user || resJson.user;
-        if (!sbUser) throw new Error('Login failed');
-        await handlePostPasswordAuth(sbUser);
+        const verifiedAccessToken = resJson.session.access_token;
+        if (verifiedAccessToken && resJson.user) {
+          primeAuthUserCache(verifiedAccessToken, resJson.user, 20000);
+        }
+        try {
+          const { data: sessData, error: sessError } = await supabase.auth.setSession({
+            access_token: verifiedAccessToken,
+            refresh_token: resJson.session.refresh_token,
+          });
+          if (sessError) throw sessError;
+          const sbUser = sessData.user || resJson.user;
+          if (!sbUser) throw new Error('Login failed');
+          await handlePostPasswordAuth(sbUser);
+        } finally {
+          clearAuthUserCache(verifiedAccessToken);
+        }
         return;
       }
     } catch (error: any) {
-      const msg = error?.message || t('auth_failed');
+      const isTimeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+      const msg = isTimeout
+        ? 'সার্ভার/ডাটাবেস থেকে উত্তর আসতে দেরি হচ্ছে। ইন্টারনেট সংযোগ চেক করে আবার চেষ্টা করুন।'
+        : error?.message || t('auth_failed');
       if (msg.toLowerCase().includes('invalid') || msg.toLowerCase().includes('password') || msg.toLowerCase().includes('credentials')) {
         console.warn('Auth attempt rejected:', msg);
       } else {
@@ -435,11 +447,19 @@ export default function Auth({ defaultAdminMode = false }: { defaultAdminMode?: 
         sessionStorage.removeItem('tuktak_registering');
         localStorage.removeItem('tuktak_pending_ref');
       } catch {}
-      const { error: sessErr } = await supabase.auth.setSession({
-        access_token: resJson.session.access_token,
-        refresh_token: resJson.session.refresh_token,
-      });
-      if (sessErr) throw sessErr;
+      const verifiedRegToken = resJson.session.access_token;
+      if (verifiedRegToken && resJson.user) {
+        primeAuthUserCache(verifiedRegToken, resJson.user, 20000);
+      }
+      try {
+        const { error: sessErr } = await supabase.auth.setSession({
+          access_token: verifiedRegToken,
+          refresh_token: resJson.session.refresh_token,
+        });
+        if (sessErr) throw sessErr;
+      } finally {
+        clearAuthUserCache(verifiedRegToken);
+      }
       setEmailOtpState(null);
       setEmailOtpCode('');
       toast.success(t('register_success'));
