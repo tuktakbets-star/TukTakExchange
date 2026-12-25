@@ -65,7 +65,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
-    if (!authorized && key === 'add_money_settings') {
+    const isAdmin = authorized;
+    let operatorId: string | null = null;
+
+    if (!authorized && (key === 'add_money_settings' || key === 'operator_exchange_payment_requests')) {
       const opId = String(req.headers['x-operator-id'] || '').trim();
       const opUsername = String(req.headers['x-operator-username'] || '').trim();
       if (opId && opUsername) {
@@ -75,7 +78,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           .eq('id', opId)
           .eq('username', opUsername)
           .maybeSingle();
-        if (op && op.status === 'active') authorized = true;
+        if (op && String(op.status || '').toLowerCase() === 'active') {
+          authorized = true;
+          operatorId = String(op.id);
+        }
       }
     }
 
@@ -83,35 +89,71 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(403).json({ success: false, error: 'Forbidden: Admin privileges required' });
     }
 
+    // For operator-originated writes, never trust caller-supplied `id` and safely merge payment requests
+    let finalValue = value;
+    let targetId = isAdmin ? id : null;
+
+    const { data: existingByKey } = await supabase
+      .from('admin_settings')
+      .select('id, value')
+      .eq('key', key)
+      .maybeSingle();
+
+    if (!targetId && existingByKey?.id) {
+      targetId = existingByKey.id;
+    }
+
+    if (!isAdmin && key === 'operator_exchange_payment_requests' && operatorId) {
+      const currentMap =
+        existingByKey?.value && typeof existingByKey.value === 'object' ? { ...existingByKey.value } : {};
+      const incoming = value && typeof value === 'object' ? value : {};
+
+      // Accept either a single-entry delta `{ txId, ... }` or a map `{ [txId]: entry }`
+      const entries: Array<[string, any]> =
+        incoming.txId && typeof incoming.txId === 'string' && !incoming[incoming.txId]
+          ? [[incoming.txId, incoming]]
+          : Object.entries(incoming);
+
+      let mergedAny = false;
+      for (const [txId, rawEntry] of entries) {
+        if (!rawEntry || typeof rawEntry !== 'object') continue;
+        if (String(rawEntry.operatorId || '') !== operatorId) continue;
+        const prev = currentMap[txId];
+        // Prevent operator from overwriting an already paid/rejected record or forging status
+        if (prev && (prev.status === 'paid' || prev.status === 'rejected')) continue;
+        currentMap[txId] = {
+          ...rawEntry,
+          txId,
+          operatorId,
+          status: 'requested',
+          adminProofUrl: undefined,
+          adminNote: undefined,
+          paidAt: undefined,
+          requestedAt: rawEntry.requestedAt || new Date().toISOString(),
+        };
+        mergedAny = true;
+      }
+
+      if (!mergedAny) {
+        return res.status(400).json({ success: false, error: 'No valid operator payment request to save' });
+      }
+      finalValue = currentMap;
+    }
+
     let dbRes;
-    if (id) {
+    if (targetId) {
       dbRes = await supabase
         .from('admin_settings')
-        .update({ value, updated_at: new Date().toISOString() })
-        .eq('id', id)
+        .update({ value: finalValue, updated_at: new Date().toISOString() })
+        .eq('id', targetId)
         .select()
         .maybeSingle();
     } else {
-      const { data: existing } = await supabase
+      dbRes = await supabase
         .from('admin_settings')
-        .select('id')
-        .eq('key', key)
+        .insert({ key, value: finalValue, updated_at: new Date().toISOString() })
+        .select()
         .maybeSingle();
-
-      if (existing) {
-        dbRes = await supabase
-          .from('admin_settings')
-          .update({ value, updated_at: new Date().toISOString() })
-          .eq('id', existing.id)
-          .select()
-          .maybeSingle();
-      } else {
-        dbRes = await supabase
-          .from('admin_settings')
-          .insert({ key, value, updated_at: new Date().toISOString() })
-          .select()
-          .maybeSingle();
-      }
     }
 
     if (dbRes.error) {

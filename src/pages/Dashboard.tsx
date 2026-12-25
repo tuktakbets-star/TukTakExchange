@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { useUsdRates } from '../hooks/useUsdRates';
 import {
@@ -8,6 +8,23 @@ import {
 } from '../lib/currencyConfig';
 import { supabaseService, where, orderBy, limit } from '../lib/supabaseService';
 import { motion, AnimatePresence } from 'framer-motion';
+
+const ACTIVE_ORDER_STATUSES = [
+  'pending',
+  'accepted',
+  'processing',
+  'paid',
+  'waiting_confirmation',
+  'mark_as_paid',
+  'disputed',
+  'waiting_payment_info',
+  'waiting_user_payment',
+];
+
+const isOrderActive = (tx: any): boolean => {
+  const st = String(tx?.status || '').trim().toLowerCase();
+  return ACTIVE_ORDER_STATUSES.includes(st);
+};
 import {
   ArrowUpRight,
   ArrowDownLeft,
@@ -76,27 +93,62 @@ export default function Dashboard() {
     }
   }, [userCurrency]);
 
+  const fetchDashboardData = useCallback(async (forceFresh = true) => {
+    if (!profile?.uid) return;
+    // Automatically expire timed-out waiting_user_payment orders even if user hasn't opened them
+    await supabaseService.expireStaleUserPaymentOrders(profile.uid);
+
+    const [activeData, txData, walletData, notifData] = await Promise.all([
+      supabaseService.getCollection(
+        'transactions',
+        [
+          where('uid', '==', profile.uid),
+          where('status', 'in', ACTIVE_ORDER_STATUSES),
+          orderBy('createdAt', 'desc'),
+        ],
+        forceFresh
+      ),
+      supabaseService.getCollection(
+        'transactions',
+        [
+          where('uid', '==', profile.uid),
+          orderBy('createdAt', 'desc'),
+          limit(5),
+        ],
+        forceFresh
+      ),
+      forceFresh
+        ? supabaseService.getCollection('wallets', [where('uid', '==', profile.uid)], true)
+        : Promise.resolve(null),
+      forceFresh
+        ? supabaseService.getCollection('notifications', [where('uid', '==', profile.uid), orderBy('createdAt', 'desc'), limit(5)], true)
+        : Promise.resolve(null),
+    ]);
+
+    setActiveTransactions((activeData || []).filter(isOrderActive));
+    setTransactions(txData || []);
+    if (walletData) setWallets(walletData);
+    if (notifData) setNotifications(notifData);
+  }, [profile?.uid]);
+
   useEffect(() => {
     if (!profile?.uid) return;
 
-    const fetchData = async () => {
-      const activeData = await supabaseService.getCollection('transactions', [
-        where('uid', '==', profile.uid),
-        where('status', 'in', ['pending', 'accepted', 'processing', 'paid', 'waiting_confirmation', 'mark_as_paid', 'disputed', 'waiting_payment_info', 'waiting_user_payment']),
-        orderBy('createdAt', 'desc')
-      ]);
-      setActiveTransactions(activeData || []);
+    fetchDashboardData(true);
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetchDashboardData(true);
+      }
+    }, 12000);
 
-      const txData = await supabaseService.getCollection('transactions', [
-        where('uid', '==', profile.uid),
-        orderBy('createdAt', 'desc'),
-        limit(5)
-      ]);
-      setTransactions(txData || []);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        fetchDashboardData(true);
+      }
     };
-
-    fetchData();
-    const interval = setInterval(fetchData, 30000);
+    const onFocus = () => fetchDashboardData(true);
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
 
     const unsubWallets = supabaseService.subscribeToCollection(
       'wallets',
@@ -114,10 +166,10 @@ export default function Dashboard() {
       'transactions',
       [
         where('uid', '==', profile.uid),
-        where('status', 'in', ['pending', 'accepted', 'processing', 'paid', 'waiting_confirmation', 'mark_as_paid', 'disputed', 'waiting_payment_info', 'waiting_user_payment']),
+        where('status', 'in', ACTIVE_ORDER_STATUSES),
         orderBy('createdAt', 'desc')
       ],
-      (data) => setActiveTransactions(data)
+      (data) => setActiveTransactions((data || []).filter(isOrderActive))
     );
 
     const unsubNotifications = supabaseService.subscribeToCollection(
@@ -128,12 +180,14 @@ export default function Dashboard() {
 
     return () => {
       clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
       unsubWallets();
       unsubTransactions();
       unsubActive();
       unsubNotifications();
     };
-  }, [profile?.uid]);
+  }, [profile?.uid, fetchDashboardData]);
 
   const handleNotificationClick = async (notif: any) => {
     if (!notif.read) {
@@ -151,9 +205,13 @@ export default function Dashboard() {
     }
   };
 
-  const handleRefresh = () => {
+  const handleRefresh = async () => {
     setIsRefreshing(true);
-    setTimeout(() => setIsRefreshing(false), 800);
+    try {
+      await fetchDashboardData(true);
+    } finally {
+      setTimeout(() => setIsRefreshing(false), 400);
+    }
   };
 
   const calculatorTargets = useMemo(
@@ -175,8 +233,7 @@ export default function Dashboard() {
   const localUsdEquiv = localToUsd(localBalance, userCurrency);
 
   const handleTransactionClick = (tx: any) => {
-    const activeStatuses = ['pending', 'accepted', 'processing', 'paid', 'waiting_confirmation', 'mark_as_paid', 'disputed', 'waiting_payment_info', 'waiting_user_payment'];
-    if (activeStatuses.includes(tx.status)) {
+    if (isOrderActive(tx)) {
       navigate(`/waiting/${tx.id}`);
     } else {
       setSelectedTransaction(tx);

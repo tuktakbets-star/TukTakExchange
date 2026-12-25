@@ -3,7 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
-import { supabaseService } from '../lib/supabaseService';
+import { supabaseService, supabase } from '../lib/supabaseService';
 import { useUsdRates } from '../hooks/useUsdRates';
 import { roundByCurrency } from '../lib/currencyConfig';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -314,11 +314,21 @@ export default function WaitingPage() {
           const currentBal = Number(
             subAdmin.walletBalance ?? subAdmin.wallet_balance ?? subAdmin.vndBalance ?? subAdmin.vnd_balance ?? 0
           );
-          const saCurrency = String(subAdmin.balanceType || subAdmin.balance_type || tx.currency || 'USD').toUpperCase();
+          const saCurrency = String(subAdmin.balanceType || subAdmin.balance_type || 'USD').toUpperCase();
 
-          // Logic: Add Money/Cash In = Debit (Decrease), Exchange/Withdraw/Recharge = Credit (Increase)
+          // Check if Admin paid for this exchange order via Operator Payment Request
+          let isAdminPaidExchange = false;
+          if (tx.type === 'exchange' || tx.type === 'exchange_money') {
+            const { map: payReqMap } = await supabaseService.getExchangePaymentRequests();
+            isAdminPaidExchange = payReqMap[txId]?.status === 'paid';
+          }
+
+          // Logic:
+          // - Add Money/Cash In = Debit (Decrease)
+          // - Admin-paid Exchange = Debit (Decrease -> can go minus; auto-locks below -500 TC)
+          // - Self-paid Exchange/Withdraw/Recharge = Credit (Increase)
           const isAddMoneyOrder = tx.type === 'add_money' || tx.type === 'cash_in';
-          const isDebit = isAddMoneyOrder;
+          const isDebit = isAddMoneyOrder || isAdminPaidExchange;
 
           const baseAmount = Number(tx.amount || 0);
           const sourceCurr = String(tx.currency || 'USD').toUpperCase();
@@ -343,13 +353,19 @@ export default function WaitingPage() {
             type: isDebit ? 'debit' : 'credit',
             amount: Math.abs(delta),
             currency: saCurrency,
-            reason: `Order #${txId} completed (${baseAmount} ${sourceCurr} -> ${Math.abs(impactAmount)} ${saCurrency})`,
+            reason: isAdminPaidExchange
+              ? `Admin-paid Exchange #${txId} (deducted from operator wallet; refill required)`
+              : `Order #${txId} completed (${baseAmount} ${sourceCurr} -> ${Math.abs(impactAmount)} ${saCurrency})`,
             order_id: txId,
             balance_after: newSaBalance,
             created_at: new Date().toISOString()
           });
 
-          // Process Service-Specific Commission
+          if (isAdminPaidExchange) {
+            await supabaseService.checkAndLockOperatorMinusLimit(saId, newSaBalance, saCurrency, usdRates);
+          }
+
+          // Process Service-Specific / Country Auto-Profit Commission (ALWAYS credited!)
           await supabaseService.processSubAdminCommission(tx, newSaBalance, usdRates);
         }
       }
@@ -542,20 +558,30 @@ export default function WaitingPage() {
         return;
       }
 
-      // 1. Refund Locked Balance if it was deducted at creation
+      // Atomically transition to cancelled first so concurrent timeout/cancel never double-refunds
+      const { data: updatedRows, error: cancelErr } = await (supabase as any)
+        .from('transactions')
+        .update({
+          status: 'cancelled',
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', txId)
+        .in('status', cancelableStatuses)
+        .select('id');
+
+      if (cancelErr || !updatedRows || updatedRows.length === 0) {
+        toast.info('Order status already updated');
+        navigate('/dashboard');
+        return;
+      }
+
+      // Refund locked balance only if THIS call cancelled the order
       const needsRefund = tx.type === 'withdraw' || tx.type === 'exchange' || tx.type === 'recharge' || tx.type === 'cash_out';
-      
       if (needsRefund) {
         const amount = tx.amount || 0;
         const totalToDeduct = tx.total_to_deduct || tx.totalToDeduct || amount;
         await supabaseService.updateWalletBalance(tx.uid, tx.currency, 0, -totalToDeduct);
       }
-
-      // Update status to cancelled instead of deleting (so it shows in history)
-      await supabaseService.updateDocument('transactions', txId, {
-        status: 'cancelled',
-        updatedAt: new Date().toISOString()
-      });
 
       toast.success('Transaction cancelled and refunded');
       navigate('/wallet');

@@ -246,7 +246,7 @@ export default function OperatorMessages() {
         <ShieldAlert className="w-16 h-16 mb-4 opacity-20" />
         <h2 className="text-xl font-bold">Session Error</h2>
         <p>Please log in as an operator.</p>
-        <Button onClick={() => navigate('/operator/login')} className="mt-4">
+        <Button onClick={() => navigate('/secure-operator-portal-742')} className="mt-4">
           Go to Login
         </Button>
       </div>

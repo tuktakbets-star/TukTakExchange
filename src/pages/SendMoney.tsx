@@ -34,6 +34,7 @@ import {
   formatCurrencyAmount,
   getCurrencyDecimals,
   getCurrencySymbol,
+  normalizeCountryIdentity,
   resolveUserCountry,
   roundByCurrency,
 } from '../lib/currencyConfig';
@@ -51,9 +52,25 @@ export default function SendMoney() {
   const [receiverId, setReceiverId] = useState('');
   const [receiverProfile, setReceiverProfile] = useState<any>(null);
   const [receiverCurrency, setReceiverCurrency] = useState<string>('VND');
+  const [countryMismatchMsg, setCountryMismatchMsg] = useState<string | null>(null);
   const [amount, setAmount] = useState('');
   const [password, setPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const isSameCountry = (senderCountryObj: any, recCountryObj: any): boolean => {
+    const sNorm =
+      normalizeCountryIdentity(senderCountryObj?.code) ||
+      normalizeCountryIdentity(senderCountryObj?.name) ||
+      normalizeCountryIdentity(senderCountryObj?.currency);
+    const rNorm =
+      normalizeCountryIdentity(recCountryObj?.code) ||
+      normalizeCountryIdentity(recCountryObj?.name) ||
+      normalizeCountryIdentity(recCountryObj?.currency);
+    if (sNorm?.key && rNorm?.key) return sNorm.key === rNorm.key;
+    const sCurr = String(senderCountryObj?.currency || '').toUpperCase();
+    const rCurr = String(recCountryObj?.currency || '').toUpperCase();
+    return Boolean(sCurr && rCurr && sCurr === rCurr);
+  };
 
   useEffect(() => {
     if (!profile?.uid) return;
@@ -70,6 +87,7 @@ export default function SendMoney() {
     if (!id) return;
     setLoading(true);
     setReceiverProfile(null);
+    setCountryMismatchMsg(null);
     try {
       // Search by accountNumber (which is the phone number) in users collection
       const usersByAccount = await supabaseService.getCollection('users', [where('accountNumber', '==', id)]);
@@ -90,6 +108,12 @@ export default function SendMoney() {
           where('uid', '==', user.uid),
         ]);
         const resolvedRecCountry = resolveUserCountry(user, recWallets);
+        if (!isSameCountry(userCountry, resolvedRecCountry)) {
+          const msg = `শুধু একই দেশের ইউজারকে Send Money করা যাবে! (আপনার দেশ: ${userCountry.flag} ${userCountry.name}, প্রাপকের দেশ: ${resolvedRecCountry.flag} ${resolvedRecCountry.name})`;
+          setCountryMismatchMsg(msg);
+          toast.error(msg);
+          return;
+        }
         setReceiverProfile(user);
         setReceiverCurrency(resolvedRecCountry.currency);
         toast.success(t('receiver_verified'));
@@ -153,8 +177,21 @@ export default function SendMoney() {
 
       const receiverWallets = await supabaseService.getCollection('wallets', [
         where('uid', '==', receiverProfile.uid),
-        where('currency', '==', receiverCurrency)
       ]);
+      const latestRecCountry = resolveUserCountry(receiverProfile, receiverWallets);
+      if (!isSameCountry(userCountry, latestRecCountry)) {
+        const msg = `শুধু একই দেশের ইউজারকে Send Money করা যাবে! (${userCountry.flag} ${userCountry.name} ↔ ${latestRecCountry.flag} ${latestRecCountry.name})`;
+        setCountryMismatchMsg(msg);
+        toast.error(msg);
+        setIsSubmitting(false);
+        setStep(1);
+        setReceiverProfile(null);
+        return;
+      }
+
+      const targetWalletList = receiverWallets.filter(
+        (w: any) => String(w.currency || '').toUpperCase() === String(receiverCurrency || '').toUpperCase()
+      );
 
       const amountNum = roundByCurrency(Number(amount), userCurrency);
       const receiveNum = receiverCurrency === userCurrency
@@ -174,10 +211,10 @@ export default function SendMoney() {
 
       // 2. Credit receiver (auto-initialize wallet if needed)
       let receiverSuccess = false;
-      if (receiverWallets.length > 0) {
-        const receiverWalletId = receiverWallets[0].id;
+      if (targetWalletList.length > 0) {
+        const receiverWalletId = targetWalletList[0].id;
         const res = await supabaseService.updateDocument('wallets', receiverWalletId, {
-          balance: roundByCurrency((receiverWallets[0].balance || 0) + receiveNum, receiverCurrency),
+          balance: roundByCurrency((targetWalletList[0].balance || 0) + receiveNum, receiverCurrency),
           updatedAt: new Date().toISOString()
         });
         receiverSuccess = res.success;
@@ -251,7 +288,7 @@ export default function SendMoney() {
         </div>
         <h1 className="text-3xl font-display font-bold">Transfer Money</h1>
         <p className="text-slate-400 max-w-md mx-auto">
-          Transfer {userCurrency} instantly to any Tuktak Exchange account worldwide using their phone number.
+          Transfer {userCurrency} instantly to any Tuktak Exchange user in <span className="text-white font-semibold">{userCountry.flag} {userCountry.name}</span> using their phone number. (Same country only)
         </p>
       </div>
 
@@ -296,6 +333,7 @@ export default function SendMoney() {
                         onChange={(e) => {
                           setReceiverId(e.target.value);
                           if (receiverProfile) setReceiverProfile(null);
+                          if (countryMismatchMsg) setCountryMismatchMsg(null);
                         }}
                         className="h-14 bg-white/5 border-white/10 rounded-2xl pl-12 pr-24 focus:border-brand-blue transition-all"
                       />
@@ -331,9 +369,15 @@ export default function SendMoney() {
                         <CheckCircle2 className="w-5 h-5" />
                       </div>
                     </motion.div>
+                  ) : countryMismatchMsg ? (
+                    <div className="p-5 rounded-3xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-3">
+                      <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                      <p className="text-sm font-bold text-rose-200 leading-relaxed">{countryMismatchMsg}</p>
+                    </div>
                   ) : (
-                    <div className="p-8 border-2 border-dashed border-white/5 rounded-3xl flex flex-col items-center justify-center text-slate-600 italic text-sm">
-                      Enter the receiver's phone number above to confirm their identity.
+                    <div className="p-8 border-2 border-dashed border-white/5 rounded-3xl flex flex-col items-center justify-center text-slate-500 italic text-sm text-center gap-1">
+                      <span>Enter the receiver's phone number above to confirm their identity.</span>
+                      <span className="text-xs not-italic text-amber-400/90 font-semibold">শুধু {userCountry.flag} {userCountry.name}-এর ইউজারদের Send Money করা যাবে।</span>
                     </div>
                   )}
                 </div>

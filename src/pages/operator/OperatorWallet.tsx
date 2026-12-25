@@ -22,7 +22,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { supabaseService, where, orderBy, limit } from '@/lib/supabaseService';
+import { supabaseService, where, orderBy, limit, OPERATOR_MAX_MINUS_BALANCE_TC } from '@/lib/supabaseService';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
@@ -246,6 +246,11 @@ export default function OperatorWallet() {
   };
   const fmtTc = (val: number, curr?: string | null) => formatCurrencyAmount(toTc(val, curr), 'USD');
 
+  const commissionTxs = transactions.filter((tx) => String(tx.type || '').toLowerCase() === 'commission');
+  const totalCommissionTc = commissionTxs.reduce((acc, tx) => acc + toTc(Number(tx.amount || 0), tx.currency || opRawCurrency), 0);
+  const currentBalanceTc = toTc(flow.credit - flow.debit, opRawCurrency);
+  const isMinusLocked = currentBalanceTc < OPERATOR_MAX_MINUS_BALANCE_TC || String(operator?.status || 'active').toLowerCase() !== 'active';
+
   return (
     <div className="space-y-8 pb-20">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -254,6 +259,15 @@ export default function OperatorWallet() {
           <p className="text-slate-500 mt-1 font-medium text-[10px] sm:text-sm uppercase tracking-widest">Balance & Transactions (TC)</p>
         </div>
       </div>
+
+      {isMinusLocked && (
+        <div className="p-4 rounded-2xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-xs font-bold flex items-center gap-3">
+          <Info className="w-5 h-5 text-rose-400 shrink-0" />
+          <span>
+            আপনার অ্যাকাউন্ট লক/সাসপেন্ড আছে ({formatCurrencyAmount(currentBalanceTc, 'USD')})। সর্বোচ্চ মাইনাস সীমা <b>{OPERATOR_MAX_MINUS_BALANCE_TC.toLocaleString()}.00 TC</b>। অনুগ্রহ করে রিফিল করে অ্যাডমিনের মাধ্যমে অ্যাকাউন্ট আনলক করুন।
+          </span>
+        </div>
+      )}
 
       {/* Wallet Balance Card */}
       <div className="grid lg:grid-cols-3 gap-6 sm:gap-8">
@@ -274,11 +288,21 @@ export default function OperatorWallet() {
                       <span className="text-[10px] sm:text-xs font-black text-slate-500 uppercase tracking-[0.2em] sm:tracking-[0.3em]">Current Working Balance (TC)</span>
                    </div>
                    <div className="flex items-baseline gap-2">
-                     <span className="text-3xl sm:text-6xl font-black text-white tracking-tighter shadow-blue-500/20">{fmtTc(flow.credit - flow.debit, opRawCurrency)}</span>
+                     <span className={cn(
+                       'text-3xl sm:text-6xl font-black tracking-tighter shadow-blue-500/20',
+                       currentBalanceTc < 0 ? 'text-rose-400' : 'text-white'
+                     )}>
+                       {fmtTc(flow.credit - flow.debit, opRawCurrency)}
+                     </span>
                    </div>
-                   <div className="inline-flex items-center gap-2 px-3 py-1 bg-green-500/10 border border-green-500/20 rounded-full">
-                      <ShieldCheck className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-green-500" />
-                      <span className="text-[9px] sm:text-[10px] font-black text-green-500 uppercase tracking-widest">Secured by Admin</span>
+                   <div className="flex flex-wrap items-center gap-2">
+                     <div className="inline-flex items-center gap-2 px-3 py-1 bg-green-500/10 border border-green-500/20 rounded-full">
+                        <ShieldCheck className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-green-500" />
+                        <span className="text-[9px] sm:text-[10px] font-black text-green-500 uppercase tracking-widest">Secured by Admin</span>
+                     </div>
+                     <span className="text-[10px] font-bold text-slate-400">
+                       Max Minus Limit: <b className="text-rose-300">{OPERATOR_MAX_MINUS_BALANCE_TC.toLocaleString()} TC</b>
+                     </span>
                    </div>
                 </div>
 
@@ -334,27 +358,64 @@ export default function OperatorWallet() {
               </div>
            </div>
 
-           <div className="p-6 sm:p-8 bg-[#161b22] border border-white/5 rounded-[2rem] sm:rounded-[2.5rem] text-center">
-              <CreditCard className="w-8 h-8 sm:w-10 sm:h-10 text-slate-700 mx-auto mb-4" />
-              <h5 className="text-xs sm:text-sm font-bold text-white mb-2 tracking-tight">Security Check</h5>
-              <p className="text-[9px] sm:text-[10px] text-slate-500 leading-relaxed font-medium uppercase tracking-widest px-4 italic underline decoration-blue-500/30">Regular audits performed by System.</p>
+           {/* Extra Total Commission Earned Card */}
+           <div className="p-6 sm:p-8 bg-gradient-to-br from-emerald-600/20 to-teal-900/20 border border-emerald-500/30 rounded-[2rem] sm:rounded-[2.5rem] space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-black uppercase tracking-widest text-emerald-300">Total Commission (Extra)</span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-black">
+                  {commissionTxs.length} Orders
+                </span>
+              </div>
+              <p className="text-3xl font-black text-emerald-400 tabular-nums">
+                +{formatCurrencyAmount(totalCommissionTc, 'USD')}
+              </p>
+              <Button
+                type="button"
+                onClick={() => {
+                  setFilterType('commission');
+                  document.getElementById('operator-wallet-ledger')?.scrollIntoView({ behavior: 'smooth' });
+                }}
+                className="w-full h-10 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-200 rounded-xl text-xs font-bold"
+              >
+                কোন অর্ডার থেকে কত পেলেন দেখুন
+              </Button>
            </div>
         </div>
       </div>
 
       {/* Ledger History */}
-      <div className="space-y-6">
+      <div id="operator-wallet-ledger" className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <h3 className="text-xl font-bold font-display tracking-tight flex items-center gap-3">
              <TrendingUp className="w-5 h-5 text-blue-500" />
-             Wallet Ledger
+             {filterType === 'commission' ? 'Commission Details (Source & Order)' : 'Wallet Ledger'}
           </h3>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+             <Button 
+               onClick={() => setFilterType('all')}
+               variant={filterType === 'all' ? 'blue' : 'dark'} 
+               className={cn(
+                 "h-9 px-4 text-[9px] font-black border rounded-xl uppercase tracking-widest transition-all",
+                 filterType === 'all' ? "border-blue-500 shadow-lg shadow-blue-500/20" : "border-white/5"
+               )}
+             >
+                All
+             </Button>
+             <Button 
+               onClick={() => setFilterType(filterType === 'commission' ? 'all' : 'commission')}
+               variant={filterType === 'commission' ? 'blue' : 'dark'} 
+               className={cn(
+                 "h-9 px-4 text-[9px] font-black border rounded-xl uppercase tracking-widest transition-all",
+                 filterType === 'commission' ? "bg-emerald-600 border-emerald-400 text-white shadow-lg shadow-emerald-500/20" : "border-emerald-500/25 text-emerald-300"
+               )}
+             >
+                Commission ({commissionTxs.length})
+             </Button>
              <Button 
                onClick={() => setFilterType(filterType === 'debit' ? 'all' : 'debit')}
                variant={filterType === 'debit' ? 'blue' : 'dark'} 
                className={cn(
-                 "h-9 px-4 text-[9px] font-black border rounded-xl uppercase tracking-widest flex-1 sm:flex-none transition-all",
+                 "h-9 px-4 text-[9px] font-black border rounded-xl uppercase tracking-widest transition-all",
                  filterType === 'debit' ? "border-blue-500 shadow-lg shadow-blue-500/20" : "border-white/5"
                )}
              >
@@ -364,7 +425,7 @@ export default function OperatorWallet() {
                onClick={() => setFilterType(filterType === 'credit' ? 'all' : 'credit')}
                variant={filterType === 'credit' ? 'blue' : 'dark'} 
                className={cn(
-                 "h-9 px-4 text-[9px] font-black border rounded-xl uppercase tracking-widest flex-1 sm:flex-none transition-all",
+                 "h-9 px-4 text-[9px] font-black border rounded-xl uppercase tracking-widest transition-all",
                  filterType === 'credit' ? "border-blue-500 shadow-lg shadow-blue-500/20" : "border-white/5"
                )}
              >

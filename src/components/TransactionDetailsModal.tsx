@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   X, 
@@ -12,14 +12,20 @@ import {
   Image as ImageIcon,
   CheckCircle,
   Clock,
-  Eye
+  Eye,
+  ShieldCheck,
+  Phone,
+  Globe,
+  Wallet
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
 import { Badge } from './ui/badge';
 import { cn } from '@/lib/utils';
 import { ImageViewer } from './ImageViewer';
-import { formatCurrencyAmount } from '../lib/currencyConfig';
+import { formatCurrencyAmount, convertViaUsd } from '../lib/currencyConfig';
+import { supabaseService, OperatorExchangePaymentRequest } from '../lib/supabaseService';
+import { useUsdRates } from '../hooks/useUsdRates';
 import { useTranslation } from 'react-i18next';
 
 interface TransactionDetailsModalProps {
@@ -36,10 +42,63 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
   user
 }) => {
   const { t } = useTranslation();
+  const { usdRates } = useUsdRates();
   const [viewerSrc, setViewerSrc] = React.useState<string | null>(null);
   const [isViewerOpen, setIsViewerOpen] = React.useState(false);
+  const [assignedOperator, setAssignedOperator] = useState<any>(null);
+  const [loadingOperator, setLoadingOperator] = useState(false);
+  const [adminPayReq, setAdminPayReq] = useState<OperatorExchangePaymentRequest | null>(null);
+
+  const isAdminView = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
+  const assignedOpId = tx?.assigned_sub_admin_id || tx?.assignedSubAdminId || null;
+
+  useEffect(() => {
+    let active = true;
+    if (!isOpen || !tx) {
+      setAssignedOperator(null);
+      setAdminPayReq(null);
+      return;
+    }
+
+    if (isAdminView) {
+      supabaseService.getExchangePaymentRequests().then(({ map }) => {
+        if (!active) return;
+        setAdminPayReq(map?.[tx.id] || null);
+      }).catch(() => {});
+    }
+
+    if (!assignedOpId) {
+      setAssignedOperator(null);
+      setLoadingOperator(false);
+      return;
+    }
+
+    setLoadingOperator(true);
+    supabaseService.getDocument('sub_admins', String(assignedOpId))
+      .then(({ data }) => {
+        if (!active) return;
+        setAssignedOperator(data || null);
+      })
+      .catch(() => {
+        if (!active) return;
+        setAssignedOperator(null);
+      })
+      .finally(() => {
+        if (active) setLoadingOperator(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isOpen, tx?.id, assignedOpId, isAdminView]);
 
   if (!tx) return null;
+
+  const opCurr = String(assignedOperator?.balanceType || assignedOperator?.balance_type || 'USD').toUpperCase();
+  const opRawBal = Number(assignedOperator?.walletBalance ?? assignedOperator?.wallet_balance ?? assignedOperator?.vndBalance ?? assignedOperator?.vnd_balance ?? 0);
+  const opBalanceTc = opCurr === 'USD' || opCurr === 'TC' || opCurr === 'USDT'
+    ? opRawBal
+    : convertViaUsd(opRawBal, opCurr, 'USD', usdRates);
 
   const DetailRow = ({ label, value, icon: Icon, isMonospace = false }: any) => (
     <div className="flex justify-between items-start py-3 border-b border-white/5 last:border-0">
@@ -114,6 +173,122 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
                     <DetailRow label={t('date')} value={new Date(tx.createdAt || tx.created_at).toLocaleString()} icon={Calendar} />
                   </div>
                 </div>
+
+                {isAdminView && (
+                  <div>
+                    <h3 className="text-sm font-bold text-amber-400 uppercase tracking-widest mb-4 flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4" /> Operator Information
+                    </h3>
+                    <div className="p-4 rounded-2xl bg-amber-500/5 border border-amber-500/20">
+                      {!assignedOpId && !adminPayReq ? (
+                        <p className="text-xs text-slate-400 italic py-2">
+                          এখনো কোনো অপারেটর এই অর্ডার অ্যাক্সেপ্ট/ট্রান্সফার করেনি। (Not assigned yet)
+                        </p>
+                      ) : loadingOperator ? (
+                        <p className="text-xs text-slate-400 py-2">Loading operator info...</p>
+                      ) : (
+                        <>
+                          <DetailRow
+                            label="Name"
+                            value={assignedOperator?.fullName || assignedOperator?.full_name || adminPayReq?.operatorName || 'Unknown Operator'}
+                            icon={User}
+                          />
+                          <DetailRow
+                            label="Username"
+                            value={assignedOperator?.username ? `@${assignedOperator.username}` : adminPayReq?.operatorUsername ? `@${adminPayReq.operatorUsername}` : 'N/A'}
+                            icon={Tag}
+                            isMonospace
+                          />
+                          {assignedOperator?.phone && (
+                            <DetailRow label="Phone" value={assignedOperator.phone} icon={Phone} isMonospace />
+                          )}
+                          {(assignedOperator?.currentCountry || assignedOperator?.current_country || assignedOperator?.country || adminPayReq?.country) && (
+                            <DetailRow
+                              label="Country"
+                              value={assignedOperator?.currentCountry || assignedOperator?.current_country || assignedOperator?.country || adminPayReq?.country}
+                              icon={Globe}
+                            />
+                          )}
+                          {assignedOperator && (
+                            <DetailRow
+                              label="Balance"
+                              value={formatCurrencyAmount(opBalanceTc, 'USD')}
+                              icon={Wallet}
+                            />
+                          )}
+                          {(tx.sub_admin_action || tx.subAdminAction) && (
+                            <DetailRow
+                              label="Action"
+                              value={String(tx.sub_admin_action || tx.subAdminAction).replace(/_/g, ' ').toUpperCase()}
+                              icon={Clock}
+                            />
+                          )}
+                          {(tx.sub_admin_actioned_at || tx.subAdminActionedAt) && (
+                            <DetailRow
+                              label="Action Time"
+                              value={new Date(tx.sub_admin_actioned_at || tx.subAdminActionedAt).toLocaleString()}
+                              icon={Calendar}
+                            />
+                          )}
+                          <DetailRow
+                            label="Operator ID"
+                            value={String(assignedOpId || adminPayReq?.operatorId || '')}
+                            icon={Tag}
+                            isMonospace
+                          />
+                          {adminPayReq && (
+                            <div className="mt-3 pt-3 border-t border-amber-500/20 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                                  Admin Payment Request
+                                </span>
+                                <Badge className={cn(
+                                  'text-[10px] font-black uppercase',
+                                  adminPayReq.status === 'paid'
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                    : adminPayReq.status === 'rejected'
+                                      ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                      : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                )}>
+                                  {adminPayReq.status === 'requested' ? 'Pending' : adminPayReq.status}
+                                </Badge>
+                              </div>
+                              {adminPayReq.requestedAt && (
+                                <p className="text-[11px] text-slate-400">
+                                  Requested: {new Date(adminPayReq.requestedAt).toLocaleString()}
+                                </p>
+                              )}
+                              {adminPayReq.note && (
+                                <p className="text-[11px] text-amber-200 bg-amber-500/10 rounded-xl px-2.5 py-1.5">
+                                  Operator Note: {adminPayReq.note}
+                                </p>
+                              )}
+                              {adminPayReq.adminNote && (
+                                <p className="text-[11px] text-emerald-200 bg-emerald-500/10 rounded-xl px-2.5 py-1.5">
+                                  Admin Note: {adminPayReq.adminNote}
+                                </p>
+                              )}
+                              {adminPayReq.adminProofUrl && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setViewerSrc(adminPayReq.adminProofUrl || null);
+                                    setIsViewerOpen(true);
+                                  }}
+                                  className="w-full h-9 rounded-xl border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 text-xs font-bold"
+                                >
+                                  <Eye className="w-3.5 h-3.5 mr-1.5" /> View Admin Payment Proof
+                                </Button>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-6 lg:col-span-2 grid md:grid-cols-2 gap-6">

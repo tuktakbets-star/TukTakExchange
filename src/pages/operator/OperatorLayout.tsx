@@ -94,7 +94,7 @@ export default function OperatorLayout() {
       kickingOut = true;
       clearOperatorSession();
       toast.error(msg);
-      window.location.replace('/operator/login');
+      window.location.replace('/overview');
     };
 
     // Real-time check & heartbeat for operator device session (kicks out instantaneously if revoked/blocked remotely)
@@ -380,7 +380,7 @@ export default function OperatorLayout() {
     }
     clearOperatorSession();
     toast.success('Logged out successfully');
-    navigate('/operator/login');
+    navigate('/secure-operator-portal-742');
   };
 
   const isActive = (path: string) => {
@@ -403,7 +403,7 @@ export default function OperatorLayout() {
       : convertViaUsd(Number(rawOpBalance || 0), opCurrency, 'USD', DEFAULT_USD_RATES);
 
   if (!operatorSession?.id) {
-    return <Navigate to="/operator/login" replace />;
+    return <Navigate to="/overview" replace />;
   }
 
   return (

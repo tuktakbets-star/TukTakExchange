@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { supabaseService } from '../../lib/supabaseService';
+import { supabaseService, where, OperatorExchangePaymentRequest, OPERATOR_MAX_MINUS_BALANCE_TC } from '../../lib/supabaseService';
 import { useTranslation } from 'react-i18next';
 import { 
   RefreshCw, 
@@ -16,7 +16,10 @@ import {
   Plus, 
   Trash2, 
   Save, 
-  Globe
+  Globe,
+  ShieldCheck,
+  Upload,
+  Clock
 } from 'lucide-react';
 import { TransactionDetailsModal } from '@/components/TransactionDetailsModal';
 import { ImageViewer } from '@/components/ImageViewer';
@@ -31,8 +34,7 @@ import {
   DialogContent, 
   DialogHeader, 
   DialogTitle, 
-  DialogDescription, 
-  DialogFooter 
+  DialogDescription 
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -52,6 +54,13 @@ export default function AdminExchange() {
   const [confirmConfig, setConfirmConfig] = useState<any>(null);
   const [isRateSettingsOpen, setIsRateSettingsOpen] = useState(false);
   const [isProcessing, setIsProcessing] = useState<Record<string, boolean>>({});
+  const [adminPayRequests, setAdminPayRequests] = useState<Record<string, OperatorExchangePaymentRequest>>({});
+  const [selectedPayReq, setSelectedPayReq] = useState<OperatorExchangePaymentRequest | null>(null);
+  const [adminProofFile, setAdminProofFile] = useState<File | null>(null);
+  const [adminPayNote, setAdminPayNote] = useState('');
+  const [isSendingProof, setIsSendingProof] = useState(false);
+  const [viewerProofUrl, setViewerProofUrl] = useState<string | null>(null);
+  const [isProofViewerOpen, setIsProofViewerOpen] = useState(false);
 
   useEffect(() => {
     const unsubTX = supabaseService.subscribeToCollection('transactions', [], (data) => {
@@ -67,12 +76,24 @@ export default function AdminExchange() {
       console.log('[AdminExchange] Rates Subscription Update:', data);
       setRates(data);
     });
+    supabaseService.getExchangePaymentRequests().then(({ map }) => {
+      if (map && typeof map === 'object') setAdminPayRequests(map);
+    });
+    const unsubAdminPayReqs = supabaseService.subscribeToCollection(
+      'admin_settings',
+      [where('key', '==', 'operator_exchange_payment_requests')],
+      (docs) => {
+        const doc = docs?.[0];
+        setAdminPayRequests(doc?.value && typeof doc.value === 'object' ? doc.value : {});
+      }
+    );
 
     setLoading(false);
     return () => {
       unsubTX();
       unsubUsers();
       unsubRates();
+      unsubAdminPayReqs();
     };
   }, []);
 
@@ -267,11 +288,15 @@ export default function AdminExchange() {
             const saId = tx.assignedSubAdminId || tx.assigned_sub_admin_id;
             const { data: subAdmin } = await supabaseService.getDocument('sub_admins', saId);
             if (subAdmin) {
-              const saCurr = String(subAdmin.balanceType || subAdmin.balance_type || 'VND').toUpperCase();
+              const { map: payReqMap } = await supabaseService.getExchangePaymentRequests();
+              const isAdminPaid = payReqMap[tx.id]?.status === 'paid';
+
+              const saCurr = String(subAdmin.balanceType || subAdmin.balance_type || 'USD').toUpperCase();
               const txCurr = String(tx.currency || 'USD').toUpperCase();
-              const saDelta = roundByCurrency(convert(amountToDeduct, txCurr, saCurr), saCurr);
+              const saDeltaAbs = roundByCurrency(convert(amountToDeduct, txCurr, saCurr), saCurr);
+              const signedDelta = isAdminPaid ? -saDeltaAbs : saDeltaAbs;
               const currentBalance = Number(subAdmin.walletBalance || subAdmin.wallet_balance || 0);
-              const newSaBalance = roundByCurrency(currentBalance + saDelta, saCurr);
+              const newSaBalance = roundByCurrency(currentBalance + signedDelta, saCurr);
               latestSaBalance = newSaBalance;
               
               await supabaseService.updateDocument('sub_admins', saId, {
@@ -282,14 +307,20 @@ export default function AdminExchange() {
               
               await supabaseService.addDocument('sub_admin_wallet_transactions', {
                 sub_admin_id: saId,
-                type: 'credit',
-                amount: saDelta,
+                type: isAdminPaid ? 'debit' : 'credit',
+                amount: saDeltaAbs,
                 currency: saCurr,
-                reason: `Exchange #${tx.id} completed by admin`,
+                reason: isAdminPaid
+                  ? `Admin-paid Exchange #${tx.id} (deducted from operator wallet; refill required)`
+                  : `Exchange #${tx.id} completed by admin`,
                 order_id: tx.id,
                 balance_after: newSaBalance,
                 created_at: new Date().toISOString()
               });
+
+              if (isAdminPaid) {
+                await supabaseService.checkAndLockOperatorMinusLimit(saId, newSaBalance, saCurr, usdRates);
+              }
             }
           }
 
@@ -377,10 +408,16 @@ export default function AdminExchange() {
           <Button 
             onClick={() => {
               setLoading(true);
-              supabaseService.getCollection('transactions').then(data => {
-                setRequests(data.filter((tx: any) => tx.type?.toLowerCase() === 'exchange'));
+              Promise.all([
+                supabaseService.getCollection('transactions', undefined, true),
+                supabaseService.getExchangePaymentRequests(),
+              ]).then(([data, payReqs]) => {
+                setRequests((data || []).filter((tx: any) => tx.type?.toLowerCase() === 'exchange'));
+                if (payReqs?.map && typeof payReqs.map === 'object') {
+                  setAdminPayRequests(payReqs.map);
+                }
                 setLoading(false);
-              });
+              }).catch(() => setLoading(false));
             }}
             size="icon"
             variant="ghost"
@@ -397,6 +434,111 @@ export default function AdminExchange() {
           </Button>
         </div>
       </div>
+
+      {/* Operator Payment Requests for Exchange Orders */}
+      {(() => {
+        const payReqList = (Object.values(adminPayRequests) as OperatorExchangePaymentRequest[])
+          .sort((a, b) => new Date(b.requestedAt || 0).getTime() - new Date(a.requestedAt || 0).getTime());
+        const pendingCount = payReqList.filter((r) => r.status === 'requested').length;
+        if (payReqList.length === 0) return null;
+        return (
+          <Card className="glass-dark border-amber-500/25 rounded-[2rem] p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-300 flex items-center justify-center">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-display font-bold text-white flex items-center gap-2">
+                    Operator Payment Requests
+                    {pendingCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-slate-950">
+                        {pendingCount} Pending
+                      </span>
+                    )}
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    অপারেটর অ্যাডমিনের কাছে পেমেন্ট চাইলে এখানে পেমেন্ট প্রুফ আপলোড করুন। কমপ্লিট হলে অর্ডারের TC অপারেটরের ব্যালেন্স থেকে (−) হবে।
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {payReqList.slice(0, 12).map((req) => {
+                const info = req.receiverInfo || {};
+                const recName = info.name || info.accountName || info.account_name || 'N/A';
+                const recBank = info.bankName || info.bank_name || req.method || 'N/A';
+                const recNum = info.accountNumber || info.account_number || info.number || info.account || 'N/A';
+                return (
+                  <div key={req.txId} className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-black text-white">@{req.operatorUsername} • #{String(req.txId).slice(0, 8)}</p>
+                        <p className="text-[11px] text-slate-400">
+                          User: {req.userName || 'Customer'} • {new Date(req.requestedAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <Badge className={cn(
+                        'text-[10px] font-black uppercase',
+                        req.status === 'paid' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' :
+                        req.status === 'rejected' ? 'bg-rose-500/15 text-rose-300 border-rose-500/30' :
+                        'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      )}>
+                        {req.status === 'requested' ? 'Pending' : req.status}
+                      </Badge>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-xs bg-black/25 p-3 rounded-xl">
+                      <div>
+                        <span className="text-slate-500 text-[10px] uppercase block">Amount</span>
+                        <span className="font-bold text-white">{formatCurrencyAmount(req.amount, req.currency)} {req.currency}</span>
+                        <span className="block text-[10px] text-amber-300 font-bold">≈ {Number(req.usdAmount || 0).toFixed(2)} TC</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 text-[10px] uppercase block">Receiver</span>
+                        <span className="font-bold text-slate-200 block truncate">{recName}</span>
+                        <span className="text-[10px] text-blue-300 font-mono block truncate">{recBank} • {recNum}</span>
+                      </div>
+                    </div>
+                    {req.note && (
+                      <p className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
+                        Note: {req.note}
+                      </p>
+                    )}
+                    <div className="flex items-center gap-2">
+                      {req.adminProofUrl && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => { setViewerProofUrl(req.adminProofUrl || null); setIsProofViewerOpen(true); }}
+                          className="h-9 rounded-xl border-white/15 bg-white/5 text-xs font-bold text-emerald-300"
+                        >
+                          <Eye className="w-3.5 h-3.5 mr-1.5" /> View Proof
+                        </Button>
+                      )}
+                      {req.status === 'requested' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => {
+                            setSelectedPayReq(req);
+                            setAdminProofFile(null);
+                            setAdminPayNote('');
+                          }}
+                          className="flex-1 h-9 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black"
+                        >
+                          <Upload className="w-3.5 h-3.5 mr-1.5" /> Upload Proof & Confirm
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+        );
+      })()}
 
       {/* Active Rates List */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
@@ -824,6 +966,125 @@ export default function AdminExchange() {
         rates={rates}
         onUpdate={handleUpdateTieredRates}
       />
+
+      {/* Admin Upload Payment Proof Modal for Operator Request */}
+      <Dialog open={Boolean(selectedPayReq)} onOpenChange={(open) => { if (!open && !isSendingProof) setSelectedPayReq(null); }}>
+        <DialogContent className="max-w-md bg-slate-900 border-slate-800 text-white p-6 rounded-[2.5rem] shadow-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-xl font-bold flex items-center gap-2 text-emerald-300">
+              <ShieldCheck className="w-5 h-5" /> Send Payment Proof to Operator
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-400">
+              Order #{String(selectedPayReq?.txId || '').slice(0, 8)} • Operator @{selectedPayReq?.operatorUsername}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 mt-2">
+            <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 text-xs space-y-1">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Amount</span>
+                <span className="font-bold text-white">
+                  {selectedPayReq ? `${formatCurrencyAmount(selectedPayReq.amount, selectedPayReq.currency)} ${selectedPayReq.currency} (≈ ${Number(selectedPayReq.usdAmount || 0).toFixed(2)} TC)` : '-'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Operator Balance Effect</span>
+                <span className="font-bold text-amber-300">−{Number(selectedPayReq?.usdAmount || 0).toFixed(2)} TC on complete (+ commission)</span>
+              </div>
+            </div>
+            <div
+              onClick={() => document.getElementById('admin-exchange-pay-proof-input')?.click()}
+              className={cn(
+                'border-2 border-dashed rounded-2xl p-6 text-center cursor-pointer transition-all',
+                adminProofFile ? 'border-emerald-500 bg-emerald-500/5' : 'border-white/15 hover:border-emerald-500/50'
+              )}
+            >
+              <input
+                id="admin-exchange-pay-proof-input"
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => setAdminProofFile(e.target.files?.[0] || null)}
+              />
+              {adminProofFile ? (
+                <p className="text-xs font-bold text-emerald-300">{adminProofFile.name}</p>
+              ) : (
+                <div className="space-y-1 text-slate-400">
+                  <Upload className="w-6 h-6 mx-auto opacity-60" />
+                  <p className="text-xs font-bold">পেমেন্ট প্রুফ স্ক্রিনশট আপলোড করুন</p>
+                </div>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-[10px] uppercase tracking-widest text-slate-400">Note / TxID (Optional)</Label>
+              <Input
+                value={adminPayNote}
+                onChange={(e) => setAdminPayNote(e.target.value)}
+                placeholder="Transaction reference or note"
+                className="h-11 bg-white/5 border-white/10 rounded-xl text-sm"
+              />
+            </div>
+          </div>
+          <div className="flex flex-col gap-2.5 w-full mt-5">
+            <Button
+              type="button"
+              disabled={!adminProofFile || isSendingProof}
+              onClick={async () => {
+                if (!selectedPayReq || !adminProofFile) return;
+                setIsSendingProof(true);
+                try {
+                  const proofUrl = await supabaseService.uploadFile(adminProofFile);
+                  const updated: OperatorExchangePaymentRequest = {
+                    ...selectedPayReq,
+                    status: 'paid',
+                    adminProofUrl: proofUrl,
+                    adminNote: adminPayNote.trim() || undefined,
+                    paidAt: new Date().toISOString(),
+                  };
+                  const ok = await supabaseService.saveExchangePaymentRequest(selectedPayReq.txId, updated);
+                  if (!ok) {
+                    toast.error('Failed to update request');
+                    return;
+                  }
+                  setAdminPayRequests((prev) => ({ ...prev, [selectedPayReq.txId]: updated }));
+                  try {
+                    await supabaseService.addDocument('notifications', {
+                      uid: selectedPayReq.operatorId,
+                      title: 'Admin Paid Exchange Order',
+                      message: `Admin uploaded payment proof for Exchange #${String(selectedPayReq.txId).slice(0, 8)}. Use the proof to complete the order. (-${Number(selectedPayReq.usdAmount || 0).toFixed(2)} TC on completion, commission will be added).`,
+                      type: 'transaction',
+                      tx_id: selectedPayReq.txId,
+                      read: false,
+                      created_at: new Date().toISOString(),
+                    });
+                  } catch (nErr) {
+                    console.warn('Operator notif warning:', nErr);
+                  }
+                  toast.success('Payment proof sent to operator!');
+                  setSelectedPayReq(null);
+                  setAdminProofFile(null);
+                  setAdminPayNote('');
+                } catch {
+                  toast.error('Failed to upload proof');
+                } finally {
+                  setIsSendingProof(false);
+                }
+              }}
+              className="w-full h-12 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black"
+            >
+              {isSendingProof ? 'Sending...' : 'Confirm & Send Proof to Operator'}
+            </Button>
+            <Button type="button" variant="ghost" onClick={() => setSelectedPayReq(null)} className="w-full h-11 rounded-xl text-slate-400 hover:text-white hover:bg-white/5">
+              Cancel
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <ImageViewer
+        isOpen={isProofViewerOpen}
+        onClose={() => setIsProofViewerOpen(false)}
+        src={viewerProofUrl}
+      />
     </div>
   );
 }
@@ -994,7 +1255,7 @@ function RateSettingsModal({ isOpen, onClose, rates, onUpdate }: {
           </div>
         </div>
 
-        <DialogFooter className="gap-3 mt-4">
+        <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3 mt-4 pt-4 border-t border-white/5">
           <Button variant="ghost" onClick={onClose} className="rounded-xl h-12 px-6">Cancel</Button>
           <Button 
             onClick={() => {
@@ -1006,7 +1267,7 @@ function RateSettingsModal({ isOpen, onClose, rates, onUpdate }: {
             <Save className="w-4 h-4 mr-2" />
             Save {selectedAccountType}
           </Button>
-        </DialogFooter>
+        </div>
       </DialogContent>
     </Dialog>
   );

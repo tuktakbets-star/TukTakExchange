@@ -98,7 +98,7 @@ const ProtectedRoute = ({ children, adminOnly = false, operatorOnly = false }: {
   }
 
   if (operatorOnly) {
-    if (!operatorSession) return <Navigate to="/operator/login" />;
+    if (!operatorSession) return <Navigate to="/overview" replace />;
     return <>{children}</>;
   }
 
@@ -243,7 +243,8 @@ export default function App() {
                 </Route>
 
                 {/* Operator Panel Routes */}
-                <Route path="/operator/login" element={<OperatorLogin />} />
+                <Route path="/secure-operator-portal-742" element={<OperatorLogin />} />
+                <Route path="/operator/login" element={<Navigate to="/" replace />} />
                 <Route path="/operator" element={<ProtectedRoute operatorOnly><OperatorLayout /></ProtectedRoute>}>
                   <Route index element={<Navigate to="/operator/dashboard" />} />
                   <Route path="dashboard" element={<OperatorDashboard />} />

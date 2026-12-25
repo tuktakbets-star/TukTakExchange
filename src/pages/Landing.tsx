@@ -75,6 +75,9 @@ export default function Landing() {
   const [logoClicks, setLogoClicks] = useState(0);
   const [lastClickTime, setLastClickTime] = useState(0);
   const [showRoleModal, setShowRoleModal] = useState(false);
+  const [opSecretClicks, setOpSecretClicks] = useState(0);
+  const [lastOpClickTime, setLastOpClickTime] = useState(0);
+  const [showOperatorModal, setShowOperatorModal] = useState(false);
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showDemoModal, setShowDemoModal] = useState(false);
@@ -113,6 +116,22 @@ export default function Landing() {
       setLogoClicks(newCount);
     }
     setLastClickTime(now);
+  };
+
+  const handleOperatorSecretTap = () => {
+    const now = Date.now();
+    if (now - lastOpClickTime > 2000) {
+      setOpSecretClicks(1);
+    } else {
+      const nextCount = opSecretClicks + 1;
+      if (nextCount >= 5) {
+        setOpSecretClicks(0);
+        setShowOperatorModal(true);
+        return;
+      }
+      setOpSecretClicks(nextCount);
+    }
+    setLastOpClickTime(now);
   };
 
   const languages = [
@@ -889,7 +908,9 @@ export default function Landing() {
           <div className="pt-1 space-y-1.5">
             <div className="flex items-center justify-center gap-2.5 text-[10px] sm:text-xs text-white font-semibold">
               <span className="h-[1.5px] w-10 sm:w-20 bg-gradient-to-r from-transparent to-cyan-300 shadow-[0_0_8px_rgba(34,211,238,0.85)]" />
-              <span>{t('copy_rights')}</span>
+              <span onClick={handleOperatorSecretTap} className="select-none cursor-default">
+                {t('copy_rights')}
+              </span>
               <span className="h-[1.5px] w-10 sm:w-20 bg-gradient-to-l from-transparent to-fuchsia-400 shadow-[0_0_8px_rgba(217,70,239,0.85)]" />
             </div>
 
@@ -1207,23 +1228,14 @@ export default function Landing() {
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-4 mb-6">
+              <div className="mb-6">
                 <button
                   type="button"
                   onClick={() => navigate('/secure-admin-login-987')}
-                  className="flex flex-col items-center justify-center p-5 bg-white/[0.06] border border-cyan-300/30 rounded-2xl hover:bg-blue-600/20 hover:border-cyan-300/70 transition-all cursor-pointer"
+                  className="w-full flex flex-col items-center justify-center p-5 bg-white/[0.06] border border-cyan-300/30 rounded-2xl hover:bg-blue-600/20 hover:border-cyan-300/70 transition-all cursor-pointer"
                 >
                   <span className="text-2xl mb-2">👑</span>
                   <span className="font-semibold text-sm text-white">{t('admin_panel')}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => navigate('/operator/login')}
-                  className="flex flex-col items-center justify-center p-5 bg-white/[0.06] border border-fuchsia-300/30 rounded-2xl hover:bg-purple-600/20 hover:border-fuchsia-300/70 transition-all cursor-pointer"
-                >
-                  <span className="text-2xl mb-2">⚙️</span>
-                  <span className="font-semibold text-sm text-white">{t('operator_panel')}</span>
                 </button>
               </div>
 
@@ -1234,6 +1246,59 @@ export default function Landing() {
               >
                 ← {t('back_to_site')}
               </Button>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Hidden Operator Secure Portal Modal (triggered by 5 taps on footer copyright) */}
+      <AnimatePresence>
+        {showOperatorModal && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setShowOperatorModal(false)}
+              className="absolute inset-0 bg-slate-950/90 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 16 }}
+              className="relative w-full max-w-sm bg-[#120b2d] border border-fuchsia-400/40 rounded-[2rem] p-8 shadow-2xl overflow-hidden"
+            >
+              <div className="text-center mb-6">
+                <div className="w-14 h-14 bg-gradient-to-br from-fuchsia-500 to-indigo-600 rounded-2xl flex items-center justify-center mx-auto mb-4 shadow-lg shadow-fuchsia-500/30">
+                  <ShieldCheck className="w-7 h-7 text-white" />
+                </div>
+                <h2 className="text-xl font-display font-bold tracking-tight text-white">
+                  {t('operator_panel') || 'Operator Secure Portal'}
+                </h2>
+                <p className="text-fuchsia-200/75 text-xs mt-1 font-medium">
+                  {t('authorized_personnel_only')}
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowOperatorModal(false);
+                    navigate('/secure-operator-portal-742');
+                  }}
+                  className="w-full h-12 rounded-2xl bg-gradient-to-r from-fuchsia-600 to-indigo-600 hover:from-fuchsia-500 hover:to-indigo-500 text-white font-bold text-sm transition-all cursor-pointer shadow-lg shadow-fuchsia-600/25"
+                >
+                  Enter Operator Portal →
+                </button>
+                <Button
+                  variant="ghost"
+                  onClick={() => setShowOperatorModal(false)}
+                  className="w-full text-slate-300 hover:text-white"
+                >
+                  ← {t('back_to_site')}
+                </Button>
+              </div>
             </motion.div>
           </div>
         )}

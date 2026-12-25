@@ -21,7 +21,9 @@ import {
   Check,
   Upload,
   MessageSquare,
-  Clock
+  Clock,
+  ShieldCheck,
+  Lock
 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -32,15 +34,16 @@ import {
   Dialog, 
   DialogContent, 
   DialogHeader, 
-  DialogTitle, 
-  DialogFooter 
+  DialogTitle 
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
-import { supabaseService, where, orderBy } from '@/lib/supabaseService';
+import { supabaseService, where, orderBy, OperatorExchangePaymentRequest, OPERATOR_MAX_MINUS_BALANCE_TC } from '@/lib/supabaseService';
 import { convertViaUsd, formatCurrencyAmount, formatOrderTcValue, isAllCountriesValue, normalizeCountryIdentity } from '@/lib/currencyConfig';
 import { useUsdRates } from '@/hooks/useUsdRates';
 import { hydrateOperatorSession } from '@/lib/operatorSession';
+import { ImageViewer } from '@/components/ImageViewer';
+import bcrypt from 'bcryptjs';
 
 export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchange' | 'withdraw' | 'recharge' }) {
   const { usdRates } = useUsdRates();
@@ -62,6 +65,15 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
   const [operator, setOperator] = useState<any>(null);
   const [userCountryMap, setUserCountryMap] = useState<Record<string, string>>({});
   const [showWarning, setShowWarning] = useState(false);
+
+  // Admin payment request state (for exchange orders)
+  const [adminPayRequests, setAdminPayRequests] = useState<Record<string, OperatorExchangePaymentRequest>>({});
+  const [isAdminReqModalOpen, setIsAdminReqModalOpen] = useState(false);
+  const [adminReqPassword, setAdminReqPassword] = useState('');
+  const [adminReqNote, setAdminReqNote] = useState('');
+  const [isSendingAdminReq, setIsSendingAdminReq] = useState(false);
+  const [adminProofViewerSrc, setAdminProofViewerSrc] = useState<string | null>(null);
+  const [isAdminProofViewerOpen, setIsAdminProofViewerOpen] = useState(false);
 
   useEffect(() => {
     setShowWarning(true);
@@ -131,8 +143,22 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
       }
     });
 
+    supabaseService.getExchangePaymentRequests().then(({ map }) => {
+      if (map && typeof map === 'object') setAdminPayRequests(map);
+    });
+
+    const unsubAdminPayReqs = supabaseService.subscribeToCollection(
+      'admin_settings',
+      [where('key', '==', 'operator_exchange_payment_requests')],
+      (docs) => {
+        const doc = docs?.[0];
+        setAdminPayRequests(doc?.value && typeof doc.value === 'object' ? doc.value : {});
+      }
+    );
+
     return () => {
       unsubOrders();
+      unsubAdminPayReqs();
     };
   }, [mode, statusFilter]);
 
@@ -235,8 +261,111 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
     }
   };
 
+  const handleSendAdminPaymentRequest = async () => {
+    if (!selectedOrder || !operator) return;
+    if (!adminReqPassword.trim()) {
+      toast.error('অনুগ্রহ করে আপনার পাসওয়ার্ড দিন');
+      return;
+    }
+    setIsSendingAdminReq(true);
+    try {
+      const { data: freshOp } = await supabaseService.getDocument('sub_admins', String(operator.id));
+      if (!freshOp?.password) {
+        toast.error('অপারেটর অ্যাকাউন্ট পাওয়া যায়নি');
+        setIsSendingAdminReq(false);
+        return;
+      }
+      if (String(freshOp.status || '').toLowerCase() !== 'active') {
+        toast.error('আপনার অ্যাকাউন্ট লক/সাসপেন্ড আছে। অ্যাডমিনের সাথে যোগাযোগ করুন।');
+        setIsSendingAdminReq(false);
+        return;
+      }
+      let isMatch = false;
+      try {
+        isMatch = await bcrypt.compare(adminReqPassword, freshOp.password);
+      } catch {
+        isMatch = false;
+      }
+      if (!isMatch) {
+        toast.error('পাসওয়ার্ড ভুল হয়েছে!');
+        setIsSendingAdminReq(false);
+        return;
+      }
+
+      const rawInfo =
+        selectedOrder.bankInfo ||
+        selectedOrder.receiverInfo ||
+        selectedOrder.bank_info ||
+        selectedOrder.receiver_info ||
+        null;
+      const usdAmount = Number(selectedOrder.usd_amount || selectedOrder.usdAmount || 0) ||
+        convertViaUsd(Number(selectedOrder.amount || 0), String(selectedOrder.currency || 'USD').toUpperCase(), 'USD', usdRates);
+
+      const reqPayload: OperatorExchangePaymentRequest = {
+        txId: selectedOrder.id,
+        orderType: String(selectedOrder.type || mode),
+        operatorId: String(operator.id),
+        operatorUsername: freshOp.username || operator.username || 'operator',
+        operatorName: freshOp.fullName || freshOp.full_name || operator.fullName || '',
+        userUid: String(selectedOrder.uid || selectedOrder.user_id || ''),
+        userName: selectedOrder.userName || selectedOrder.user_name || 'Customer',
+        amount: Number(selectedOrder.amount || 0),
+        currency: String(selectedOrder.currency || 'USD').toUpperCase(),
+        usdAmount: Number(usdAmount.toFixed(4)),
+        targetAmount: Number(selectedOrder.targetAmount || selectedOrder.target_amount || 0) || undefined,
+        targetCurrency: selectedOrder.targetCurrency || selectedOrder.target_currency || undefined,
+        receiverInfo: rawInfo,
+        method: selectedOrder.method || rawInfo?.bankName || rawInfo?.bank_name || '',
+        country: selectedOrder.country || rawInfo?.country || freshOp.currentCountry || freshOp.current_country || '',
+        note: adminReqNote.trim() || undefined,
+        status: 'requested',
+        requestedAt: new Date().toISOString(),
+      };
+
+      const saved = await supabaseService.saveExchangePaymentRequest(selectedOrder.id, reqPayload);
+      if (!saved) {
+        toast.error('অ্যাডমিনের কাছে রিকোয়েস্ট পাঠাতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+        setIsSendingAdminReq(false);
+        return;
+      }
+
+      setAdminPayRequests((prev) => ({ ...prev, [selectedOrder.id]: reqPayload }));
+
+      try {
+        await supabaseService.addDocument('notifications', {
+          uid: 'admin',
+          title: 'Admin Payment Requested (Exchange)',
+          message: `Operator @${reqPayload.operatorUsername} requested payment from Admin for Exchange #${String(selectedOrder.id).slice(0, 8)} (${reqPayload.amount} ${reqPayload.currency} ≈ ${reqPayload.usdAmount.toFixed(2)} TC).`,
+          type: 'transaction',
+          tx_id: selectedOrder.id,
+          read: false,
+          created_at: new Date().toISOString(),
+        });
+      } catch (notifErr) {
+        console.warn('Admin notification insert warning:', notifErr);
+      }
+
+      toast.success('সফলভাবে অ্যাডমিনের কাছে পেমেন্ট রিকোয়েস্ট পাঠানো হয়েছে! অ্যাডমিন পেমেন্ট প্রুফ দিলে এখানেই দেখতে পাবেন।', { duration: 6000 });
+      setAdminReqPassword('');
+      setAdminReqNote('');
+      setIsAdminReqModalOpen(false);
+      // Sync fresh map in background
+      supabaseService.getExchangePaymentRequests().then(({ map }) => {
+        if (map && typeof map === 'object') setAdminPayRequests(map);
+      });
+    } catch (err: any) {
+      console.error('Admin payment request error:', err);
+      toast.error(err?.message || 'রিকোয়েস্ট পাঠাতে সমস্যা হয়েছে');
+    } finally {
+      setIsSendingAdminReq(false);
+    }
+  };
+
   const handleMarkAsPaid = async () => {
-    if (!selectedOrder || !operator || !proofFile) {
+    const existingAdminReq = selectedOrder ? adminPayRequests[selectedOrder.id] : undefined;
+    const reuseAdminProof = !proofFile && existingAdminReq?.status === 'paid' && Boolean(existingAdminReq.adminProofUrl);
+
+    if (!selectedOrder || !operator || (!proofFile && !reuseAdminProof)) {
       toast.error('Please upload a payment proof screenshot');
       return;
     }
@@ -257,7 +386,9 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
     toast.loading('Uploading proof and marking as paid...', { id: 'paid' });
     
     try {
-      const proofUrl = await supabaseService.uploadFile(proofFile);
+      const proofUrl = reuseAdminProof
+        ? existingAdminReq!.adminProofUrl!
+        : await supabaseService.uploadFile(proofFile!);
       
       const res = await supabaseService.updateDocument('transactions', selectedOrder.id, {
         status: 'waiting_confirmation',
@@ -285,6 +416,7 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
       });
 
       toast.success('Funds marked as paid. Waiting for finality.', { id: 'paid' });
+      setProofFile(null);
       setIsPaidConfirmOpen(false);
       fetchData();
     } catch (error) {
@@ -518,7 +650,7 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                     </Badge>
                   </td>
                   <td className="px-6 py-5 text-right">
-                    <div className="flex justify-end gap-2">
+                    <div className="flex flex-wrap justify-end gap-2">
                        {order.status === 'pending' && !(order.assigned_sub_admin_id || order.assignedSubAdminId) && (() => {
                          const cm = getOrderCountryMismatch(order);
                          return (
@@ -550,8 +682,43 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                           <Button onClick={() => { setSelectedOrder(order); setIsStartConfirmOpen(true); }} className="h-9 px-4 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow-xl shadow-indigo-600/20">Start Processing</Button>
                        )}
                        {order.status === 'processing' && (
-                         <Button onClick={() => { setSelectedOrder(order); setIsPaidConfirmOpen(true); }} className="h-9 px-4 bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white rounded-xl text-xs font-bold shadow-xl shadow-blue-600/20">Mark as Paid</Button>
+                         <Button onClick={() => { setSelectedOrder(order); setProofFile(null); setIsPaidConfirmOpen(true); }} className="h-9 px-4 bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white rounded-xl text-xs font-bold shadow-xl shadow-blue-600/20">Mark as Paid</Button>
                        )}
+                       {mode === 'exchange' && (order.status === 'accepted' || order.status === 'processing') && (() => {
+                         const req = adminPayRequests[order.id];
+                         if (req?.status === 'paid') {
+                           return (
+                             <Button
+                               type="button"
+                               onClick={() => { setAdminProofViewerSrc(req.adminProofUrl || null); setIsAdminProofViewerOpen(true); }}
+                               className="h-9 px-3 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 rounded-xl text-[10px] font-bold flex items-center gap-1"
+                             >
+                               <ShieldCheck className="w-3.5 h-3.5" /> Admin Paid (Proof)
+                             </Button>
+                           );
+                         }
+                         if (req?.status === 'requested') {
+                           return (
+                             <span className="h-9 px-3 inline-flex items-center gap-1 bg-amber-500/15 border border-amber-500/30 text-amber-300 rounded-xl text-[10px] font-bold">
+                               <Clock className="w-3 h-3" /> Admin Pending
+                             </span>
+                           );
+                         }
+                         return (
+                           <Button
+                             type="button"
+                             onClick={() => {
+                               setSelectedOrder(order);
+                               setAdminReqPassword('');
+                               setAdminReqNote('');
+                               setIsAdminReqModalOpen(true);
+                             }}
+                             className="h-9 px-3 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 rounded-xl text-[10px] font-bold flex items-center gap-1"
+                           >
+                             <ShieldCheck className="w-3.5 h-3.5" /> Admin Payment Request
+                           </Button>
+                         );
+                       })()}
                        {(order.status === 'accepted' || order.status === 'processing' || order.status === 'mark_as_paid' || order.status === 'waiting_confirmation') && (
                           <Button 
                             onClick={() => navigate(`/operator/appeal/${order.id}`)}
@@ -737,10 +904,84 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                         </>
                       )}
                       {order.status === 'accepted' && (
-                        <Button onClick={() => { setSelectedOrder(order); setIsStartConfirmOpen(true); }} className="w-full h-11 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow-xl shadow-indigo-600/20 font-black tracking-widest uppercase">Start Processing</Button>
+                        <div className="w-full space-y-2">
+                          <Button onClick={() => { setSelectedOrder(order); setIsStartConfirmOpen(true); }} className="w-full h-11 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow-xl shadow-indigo-600/20 font-black tracking-widest uppercase">Start Processing</Button>
+                          {mode === 'exchange' && (() => {
+                            const req = adminPayRequests[order.id];
+                            if (req?.status === 'paid') {
+                              return (
+                                <Button
+                                  type="button"
+                                  onClick={() => { setAdminProofViewerSrc(req.adminProofUrl || null); setIsAdminProofViewerOpen(true); }}
+                                  className="w-full h-10 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5"
+                                >
+                                  <ShieldCheck className="w-4 h-4" /> Admin Paid — View Proof
+                                </Button>
+                              );
+                            }
+                            if (req?.status === 'requested') {
+                              return (
+                                <div className="w-full h-10 bg-amber-500/10 border border-amber-500/30 text-amber-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5">
+                                  <Clock className="w-3.5 h-3.5" /> Admin Payment Request Pending
+                                </div>
+                              );
+                            }
+                            return (
+                              <Button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedOrder(order);
+                                  setAdminReqPassword('');
+                                  setAdminReqNote('');
+                                  setIsAdminReqModalOpen(true);
+                                }}
+                                className="w-full h-10 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5"
+                              >
+                                <ShieldCheck className="w-4 h-4" /> Admin Requested for Payment (Optional)
+                              </Button>
+                            );
+                          })()}
+                        </div>
                       )}
                       {order.status === 'processing' && (
-                        <Button onClick={() => { setSelectedOrder(order); setIsPaidConfirmOpen(true); }} className="w-full h-11 bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white rounded-xl text-xs font-bold shadow-xl shadow-blue-600/20 font-black tracking-widest uppercase">Mark as Paid</Button>
+                        <div className="w-full space-y-2">
+                          <Button onClick={() => { setSelectedOrder(order); setProofFile(null); setIsPaidConfirmOpen(true); }} className="w-full h-11 bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white rounded-xl text-xs font-bold shadow-xl shadow-blue-600/20 font-black tracking-widest uppercase">Mark as Paid</Button>
+                          {mode === 'exchange' && (() => {
+                            const req = adminPayRequests[order.id];
+                            if (req?.status === 'paid') {
+                              return (
+                                <Button
+                                  type="button"
+                                  onClick={() => { setAdminProofViewerSrc(req.adminProofUrl || null); setIsAdminProofViewerOpen(true); }}
+                                  className="w-full h-10 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5"
+                                >
+                                  <ShieldCheck className="w-4 h-4" /> Admin Paid — View Proof
+                                </Button>
+                              );
+                            }
+                            if (req?.status === 'requested') {
+                              return (
+                                <div className="w-full h-10 bg-amber-500/10 border border-amber-500/30 text-amber-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5">
+                                  <Clock className="w-3.5 h-3.5" /> Admin Payment Request Pending
+                                </div>
+                              );
+                            }
+                            return (
+                              <Button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedOrder(order);
+                                  setAdminReqPassword('');
+                                  setAdminReqNote('');
+                                  setIsAdminReqModalOpen(true);
+                                }}
+                                className="w-full h-10 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5"
+                              >
+                                <ShieldCheck className="w-4 h-4" /> Admin Requested for Payment (Optional)
+                              </Button>
+                            );
+                          })()}
+                        </div>
                       )}
                     </>
                   )}
@@ -791,24 +1032,24 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
 
       {/* Accept Confirm */}
       <Dialog open={isAcceptConfirmOpen} onOpenChange={setIsAcceptConfirmOpen}>
-        <DialogContent className="max-w-sm bg-slate-900 border-slate-800 text-white rounded-[2rem]">
-           <div className="text-center py-6">
+        <DialogContent className="max-w-sm bg-slate-900 border-slate-800 text-white rounded-[2rem] p-6 max-h-[90vh] overflow-y-auto">
+           <div className="text-center py-4">
               <div className="w-16 h-16 bg-blue-600/20 rounded-2xl flex items-center justify-center mx-auto mb-6">
                  <Check className="w-8 h-8 text-blue-500" />
               </div>
               <h2 className="text-2xl font-display font-black tracking-tight">Accept Request?</h2>
               <p className="text-slate-500 text-sm mt-2 px-4 italic leading-relaxed font-medium capitalize">You are about to start processing this {mode} request. Ensure the user's details look valid.</p>
            </div>
-           <DialogFooter className="flex flex-col gap-2">
+           <div className="flex flex-col gap-2.5 w-full mt-2">
               <Button onClick={handleAccept} className="w-full h-12 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold shadow-xl shadow-blue-600/20">Yes, Accept Order</Button>
-              <Button variant="ghost" onClick={() => setIsAcceptConfirmOpen(false)} className="w-full h-12 rounded-xl text-slate-500">Cancel</Button>
-           </DialogFooter>
+              <Button variant="ghost" onClick={() => setIsAcceptConfirmOpen(false)} className="w-full h-11 rounded-xl text-slate-400 hover:text-white hover:bg-white/5">Cancel</Button>
+           </div>
         </DialogContent>
       </Dialog>
 
       {/* Start Confirm */}
       <Dialog open={isStartConfirmOpen} onOpenChange={setIsStartConfirmOpen}>
-        <DialogContent className="max-w-md bg-slate-900 border-slate-800 text-white rounded-[2rem] overflow-hidden">
+        <DialogContent className="max-w-md bg-slate-900 border-slate-800 text-white rounded-[2rem] p-0 overflow-hidden max-h-[90vh] overflow-y-auto">
            <div className="text-center py-6">
               <div className="w-16 h-16 bg-indigo-600/20 rounded-2xl flex items-center justify-center mx-auto mb-6">
                  <Clock className="w-8 h-8 text-indigo-500" />
@@ -870,15 +1111,15 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                 </div>
               </div>
            </div>
-           <DialogFooter className="flex flex-col gap-2 p-6 bg-indigo-600/5">
+           <div className="flex flex-col gap-2.5 w-full p-6 pt-4 bg-indigo-600/5 border-t border-white/5">
               <Button onClick={handleStartProcessing} className="w-full h-12 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-bold shadow-xl shadow-indigo-600/20">Yes, Start Now</Button>
-              <Button variant="ghost" onClick={() => setIsStartConfirmOpen(false)} className="w-full h-12 rounded-xl text-slate-500">Cancel</Button>
-           </DialogFooter>
+              <Button variant="ghost" onClick={() => setIsStartConfirmOpen(false)} className="w-full h-11 rounded-xl text-slate-400 hover:text-white hover:bg-white/5">Cancel</Button>
+           </div>
         </DialogContent>
       </Dialog>
 
       <Dialog open={isPaidConfirmOpen} onOpenChange={setIsPaidConfirmOpen}>
-        <DialogContent className="max-w-md bg-slate-900 border-slate-800 text-white rounded-[2.5rem] p-8">
+        <DialogContent className="max-w-md bg-slate-900 border-slate-800 text-white rounded-[2.5rem] p-6 sm:p-8 max-h-[90vh] overflow-y-auto">
            <div className="text-center">
               <div className="w-16 h-16 bg-gradient-to-r from-blue-600 to-cyan-500 rounded-2xl flex items-center justify-center mx-auto mb-6 shadow-xl shadow-blue-600/20">
                  <CreditCard className="w-8 h-8 text-white" />
@@ -929,25 +1170,108 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                  </div>
               </div>
               
-              <div className="mt-8 p-4 bg-blue-500/10 border border-blue-500/20 rounded-2xl flex gap-3 text-left">
+              {selectedOrder && adminPayRequests[selectedOrder.id]?.status === 'paid' && (
+                <div className="mt-4 p-4 bg-amber-500/10 border border-amber-500/25 rounded-2xl text-left space-y-1.5">
+                  <p className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4" /> Admin পেমেন্ট প্রুফ পাওয়া গেছে!
+                  </p>
+                  <p className="text-[11px] text-amber-100/90 leading-relaxed">
+                    অর্ডার কমপ্লিট হলে এই অর্ডারের TC আপনার ব্যালেন্স থেকে <b>কাটা হবে (−)</b> এবং আপনার কমিশন <b>যুক্ত হবে (+)</b>। সর্বোচ্চ মাইনাস সীমা <b>{OPERATOR_MAX_MINUS_BALANCE_TC.toLocaleString()} TC</b> — এর বেশি হলে অ্যাকাউন্ট লক হবে। চাইলে নতুন স্ক্রিনশট না দিয়েও সরাসরি অ্যাডমিনের প্রুফ ব্যবহার করতে পারেন।
+                  </p>
+                </div>
+              )}
+
+              <div className="mt-6 p-4 bg-blue-500/10 border border-blue-500/20 rounded-2xl flex gap-3 text-left">
                  <AlertTriangle className="w-5 h-5 text-blue-500 shrink-0" />
                  <p className="text-[10px] text-blue-500 leading-tight font-bold uppercase italic">
                    The order status will change to "Waiting for Confirmation". User must click "Received" to complete the pool.
                  </p>
               </div>
            </div>
-           <DialogFooter className="flex flex-col gap-2 mt-8">
+           <div className="flex flex-col gap-2.5 w-full mt-6">
               <Button 
                 onClick={handleMarkAsPaid} 
-                disabled={isSubmitting || !proofFile}
-                className="w-full h-14 bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white rounded-2xl font-bold shadow-xl shadow-blue-600/30 text-lg"
+                disabled={isSubmitting || (!proofFile && !(selectedOrder && adminPayRequests[selectedOrder.id]?.status === 'paid' && adminPayRequests[selectedOrder.id]?.adminProofUrl))}
+                className="w-full h-14 bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white rounded-2xl font-bold shadow-xl shadow-blue-600/30 text-base sm:text-lg"
               >
-                {isSubmitting ? 'Uploading...' : 'Confirm & Notify User'}
+                {isSubmitting ? 'Uploading...' : (!proofFile && selectedOrder && adminPayRequests[selectedOrder.id]?.status === 'paid' ? 'Use Admin Proof & Mark Paid' : 'Confirm & Notify User')}
               </Button>
-              <Button variant="ghost" onClick={() => setIsPaidConfirmOpen(false)} className="w-full h-12 rounded-xl text-slate-500">Cancel</Button>
-           </DialogFooter>
+              <Button variant="ghost" onClick={() => setIsPaidConfirmOpen(false)} className="w-full h-11 rounded-xl text-slate-400 hover:text-white hover:bg-white/5">Cancel</Button>
+           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Admin Payment Request Modal (Optional for Exchange) */}
+      <Dialog open={isAdminReqModalOpen} onOpenChange={(open) => { if (!isSendingAdminReq) setIsAdminReqModalOpen(open); }}>
+        <DialogContent className="max-w-md bg-slate-900 border-slate-800 text-white p-6 rounded-[2.5rem] shadow-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="text-xl font-bold flex items-center gap-2 text-amber-300">
+              <ShieldCheck className="w-5 h-5" /> Admin Requested for Payment
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 mt-2">
+            <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1.5 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Order ID</span>
+                <span className="font-mono font-bold text-white">#{String(selectedOrder?.id || '').slice(0, 8)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">User</span>
+                <span className="font-bold text-white">{selectedOrder?.userName || 'Customer'}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Amount</span>
+                <span className="font-bold text-amber-300">
+                  {selectedOrder ? `${formatCurrencyAmount(selectedOrder.amount, selectedOrder.currency || 'USD')} ${selectedOrder.currency || ''} (${formatOrderTcValue(selectedOrder, usdRates)})` : '-'}
+                </span>
+              </div>
+            </div>
+            <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-200 leading-relaxed">
+              অ্যাডমিন পেমেন্ট করলে অর্ডার কমপ্লিট হওয়ার পর এই অর্ডারের TC আপনার ব্যালেন্স থেকে <b>মাইনাস (−)</b> হবে এবং আপনার কমিশন <b>যুক্ত (+)</b> হবে। পরে রিফিল করে ব্যালেন্স প্লাস (+) করবেন। মাইনাস সীমা <b>{OPERATOR_MAX_MINUS_BALANCE_TC.toLocaleString()} TC</b> অতিক্রম করলে অ্যাকাউন্ট লক হবে।
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-[10px] uppercase tracking-widest text-slate-400">অ্যাডমিনের জন্য নোট (ঐচ্ছিক)</Label>
+              <Input
+                value={adminReqNote}
+                onChange={(e) => setAdminReqNote(e.target.value)}
+                placeholder="যেমন: এই নম্বরে পেমেন্ট করে প্রুফ দিন"
+                className="h-11 bg-white/5 border-white/10 rounded-xl text-sm"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-[10px] uppercase tracking-widest text-slate-400 flex items-center gap-1">
+                <Lock className="w-3 h-3" /> আপনার অপারেটর পাসওয়ার্ড
+              </Label>
+              <Input
+                type="password"
+                value={adminReqPassword}
+                onChange={(e) => setAdminReqPassword(e.target.value)}
+                placeholder="••••••••"
+                className="h-12 bg-white/5 border-white/10 rounded-xl text-center font-bold tracking-widest"
+              />
+            </div>
+          </div>
+          <div className="flex flex-col gap-2.5 w-full mt-5">
+            <Button
+              type="button"
+              onClick={handleSendAdminPaymentRequest}
+              disabled={isSendingAdminReq || !adminReqPassword.trim()}
+              className="w-full h-12 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded-xl"
+            >
+              {isSendingAdminReq ? 'পাঠানো হচ্ছে...' : 'অ্যাডমিনকে রিকোয়েস্ট পাঠান'}
+            </Button>
+            <Button type="button" variant="ghost" onClick={() => setIsAdminReqModalOpen(false)} className="w-full h-11 rounded-xl text-slate-400 hover:text-white hover:bg-white/5">
+              বাতিল
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <ImageViewer
+        isOpen={isAdminProofViewerOpen}
+        onClose={() => setIsAdminProofViewerOpen(false)}
+        src={adminProofViewerSrc}
+      />
 
       {/* Pop-up Warning */}
       <AnimatePresence>

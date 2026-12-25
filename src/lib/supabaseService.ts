@@ -5,6 +5,34 @@ import { emitTableChanged, onTableChanged } from './liveBus';
 
 export { supabase };
 
+export const OPERATOR_MAX_MINUS_BALANCE_TC = -500;
+
+export interface OperatorExchangePaymentRequest {
+  txId: string;
+  orderType: string;
+  operatorId: string;
+  operatorUsername: string;
+  operatorName?: string;
+  userUid: string;
+  userName?: string;
+  amount: number;
+  currency: string;
+  usdAmount: number;
+  targetAmount?: number;
+  targetCurrency?: string;
+  receiverInfo?: any;
+  method?: string;
+  country?: string;
+  note?: string;
+  status: 'requested' | 'paid' | 'rejected';
+  adminProofUrl?: string;
+  adminNote?: string;
+  requestedAt: string;
+  paidAt?: string;
+  rejectedAt?: string;
+  rejectedReason?: string;
+}
+
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -180,7 +208,7 @@ const getClientAuthHeaders = async (): Promise<Record<string, string>> => {
     }
   } catch {}
   try {
-    const rawOp = sessionStorage.getItem('operator_session');
+    const rawOp = sessionStorage.getItem('operator_session') || localStorage.getItem('operator_session');
     if (rawOp) {
       const parsed = JSON.parse(rawOp);
       if (parsed?.id && parsed?.username) {
@@ -743,17 +771,9 @@ export const supabaseService = {
           }
         } else if (table === 'kyc_submissions' || table === 'kyc_requests') {
           void this.sendTelegramNotification({ ...data, id: createdId, eventType: 'kyc' });
-        } else if (table === 'chat_messages') {
-          const senderRole = String(data?.sender_role || data?.senderRole || '').toLowerCase();
-          if (senderRole === 'user') {
-            void this.sendTelegramNotification({
-              ...data,
-              id: createdId,
-              chat_id: data?.chat_id || data?.chatId || parentFilter?.value || undefined,
-              eventType: 'support',
-            });
-          }
         }
+        // Normal user chat messages are handled by TukTak AI (supportAiHandler.ts),
+        // which only alerts Telegram/Admin/Operator when human escalation is actually requested.
       }
 
       return createdId;
@@ -788,14 +808,16 @@ export const supabaseService = {
     }
   },
 
-  async getCollection(path: string, constraints: any[] = []) {
+  async getCollection(path: string, constraints: any[] = [], bypassCache: boolean = false) {
     const { table, parentFilter } = this.resolvePath(path);
     if (missingTables.has(table)) return [];
 
     const cacheKey = `${table}:${parentFilter?.column || ''}:${parentFilter?.value || ''}:${JSON.stringify(constraints)}`;
-    const cached = collectionCache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < COLLECTION_CACHE_TTL_MS) {
-      return cached.data;
+    if (!bypassCache) {
+      const cached = collectionCache.get(cacheKey);
+      if (cached && Date.now() - cached.timestamp < COLLECTION_CACHE_TTL_MS) {
+        return cached.data;
+      }
     }
 
     const existingPromise = inFlightCollections.get(cacheKey);
@@ -996,20 +1018,23 @@ export const supabaseService = {
     const pollMs =
       table === 'messages'
         ? 15_000
-        : table === 'chats' || table === 'transactions' || table === 'notifications'
-          ? 30_000
-          : 0;
+        : table === 'transactions'
+          ? 15_000
+          : table === 'chats' || table === 'notifications'
+            ? 30_000
+            : 0;
+    const forceFreshPoll = table === 'transactions' || table === 'notifications';
     const pollTimer =
       pollMs > 0
         ? window.setInterval(() => {
             if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-              refresh(false);
+              refresh(forceFreshPoll);
             }
           }, pollMs)
         : null;
 
     const onFocus = () => {
-      if (pollMs > 0) refresh(false);
+      if (pollMs > 0) refresh(forceFreshPoll);
     };
     if (typeof window !== 'undefined' && pollMs > 0) {
       window.addEventListener('focus', onFocus);
@@ -1477,6 +1502,64 @@ export const supabaseService = {
     };
   },
 
+  async expireStaleUserPaymentOrders(uid: string, timeoutMs: number = 10 * 60 * 1000): Promise<number> {
+    if (!uid) return 0;
+    let cancelledCount = 0;
+    try {
+      const { data: rows, error } = await (supabase as any)
+        .from('transactions')
+        .select('id, type, status, amount, total_to_deduct, currency, uid, admin_payment_info_submitted_at, updated_at, created_at')
+        .eq('uid', uid)
+        .eq('status', 'waiting_user_payment')
+        .limit(20);
+
+      if (error || !rows || rows.length === 0) return 0;
+      const nowMs = Date.now();
+
+      for (const row of rows) {
+        const startedStr =
+          row.admin_payment_info_submitted_at ||
+          row.updated_at ||
+          row.created_at;
+        const startedMs = startedStr ? new Date(startedStr).getTime() : 0;
+        if (!startedMs || Number.isNaN(startedMs) || nowMs - startedMs < timeoutMs) {
+          continue;
+        }
+
+        const { data: updatedRows, error: upErr } = await (supabase as any)
+          .from('transactions')
+          .update({
+            status: 'cancelled',
+            updated_at: new Date(nowMs).toISOString(),
+          })
+          .eq('id', row.id)
+          .eq('uid', uid)
+          .eq('status', 'waiting_user_payment')
+          .select('id');
+
+        if (upErr || !updatedRows || updatedRows.length === 0) continue;
+        cancelledCount += 1;
+
+        const txType = String(row.type || '').toLowerCase();
+        const needsRefund = txType === 'withdraw' || txType === 'exchange' || txType === 'recharge' || txType === 'cash_out';
+        if (needsRefund) {
+          const refundAmt = Number(row.total_to_deduct || row.amount || 0);
+          if (refundAmt > 0 && row.currency) {
+            await this.updateWalletBalance(uid, row.currency, 0, -refundAmt);
+          }
+        }
+      }
+
+      if (cancelledCount > 0) {
+        invalidateCollectionCache('transactions');
+        emitTableChanged('transactions');
+      }
+    } catch (err) {
+      console.warn('[Supabase] expireStaleUserPaymentOrders error:', err);
+    }
+    return cancelledCount;
+  },
+
   async checkOperatorCountryMatch(
     operatorId: string,
     tx: any
@@ -1588,8 +1671,126 @@ export const supabaseService = {
     };
   },
 
+  async getExchangePaymentRequests(): Promise<{ docId: string | null; map: Record<string, OperatorExchangePaymentRequest> }> {
+    try {
+      const docs = await this.getCollection('admin_settings', [where('key', '==', 'operator_exchange_payment_requests')], true);
+      const doc = docs?.[0];
+      return {
+        docId: doc?.id || null,
+        map: (doc?.value && typeof doc.value === 'object') ? doc.value : {},
+      };
+    } catch {
+      return { docId: null, map: {} };
+    }
+  },
+
+  async saveExchangePaymentRequest(
+    txId: string,
+    payload: OperatorExchangePaymentRequest
+  ): Promise<boolean> {
+    try {
+      const now = new Date().toISOString();
+      const { docId, map } = await this.getExchangePaymentRequests();
+      const nextMap: Record<string, OperatorExchangePaymentRequest> = {
+        ...map,
+        [txId]: { ...payload, txId },
+      };
+      if (docId) {
+        const res = await this.updateDocument('admin_settings', docId, {
+          key: 'operator_exchange_payment_requests',
+          value: nextMap,
+          updated_at: now,
+        });
+        return Boolean(res?.success);
+      } else {
+        const added = await this.addDocument('admin_settings', {
+          key: 'operator_exchange_payment_requests',
+          value: nextMap,
+          updated_at: now,
+        });
+        return Boolean(added);
+      }
+    } catch (err) {
+      console.error('[Supabase] saveExchangePaymentRequest error:', err);
+      return false;
+    }
+  },
+
+  async checkAndLockOperatorMinusLimit(
+    operatorId: string,
+    newBalance: number,
+    saCurrency: string = 'USD',
+    usdRates: Record<string, number> = DEFAULT_USD_RATES
+  ): Promise<{ locked: boolean; balanceTc: number }> {
+    const code = String(saCurrency || 'USD').toUpperCase();
+    const balanceTc =
+      code === 'USD' || code === 'TC' || code === 'USDT'
+        ? Number(newBalance || 0)
+        : convertViaUsd(Number(newBalance || 0), code, 'USD', usdRates);
+
+    if (balanceTc < OPERATOR_MAX_MINUS_BALANCE_TC) {
+      const now = new Date().toISOString();
+      try {
+        await this.updateDocument('sub_admins', operatorId, {
+          status: 'suspended',
+          updated_at: now,
+        });
+        await this.addDocument('notifications', {
+          uid: operatorId,
+          title: 'Account Locked (Minus Balance Limit)',
+          message: `আপনার TC ব্যালেন্স ${balanceTc.toFixed(2)} TC হয়েছে যা সর্বোচ্চ সীমা (${OPERATOR_MAX_MINUS_BALANCE_TC.toLocaleString()} TC)-এর বেশি। রিফিল না করা পর্যন্ত অ্যাকাউন্ট লক থাকবে।`,
+          type: 'system',
+          read: false,
+          created_at: now,
+        });
+        await this.addDocument('notifications', {
+          uid: 'admin',
+          title: `Operator Auto-Locked (${OPERATOR_MAX_MINUS_BALANCE_TC.toLocaleString()} TC Limit)`,
+          message: `Operator #${String(operatorId).slice(0, 8)} account auto-locked at ${balanceTc.toFixed(2)} TC (limit: ${OPERATOR_MAX_MINUS_BALANCE_TC.toLocaleString()} TC).`,
+          type: 'system',
+          read: false,
+          created_at: now,
+        });
+      } catch (err) {
+        console.warn('[Supabase] auto-lock operator error:', err);
+      }
+      return { locked: true, balanceTc };
+    }
+    return { locked: false, balanceTc };
+  },
+
   async claimOrder(orderId: string, operatorId: string, usdRates?: Record<string, number>) {
     try {
+      // Check if operator account is locked / suspended or beyond -500 TC limit
+      const { data: opCheck } = await (supabase as any)
+        .from('sub_admins')
+        .select('id, status, wallet_balance, balance_type, vnd_balance')
+        .eq('id', operatorId)
+        .maybeSingle();
+      if (opCheck) {
+        if (String(opCheck.status || '').toLowerCase() !== 'active') {
+          return {
+            success: false,
+            code: 'ACCOUNT_LOCKED',
+            message: 'আপনার অ্যাকাউন্ট লক/সাসপেন্ড আছে। অ্যাডমিনের সাথে যোগাযোগ করে রিফিল ও আনলক করুন।',
+          };
+        }
+        const opCurr = String(opCheck.balance_type || 'USD').toUpperCase();
+        const opRawBal = Number(opCheck.wallet_balance ?? opCheck.vnd_balance ?? 0);
+        const opBalTc =
+          opCurr === 'USD' || opCurr === 'TC' || opCurr === 'USDT'
+            ? opRawBal
+            : convertViaUsd(opRawBal, opCurr, 'USD', usdRates || DEFAULT_USD_RATES);
+        if (opBalTc < OPERATOR_MAX_MINUS_BALANCE_TC) {
+          await this.checkAndLockOperatorMinusLimit(operatorId, opRawBal, opCurr, usdRates || DEFAULT_USD_RATES);
+          return {
+            success: false,
+            code: 'MINUS_LIMIT_LOCKED',
+            message: `মাইনাস ব্যালেন্স সীমা (${OPERATOR_MAX_MINUS_BALANCE_TC.toLocaleString()} TC) অতিক্রম করায় অ্যাকাউন্ট লক হয়েছে (${opBalTc.toFixed(2)} TC)। আগে রিফিল করুন।`,
+          };
+        }
+      }
+
       // First, find the order to check current status, assignee, country, amount, and type
       const { data: tx, error: fetchError } = await (supabase as any)
         .from('transactions')

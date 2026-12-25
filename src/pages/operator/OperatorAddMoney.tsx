@@ -28,8 +28,7 @@ import {
   Dialog, 
   DialogContent, 
   DialogHeader, 
-  DialogTitle, 
-  DialogFooter 
+  DialogTitle 
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
@@ -1097,10 +1096,10 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                />
              </div>
           </div>
-          <DialogFooter className="flex flex-col sm:flex-row gap-3">
-            <Button variant="ghost" onClick={() => setIsRejectModalOpen(false)} className="h-12 flex-1 rounded-xl font-bold">Cancel</Button>
-            <Button onClick={handleReject} className="h-12 flex-1 bg-red-600 hover:bg-red-500 text-white rounded-xl font-bold">Reject Order</Button>
-          </DialogFooter>
+          <div className="flex flex-col-reverse sm:flex-row gap-2.5 w-full mt-4">
+            <Button variant="ghost" onClick={() => setIsRejectModalOpen(false)} className="h-12 w-full sm:flex-1 rounded-xl font-bold text-slate-400 hover:text-white hover:bg-white/5">Cancel</Button>
+            <Button onClick={handleReject} className="h-12 w-full sm:flex-1 bg-red-600 hover:bg-red-500 text-white rounded-xl font-bold">Reject Order</Button>
+          </div>
         </DialogContent>
       </Dialog>
 
@@ -1114,21 +1113,21 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
             <h2 className="text-2xl font-display font-black tracking-tight mb-4">Accept This Order?</h2>
             <p className="text-sm text-slate-400">By accepting, you commit to processing this order. Only you will be able to mark it as processed.</p>
           </div>
-          <DialogFooter className="flex flex-col sm:flex-row gap-3">
-             <Button variant="ghost" onClick={() => setIsAcceptConfirmOpen(false)} className="h-12 flex-1 rounded-xl font-bold">Cancel</Button>
+          <div className="flex flex-col-reverse sm:flex-row gap-2.5 w-full mt-4">
+             <Button variant="ghost" onClick={() => setIsAcceptConfirmOpen(false)} className="h-12 w-full sm:flex-1 rounded-xl font-bold text-slate-400 hover:text-white hover:bg-white/5">Cancel</Button>
              <Button 
                onClick={handleAccept} 
-               className="h-12 flex-1 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold"
+               className="h-12 w-full sm:flex-1 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold"
              >
                Yes, Accept Order
              </Button>
-          </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
 
       {/* Start Confirmation */}
       <Dialog open={isStartConfirmOpen} onOpenChange={setIsStartConfirmOpen}>
-        <DialogContent className="max-w-md bg-slate-900 border-slate-800 text-white rounded-[2rem] overflow-hidden">
+        <DialogContent className="max-w-md bg-slate-900 border-slate-800 text-white rounded-[2rem] p-0 overflow-hidden max-h-[90vh] overflow-y-auto">
           <div className="text-center py-6">
             <div className="w-16 h-16 bg-indigo-600/20 rounded-2xl flex items-center justify-center mx-auto mb-6">
                <Clock className="w-8 h-8 text-indigo-500" />
@@ -1173,15 +1172,15 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
               </div>
             </div>
           </div>
-          <DialogFooter className="flex flex-col gap-2 p-6 bg-indigo-600/5">
+          <div className="flex flex-col gap-2.5 w-full p-6 pt-4 bg-indigo-600/5 border-t border-white/5">
              <Button 
                onClick={handleStartProcessing} 
                className="h-12 w-full bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-bold shadow-xl shadow-indigo-600/20"
              >
                Yes, Start Work
              </Button>
-             <Button variant="ghost" onClick={() => setIsStartConfirmOpen(false)} className="h-12 w-full rounded-xl font-bold text-slate-500">Cancel</Button>
-          </DialogFooter>
+             <Button variant="ghost" onClick={() => setIsStartConfirmOpen(false)} className="h-11 w-full rounded-xl font-bold text-slate-400 hover:text-white hover:bg-white/5">Cancel</Button>
+          </div>
         </DialogContent>
       </Dialog>
 
@@ -1261,16 +1260,16 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                </p>
             </div>
           </div>
-          <DialogFooter className="flex flex-col sm:flex-row gap-3">
-             <Button variant="ghost" onClick={() => setIsPaidConfirmOpen(false)} className="h-12 flex-1 rounded-xl font-bold">Cancel</Button>
+          <div className="flex flex-col-reverse sm:flex-row gap-2.5 w-full mt-4">
+             <Button variant="ghost" onClick={() => setIsPaidConfirmOpen(false)} className="h-12 w-full sm:flex-1 rounded-xl font-bold text-slate-400 hover:text-white hover:bg-white/5">Cancel</Button>
              <Button 
                onClick={handleMarkAsPaid} 
                disabled={isSubmitting}
-               className="h-12 flex-1 bg-green-600 hover:bg-green-500 text-white rounded-xl font-bold shadow-xl shadow-green-600/20"
+               className="h-12 w-full sm:flex-1 bg-green-600 hover:bg-green-500 text-white rounded-xl font-bold shadow-xl shadow-green-600/20"
              >
                {isSubmitting ? 'Processing...' : 'Yes, Complete Order'}
              </Button>
-          </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
 
@@ -1382,16 +1381,16 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
             </div>
           </div>
 
-          <DialogFooter className="flex gap-2">
-            <Button variant="ghost" className="rounded-xl h-12 flex-1" onClick={() => setIsPaymentInfoModalOpen(false)}>Cancel</Button>
+          <div className="flex flex-col-reverse sm:flex-row gap-2.5 w-full mt-4">
+            <Button variant="ghost" className="rounded-xl h-12 w-full sm:flex-1 text-slate-400 hover:text-white hover:bg-white/5" onClick={() => setIsPaymentInfoModalOpen(false)}>Cancel</Button>
             <Button
               onClick={handleSubmitPaymentInfo}
               disabled={isSubmitting}
-              className="h-12 flex-1 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl font-bold shadow-lg shadow-cyan-600/10"
+              className="h-12 w-full sm:flex-1 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl font-bold shadow-lg shadow-cyan-600/10"
             >
               {isSubmitting ? 'Submitting...' : 'Submit details'}
             </Button>
-          </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
     </div>
