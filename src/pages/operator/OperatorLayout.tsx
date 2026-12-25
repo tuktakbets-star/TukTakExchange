@@ -159,10 +159,20 @@ export default function OperatorLayout() {
     const unsubLedger = supabaseService.subscribeToCollection('sub_admin_wallet_transactions', [
       where('sub_admin_id', '==', operatorSession.id && !isNaN(Number(operatorSession.id)) ? Number(operatorSession.id) : operatorSession.id)
     ], (data) => {
+      if (!Array.isArray(data) || data.length === 0) {
+        setLedgerBalance(null);
+        return;
+      }
       const creditTypes = ['credit', 'deposit', 'refill', 'adjustment_add', 'bonus', 'commission'];
       const debitTypes = ['debit', 'withdraw', 'adjustment_sub', 'fee'];
-      const credit = data.filter(tx => creditTypes.includes(tx.type)).reduce((acc, tx) => acc + Number(tx.amount || 0), 0);
-      const debit = data.filter(tx => debitTypes.includes(tx.type)).reduce((acc, tx) => acc + Number(tx.amount || 0), 0);
+      const fallbackCurr = String(operator?.balanceType || operator?.balance_type || 'USD').toUpperCase();
+      const toTc = (amt: number, curr?: string | null) => {
+        const code = String(curr || fallbackCurr || 'USD').toUpperCase();
+        if (!code || code === 'USD' || code === 'TC' || code === 'USDT') return Number(amt || 0);
+        return convertViaUsd(Number(amt || 0), code, 'USD', DEFAULT_USD_RATES);
+      };
+      const credit = data.filter(tx => creditTypes.includes(String(tx.type || '').toLowerCase())).reduce((acc, tx) => acc + toTc(Number(tx.amount || 0), tx.currency), 0);
+      const debit = data.filter(tx => debitTypes.includes(String(tx.type || '').toLowerCase())).reduce((acc, tx) => acc + toTc(Number(tx.amount || 0), tx.currency), 0);
       setLedgerBalance(credit - debit);
     });
 
@@ -396,11 +406,12 @@ export default function OperatorLayout() {
 
   const isExpanded = (path: string) => expandedItems.includes(path);
   const opCurrency = String(operator?.balanceType || operator?.balance_type || 'USD').toUpperCase();
-  const rawOpBalance = ledgerBalance !== null ? ledgerBalance : (operator?.walletBalance ?? operator?.wallet_balance ?? 0);
-  const currentOpBalanceTc =
-    opCurrency === 'USD' || opCurrency === 'TC' || opCurrency === 'USDT'
+  const rawOpBalance = operator?.walletBalance ?? operator?.wallet_balance ?? 0;
+  const currentOpBalanceTc = ledgerBalance !== null
+    ? ledgerBalance
+    : (opCurrency === 'USD' || opCurrency === 'TC' || opCurrency === 'USDT'
       ? Number(rawOpBalance || 0)
-      : convertViaUsd(Number(rawOpBalance || 0), opCurrency, 'USD', DEFAULT_USD_RATES);
+      : convertViaUsd(Number(rawOpBalance || 0), opCurrency, 'USD', DEFAULT_USD_RATES));
 
   if (!operatorSession?.id) {
     return <Navigate to="/overview" replace />;

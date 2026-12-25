@@ -51,7 +51,7 @@ import {
 import { ImageViewer } from '@/components/ImageViewer';
 
 export default function AdminSubAdmins() {
-  const { convert } = useUsdRates();
+  const { convert, usdRates } = useUsdRates();
   const [searchTerm, setSearchTerm] = useState('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isWalletModalOpen, setIsWalletModalOpen] = useState(false);
@@ -532,8 +532,9 @@ export default function AdminSubAdmins() {
     setLoading(true);
     try {
       const tcAmount = Number(depositAmount);
-      const saCurr = String(selectedSubAdmin.balanceType || selectedSubAdmin.balance_type || 'USD').toUpperCase();
-      const currentBalance = Number(selectedSubAdmin.walletBalance ?? selectedSubAdmin.wallet_balance ?? 0);
+      const ledger = await supabaseService.getOperatorLedgerBalance(selectedSubAdmin.id, usdRates);
+      const saCurr = String(ledger.opCurr || selectedSubAdmin.balanceType || selectedSubAdmin.balance_type || 'USD').toUpperCase();
+      const currentBalance = ledger.hasLedger ? ledger.totalBalance : Number(selectedSubAdmin.walletBalance ?? selectedSubAdmin.wallet_balance ?? 0);
       const deltaInSaCurr = saCurr === 'USD' || saCurr === 'TC' ? tcAmount : roundByCurrency(convert(tcAmount, 'USD', saCurr), saCurr);
       const newBalance = roundByCurrency(currentBalance + deltaInSaCurr, saCurr);
 
@@ -588,10 +589,11 @@ export default function AdminSubAdmins() {
       }
 
       const rawAmount = Number(request.amount || 0);
-      const saCurr = String(subAdmin?.balanceType || subAdmin?.balance_type || 'VND').toUpperCase();
+      const ledger = await supabaseService.getOperatorLedgerBalance(subAdminId, usdRates);
+      const saCurr = String(ledger.opCurr || subAdmin?.balanceType || subAdmin?.balance_type || 'USD').toUpperCase();
       const reqCurr = String(request.balanceType || request.balance_type || saCurr).toUpperCase();
       const convertedAmount = roundByCurrency(convert(rawAmount, reqCurr, saCurr), saCurr);
-      let newBalance = Number(subAdmin?.walletBalance ?? subAdmin?.wallet_balance ?? 0);
+      let newBalance = ledger.hasLedger ? ledger.totalBalance : Number(subAdmin?.walletBalance ?? subAdmin?.wallet_balance ?? 0);
       
       if (action === 'approved') {
         if (request.type === 'refill') {

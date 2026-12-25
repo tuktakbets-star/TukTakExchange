@@ -19,7 +19,7 @@ import { supabaseService, where, orderBy, limit } from '@/lib/supabaseService';
 import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { formatCurrencyAmount, formatOrderTcValue } from '@/lib/currencyConfig';
+import { convertViaUsd, formatCurrencyAmount, formatOrderTcValue } from '@/lib/currencyConfig';
 import { useUsdRates } from '@/hooks/useUsdRates';
 import { hydrateOperatorSession } from '@/lib/operatorSession';
 
@@ -27,7 +27,7 @@ interface DashboardCachePayload {
   operator: any;
   recentOrders: any[];
   activeConversations: any[];
-  walletFlow: { credit: number; debit: number };
+  walletFlow: { credit: number; debit: number; hasLedger?: boolean };
   counts: {
     pendingPublicCount: number;
     myClaimedCount: number;
@@ -70,7 +70,7 @@ export default function OperatorDashboard() {
     processingMe: 0,
     waitingMe: 0,
   });
-  const [walletFlow, setWalletFlow] = useState({ credit: 0, debit: 0 });
+  const [walletFlow, setWalletFlow] = useState<{ credit: number; debit: number; hasLedger?: boolean }>({ credit: 0, debit: 0, hasLedger: false });
   const [hasNewActivity, setHasNewActivity] = useState(false);
   const { usdRates } = useUsdRates();
 
@@ -155,17 +155,12 @@ export default function OperatorDashboard() {
       if (silent) setRefreshing(true);
 
       try {
-        const startOfDay = new Date();
-        startOfDay.setHours(0, 0, 0, 0);
-
-        // Fetch operator profile, recent orders, and today's wallet flow in parallel (no waterfall!)
+        // Fetch operator profile, recent orders, and FULL wallet ledger in parallel (single source of truth matching Header & Wallet)
         const [opRes, allRelevantOrders, walletTx] = await Promise.all([
           supabaseService.getDocument('sub_admins', opId),
           supabaseService.getCollection('transactions', [orderBy('created_at', 'desc'), limit(60)]),
           supabaseService.getCollection('sub_admin_wallet_transactions', [
             where('sub_admin_id', '==', !isNaN(Number(opId)) ? Number(opId) : opId),
-            where('created_at', '>=', startOfDay.toISOString()),
-            limit(100),
           ]),
         ]);
 
@@ -177,29 +172,23 @@ export default function OperatorDashboard() {
             allRelevantOrders || []
           );
 
-          const flow = (walletTx || []).reduce(
+          const fallbackCurr = String(opData?.balanceType || opData?.balance_type || 'USD').toUpperCase();
+          const creditTypes = new Set(['deposit', 'credit', 'refill', 'adjustment_add', 'bonus', 'commission']);
+          const debitTypes = new Set(['debit', 'withdraw', 'adjustment_sub', 'fee']);
+          const rows = Array.isArray(walletTx) ? walletTx : [];
+          const flow = rows.reduce(
             (acc, tx) => {
-              if (
-                tx.type === 'deposit' ||
-                tx.type === 'credit' ||
-                tx.type === 'refill' ||
-                tx.type === 'adjustment_add' ||
-                tx.type === 'bonus' ||
-                tx.type === 'commission'
-              ) {
-                acc.credit += Number(tx.amount || 0);
-              }
-              if (
-                tx.type === 'debit' ||
-                tx.type === 'withdraw' ||
-                tx.type === 'adjustment_sub' ||
-                tx.type === 'fee'
-              ) {
-                acc.debit += Number(tx.amount || 0);
-              }
+              const tKey = String(tx.type || '').toLowerCase();
+              const amt = Number(tx.amount || 0);
+              const rowCurr = String(tx.currency || fallbackCurr).toUpperCase();
+              const tcAmt = (rowCurr === 'USD' || rowCurr === 'TC' || rowCurr === 'USDT')
+                ? amt
+                : convertViaUsd(amt, rowCurr, 'USD', usdRates);
+              if (creditTypes.has(tKey)) acc.credit += tcAmt;
+              if (debitTypes.has(tKey)) acc.debit += tcAmt;
               return acc;
             },
-            { credit: 0, debit: 0 }
+            { credit: 0, debit: 0, hasLedger: rows.length > 0 }
           );
           setWalletFlow(flow);
 
@@ -233,7 +222,7 @@ export default function OperatorDashboard() {
         setRefreshing(false);
       }
     },
-    [applyOrdersSnapshot, getOperatorId]
+    [applyOrdersSnapshot, getOperatorId, usdRates]
   );
 
   // Instant cache hydration + background parallel fetch
@@ -318,19 +307,48 @@ export default function OperatorDashboard() {
     };
     window.addEventListener('focus', refreshIfVisible);
 
+    const unsubLedgerDash = supabaseService.subscribeToCollection(
+      'sub_admin_wallet_transactions',
+      [where('sub_admin_id', '==', !isNaN(Number(operator.id)) ? Number(operator.id) : operator.id)],
+      (rows) => {
+        if (!Array.isArray(rows)) return;
+        const fallbackCurr = String(operator?.balanceType || operator?.balance_type || 'USD').toUpperCase();
+        const creditTypes = new Set(['deposit', 'credit', 'refill', 'adjustment_add', 'bonus', 'commission']);
+        const debitTypes = new Set(['debit', 'withdraw', 'adjustment_sub', 'fee']);
+        const flow = rows.reduce(
+          (acc, tx) => {
+            const tKey = String(tx.type || '').toLowerCase();
+            const amt = Number(tx.amount || 0);
+            const rowCurr = String(tx.currency || fallbackCurr).toUpperCase();
+            const tcAmt = (rowCurr === 'USD' || rowCurr === 'TC' || rowCurr === 'USDT')
+              ? amt
+              : convertViaUsd(amt, rowCurr, 'USD', usdRates);
+            if (creditTypes.has(tKey)) acc.credit += tcAmt;
+            if (debitTypes.has(tKey)) acc.debit += tcAmt;
+            return acc;
+          },
+          { credit: 0, debit: 0, hasLedger: rows.length > 0 }
+        );
+        setWalletFlow(flow);
+      }
+    );
+
     return () => {
       window.removeEventListener('focus', refreshIfVisible);
       unsubscribe();
+      unsubLedgerDash();
     };
-  }, [operator?.id, fetchData, navigate]);
+  }, [operator?.id, fetchData, navigate, usdRates]);
 
   const opCurrency = String(operator?.balanceType || operator?.balance_type || 'USD').toUpperCase();
   const rawBalance = Number(operator?.walletBalance ?? operator?.wallet_balance ?? 0);
   const toTcDash = (val: number) =>
     opCurrency === 'USD' || opCurrency === 'TC' || opCurrency === 'USDT'
       ? Number(val || 0)
-      : Number(val || 0) / Number(usdRates[opCurrency] || 1);
-  const currentBalance = toTcDash(rawBalance);
+      : convertViaUsd(Number(val || 0), opCurrency, 'USD', usdRates);
+  const currentBalance = walletFlow.hasLedger
+    ? walletFlow.credit - walletFlow.debit
+    : toTcDash(rawBalance);
   const allowedServices = operator?.allowedServices || operator?.allowed_services || [];
   const canAccess = (type: string) => !allowedServices.length || allowedServices.includes(type);
 
@@ -524,9 +542,14 @@ export default function OperatorDashboard() {
 
           <div className="min-w-0">
             <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">
-              {t('current_total_balance')}
+              {t('current_total_balance') === 'current_total_balance'
+                ? 'Current Working Balance (TC)'
+                : t('current_total_balance')}
             </p>
-            <p className="text-2xl sm:text-3xl font-display font-black tracking-tight tabular-nums break-words">
+            <p className={cn(
+              "text-2xl sm:text-3xl font-display font-black tracking-tight tabular-nums break-words",
+              currentBalance < 0 ? "text-rose-400" : "text-white"
+            )}>
               {formatCurrencyAmount(currentBalance, 'USD')}
             </p>
           </div>
@@ -538,7 +561,7 @@ export default function OperatorDashboard() {
                 <span className="text-[10px] font-bold truncate">{t('total_credit')}</span>
               </div>
               <p className="text-sm sm:text-lg font-black text-emerald-400 tabular-nums truncate">
-                +{formatCurrencyAmount(toTcDash(walletFlow.credit), 'USD')}
+                +{formatCurrencyAmount(walletFlow.credit, 'USD')}
               </p>
             </div>
 
@@ -548,7 +571,7 @@ export default function OperatorDashboard() {
                 <span className="text-[10px] font-bold truncate">{t('total_debit')}</span>
               </div>
               <p className="text-sm sm:text-lg font-black text-rose-400 tabular-nums truncate">
-                -{formatCurrencyAmount(toTcDash(walletFlow.debit), 'USD')}
+                -{formatCurrencyAmount(walletFlow.debit, 'USD')}
               </p>
             </div>
           </div>

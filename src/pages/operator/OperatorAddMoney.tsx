@@ -54,6 +54,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
   const [orders, setOrders] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [operator, setOperator] = useState<any>(null);
+  const [ledgerBalanceTc, setLedgerBalanceTc] = useState<number | null>(null);
 
   // System 2 states
   const [activeSystem, setActiveSystem] = useState<'system1' | 'system2'>('system1');
@@ -212,8 +213,34 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
       setLoading(false);
     });
 
+    const unsubLedger = supabaseService.subscribeToCollection(
+      'sub_admin_wallet_transactions',
+      [where('sub_admin_id', '==', !isNaN(Number(session.id)) ? Number(session.id) : session.id)],
+      (rows) => {
+        if (!Array.isArray(rows) || rows.length === 0) {
+          setLedgerBalanceTc(null);
+          return;
+        }
+        const creditTypes = new Set(['credit', 'deposit', 'refill', 'adjustment_add', 'bonus', 'commission']);
+        const debitTypes = new Set(['debit', 'withdraw', 'adjustment_sub', 'fee']);
+        const fallbackCurr = String(operator?.balanceType || operator?.balance_type || 'USD').toUpperCase();
+        let credit = 0;
+        let debit = 0;
+        for (const r of rows) {
+          const amt = Number(r?.amount || 0);
+          const rc = String(r?.currency || fallbackCurr).toUpperCase();
+          const tcAmt = (rc === 'USD' || rc === 'TC' || rc === 'USDT') ? amt : convert(amt, rc, 'USD');
+          const tKey = String(r?.type || '').toLowerCase();
+          if (creditTypes.has(tKey)) credit += tcAmt;
+          else if (debitTypes.has(tKey)) debit += tcAmt;
+        }
+        setLedgerBalanceTc(roundByCurrency(credit - debit, 'USD'));
+      }
+    );
+
     return () => {
       unsubTransactions();
+      unsubLedger();
     };
   }, [statusFilter, type]);
 
@@ -390,17 +417,19 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
     
     try {
       const { data: freshOp } = await supabaseService.getDocument('sub_admins', operator.id);
+      const ledger = await supabaseService.getOperatorLedgerBalance(operator.id, usdRates);
       const opRow = freshOp || operator;
       const amount = Number(selectedOrder.amount || 0);
       const txCurr = String(selectedOrder.currency || 'USD').toUpperCase();
-      const opCurr = String(opRow?.balanceType || opRow?.balance_type || 'VND').toUpperCase();
+      const opCurr = String(ledger.opCurr || opRow?.balanceType || opRow?.balance_type || 'USD').toUpperCase();
       const deductInOpCurr = roundByCurrency(convert(amount, txCurr, opCurr), opCurr);
-      const currentSaBal = Number(opRow?.walletBalance ?? opRow?.wallet_balance ?? 0);
+      const needTc = roundByCurrency(convert(amount, txCurr, 'USD'), 'USD');
+      const currentSaBal = ledger.totalBalance;
 
-      // Check if operator has enough balance (fresh DB value)
+      // Check if operator has enough balance (authoritative ledger balance)
       if (currentSaBal + 0.0001 < deductInOpCurr) {
         toast.error(
-          `পর্যাপ্ত ব্যালেন্স নেই! প্রয়োজন ${formatCurrencyAmount(deductInOpCurr, opCurr)} ${opCurr}, আপনার বর্তমান ব্যালেন্স ${formatCurrencyAmount(currentSaBal, opCurr)} ${opCurr}। আগে ওয়ালেট রিফিল করুন।`,
+          `পর্যাপ্ত ব্যালেন্স নেই! প্রয়োজন ${formatCurrencyAmount(needTc, 'USD')}, আপনার বর্তমান ব্যালেন্স ${formatCurrencyAmount(ledger.balanceTc, 'USD')}। আগে ওয়ালেট রিফিল করুন।`,
           { id: 'paid', duration: 6000 }
         );
         setIsSubmitting(false);
@@ -1209,7 +1238,8 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
                    const opC = String(operator.balanceType || operator.balance_type || 'USD').toUpperCase();
                    const needTc = roundByCurrency(convert(Number(selectedOrder.amount || 0), txC, 'USD'), 'USD');
                    const haveRaw = Number(operator.walletBalance ?? operator.wallet_balance ?? 0);
-                   const haveTc = (opC === 'USD' || opC === 'TC' || opC === 'USDT') ? haveRaw : convert(haveRaw, opC, 'USD');
+                   const fallbackHaveTc = (opC === 'USD' || opC === 'TC' || opC === 'USDT') ? haveRaw : convert(haveRaw, opC, 'USD');
+                   const haveTc = ledgerBalanceTc !== null ? ledgerBalanceTc : fallbackHaveTc;
                    const low = haveTc + 0.0001 < needTc;
                    return (
                      <div className="pt-2 border-t border-white/10 flex justify-between items-center text-xs">

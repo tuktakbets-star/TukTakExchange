@@ -1383,39 +1383,118 @@ export const supabaseService = {
       };
     }
 
+    return this.checkOperatorAvailableBalanceWithHelper(operatorId, tx, usdRatesOverride);
+  },
+
+  async getOperatorLedgerBalance(
+    operatorId: string | number,
+    usdRatesOverride?: Record<string, number>
+  ): Promise<{
+    opCurr: string;
+    totalBalance: number;
+    balanceTc: number;
+    profileBalance: number;
+    creditTc: number;
+    debitTc: number;
+    hasLedger: boolean;
+  }> {
     const { data: opRow } = await (supabase as any)
       .from('sub_admins')
-      .select('id, wallet_balance, walletBalance, vnd_balance, vndBalance, balance_type, balanceType')
+      .select('id, wallet_balance, vnd_balance, balance_type')
       .eq('id', operatorId)
       .maybeSingle();
 
-    const opCurr = String(opRow?.balance_type || opRow?.balanceType || 'VND').toUpperCase();
-    const profileBalance = Number(
-      opRow?.wallet_balance ?? opRow?.walletBalance ?? opRow?.vnd_balance ?? opRow?.vndBalance ?? 0
-    );
-    let totalBalance = Number.isFinite(profileBalance) ? profileBalance : 0;
+    const opCurr = String(opRow?.balance_type || 'USD').toUpperCase();
+    const profileBalance = Number(opRow?.wallet_balance ?? opRow?.vnd_balance ?? 0);
+    const safeProfileBal = Number.isFinite(profileBalance) ? profileBalance : 0;
+
+    let rates: Record<string, number> = { ...DEFAULT_USD_RATES, ...(usdRatesOverride || {}) };
+    if (!usdRatesOverride) {
+      try {
+        const { data: gs } = await (supabase as any)
+          .from('admin_settings')
+          .select('value')
+          .eq('key', 'global_settings')
+          .maybeSingle();
+        if (gs?.value?.usdRates && typeof gs.value.usdRates === 'object') {
+          rates = { ...rates, ...gs.value.usdRates };
+        }
+      } catch {}
+    }
+
+    const toTc = (val: number, curr: string) => {
+      const code = String(curr || opCurr || 'USD').toUpperCase();
+      if (!code || code === 'USD' || code === 'TC' || code === 'USDT') return Number(val || 0);
+      return convertViaUsd(Number(val || 0), code, 'USD', rates);
+    };
+
+    let hasLedger = false;
+    let creditInOpCurr = 0;
+    let debitInOpCurr = 0;
+    let creditTc = 0;
+    let debitTc = 0;
 
     try {
       const { data: ledgerRows } = await (supabase as any)
         .from('sub_admin_wallet_transactions')
-        .select('type, amount')
+        .select('type, amount, currency')
         .eq('sub_admin_id', !isNaN(Number(operatorId)) ? Number(operatorId) : operatorId);
 
       if (Array.isArray(ledgerRows) && ledgerRows.length > 0) {
+        hasLedger = true;
         const creditTypes = new Set(['credit', 'deposit', 'refill', 'adjustment_add', 'bonus', 'commission']);
         const debitTypes = new Set(['debit', 'withdraw', 'adjustment_sub', 'fee']);
-        let credit = 0;
-        let debit = 0;
         for (const r of ledgerRows) {
           const amt = Number(r?.amount || 0);
           if (!Number.isFinite(amt)) continue;
-          if (creditTypes.has(String(r?.type || '').toLowerCase())) credit += amt;
-          if (debitTypes.has(String(r?.type || '').toLowerCase())) debit += amt;
+          const rowCurr = String(r?.currency || opCurr || 'USD').toUpperCase();
+          const rowInOpCurr = rowCurr === opCurr ? amt : convertViaUsd(amt, rowCurr, opCurr, rates);
+          const rowInTc = toTc(amt, rowCurr);
+          const typeKey = String(r?.type || '').toLowerCase();
+          if (creditTypes.has(typeKey)) {
+            creditInOpCurr += rowInOpCurr;
+            creditTc += rowInTc;
+          } else if (debitTypes.has(typeKey)) {
+            debitInOpCurr += rowInOpCurr;
+            debitTc += rowInTc;
+          }
         }
-        const ledgerBalance = roundByCurrency(credit - debit, opCurr);
-        totalBalance = Math.min(totalBalance, ledgerBalance);
       }
     } catch {}
+
+    const ledgerBalanceInOpCurr = roundByCurrency(creditInOpCurr - debitInOpCurr, opCurr);
+    const totalBalance = hasLedger ? ledgerBalanceInOpCurr : safeProfileBal;
+    const balanceTc = hasLedger
+      ? roundByCurrency(creditTc - debitTc, 'USD')
+      : roundByCurrency(toTc(safeProfileBal, opCurr), 'USD');
+
+    return {
+      opCurr,
+      totalBalance,
+      balanceTc,
+      profileBalance: safeProfileBal,
+      creditTc: roundByCurrency(creditTc, 'USD'),
+      debitTc: roundByCurrency(debitTc, 'USD'),
+      hasLedger,
+    };
+  },
+
+  async checkOperatorAvailableBalanceWithHelper(
+    operatorId: string | number,
+    tx: any,
+    usdRatesOverride?: Record<string, number>
+  ): Promise<{
+    ok: boolean;
+    opCurr: string;
+    totalBalance: number;
+    reservedBalance: number;
+    availableBalance: number;
+    requiredAmount: number;
+    message?: string;
+  }> {
+    const ledger = await this.getOperatorLedgerBalance(operatorId, usdRatesOverride);
+    const opCurr = ledger.opCurr;
+    const totalBalance = ledger.totalBalance;
 
     let rates: Record<string, number> = { ...DEFAULT_USD_RATES, ...(usdRatesOverride || {}) };
     if (!usdRatesOverride) {
