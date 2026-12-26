@@ -319,64 +319,71 @@ export default function WaitingPage() {
       // 2. Update Sub-Admin Wallet Balance (If not already updated by operator panel)
       const saId = tx.assigned_sub_admin_id || tx.assignedSubAdminId;
       if (saId && tx.sub_admin_action !== 'finalize_completed') {
-        const { data: subAdmin } = await supabaseService.getDocument('sub_admins', saId);
-        if (subAdmin) {
-          const currentBal = Number(
-            subAdmin.walletBalance ?? subAdmin.wallet_balance ?? subAdmin.vndBalance ?? subAdmin.vnd_balance ?? 0
-          );
-          const saCurrency = String(subAdmin.balanceType || subAdmin.balance_type || 'USD').toUpperCase();
+        // Check if this exchange order was handed over to Admin
+        let isAdminHandoverExchange = false;
+        if (tx.type === 'exchange' || tx.type === 'exchange_money') {
+          const { map: payReqMap } = await supabaseService.getExchangePaymentRequests();
+          const payReq = payReqMap[txId];
+          isAdminHandoverExchange = Boolean(payReq && (payReq.status === 'paid' || payReq.status === 'requested'));
+        }
 
-          // Check if Admin paid for this exchange order via Operator Payment Request
-          let isAdminPaidExchange = false;
-          if (tx.type === 'exchange' || tx.type === 'exchange_money') {
-            const { map: payReqMap } = await supabaseService.getExchangePaymentRequests();
-            isAdminPaidExchange = payReqMap[txId]?.status === 'paid';
+        if (isAdminHandoverExchange) {
+          // Handover rule: User's balance goes to Admin's account; Operator balance does NOT go minus.
+          const adminUid = await supabaseService.getPrimaryAdminUid();
+          if (adminUid) {
+            await supabaseService.updateWalletBalance(adminUid, tx.currency, totalToDeduct, 0);
           }
-
-          // Logic:
-          // - Add Money/Cash In = Debit (Decrease)
-          // - Admin-paid Exchange = Debit (Decrease -> can go minus; auto-locks below -500 TC)
-          // - Self-paid Exchange/Withdraw/Recharge = Credit (Increase)
-          const isAddMoneyOrder = tx.type === 'add_money' || tx.type === 'cash_in';
-          const isDebit = isAddMoneyOrder || isAdminPaidExchange;
-
-          const baseAmount = Number(tx.amount || 0);
-          const sourceCurr = String(tx.currency || 'USD').toUpperCase();
-          const impactAmount = sourceCurr === saCurrency
-            ? baseAmount
-            : roundByCurrency(convert(baseAmount, sourceCurr, saCurrency), saCurrency);
-
-          const delta = isDebit ? -impactAmount : impactAmount;
-          const newSaBalance = roundByCurrency(currentBal + delta, saCurrency);
-
-          await supabaseService.updateDocument('sub_admins', saId, {
-            walletBalance: newSaBalance,
-            wallet_balance: newSaBalance,
-            ...(saCurrency === 'VND' ? { vndBalance: newSaBalance, vnd_balance: newSaBalance } : {}),
-            last_order_id: txId,
-            updated_at: new Date().toISOString()
+          const ledger = await supabaseService.getOperatorLedgerBalance(saId, usdRates);
+          await supabaseService.processSubAdminCommission(tx, ledger.totalBalance, usdRates, {
+            isAdminHandover: true,
           });
+        } else {
+          const { data: subAdmin } = await supabaseService.getDocument('sub_admins', saId);
+          if (subAdmin) {
+            const ledger = await supabaseService.getOperatorLedgerBalance(saId, usdRates);
+            const currentBal = ledger.totalBalance;
+            const saCurrency = ledger.opCurr;
 
-          // Log Order Deduction/Addition
-          await supabaseService.addDocument('sub_admin_wallet_transactions', {
-            sub_admin_id: saId,
-            type: isDebit ? 'debit' : 'credit',
-            amount: Math.abs(delta),
-            currency: saCurrency,
-            reason: isAdminPaidExchange
-              ? `Admin-paid Exchange #${txId} (deducted from operator wallet; refill required)`
-              : `Order #${txId} completed (${baseAmount} ${sourceCurr} -> ${Math.abs(impactAmount)} ${saCurrency})`,
-            order_id: txId,
-            balance_after: newSaBalance,
-            created_at: new Date().toISOString()
-          });
+            // Logic:
+            // - Add Money/Cash In = Debit (Decrease)
+            // - Self-paid Exchange/Withdraw/Recharge = Credit (Increase)
+            const isAddMoneyOrder = tx.type === 'add_money' || tx.type === 'cash_in';
+            const isDebit = isAddMoneyOrder;
 
-          if (isAdminPaidExchange) {
-            await supabaseService.checkAndLockOperatorMinusLimit(saId, newSaBalance, saCurrency, usdRates);
+            const baseAmount = Number(tx.amount || 0);
+            const sourceCurr = String(tx.currency || 'USD').toUpperCase();
+            const impactAmount = sourceCurr === saCurrency
+              ? baseAmount
+              : roundByCurrency(convert(baseAmount, sourceCurr, saCurrency), saCurrency);
+
+            const delta = isDebit ? -impactAmount : impactAmount;
+            const newSaBalance = roundByCurrency(currentBal + delta, saCurrency);
+
+            await supabaseService.updateDocument('sub_admins', saId, {
+              walletBalance: newSaBalance,
+              wallet_balance: newSaBalance,
+              ...(saCurrency === 'VND' ? { vndBalance: newSaBalance, vnd_balance: newSaBalance } : {}),
+              last_order_id: txId,
+              updated_at: new Date().toISOString()
+            });
+
+            // Log Order Deduction/Addition
+            await supabaseService.addDocument('sub_admin_wallet_transactions', {
+              sub_admin_id: saId,
+              type: isDebit ? 'debit' : 'credit',
+              amount: Math.abs(delta),
+              currency: saCurrency,
+              reason: `Order #${txId} completed (${baseAmount} ${sourceCurr} -> ${Math.abs(impactAmount)} ${saCurrency})`,
+              order_id: txId,
+              balance_after: newSaBalance,
+              created_at: new Date().toISOString()
+            });
+
+            // Process 100% Operator Commission for self-paid orders
+            await supabaseService.processSubAdminCommission(tx, newSaBalance, usdRates, {
+              isAdminHandover: false,
+            });
           }
-
-          // Process Service-Specific / Country Auto-Profit Commission (ALWAYS credited!)
-          await supabaseService.processSubAdminCommission(tx, newSaBalance, usdRates);
         }
       }
 

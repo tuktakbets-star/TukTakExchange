@@ -1230,7 +1230,34 @@ export const supabaseService = {
     });
   },
 
-  async processSubAdminCommission(tx: any, latestBalance?: number, usdRates: Record<string, number> = DEFAULT_USD_RATES) {
+  async getPrimaryAdminUid(): Promise<string | null> {
+    try {
+      const { data: rows } = await (supabase as any)
+        .from('users')
+        .select('uid, email, role')
+        .eq('role', 'admin')
+        .limit(5);
+      if (Array.isArray(rows) && rows.length > 0) {
+        const primary = rows.find((r: any) => String(r.email || '').toLowerCase() === 'tuktakbets@gmail.com') || rows[0];
+        return primary?.uid || null;
+      }
+      const { data: byEmail } = await (supabase as any)
+        .from('users')
+        .select('uid')
+        .eq('email', 'tuktakbets@gmail.com')
+        .maybeSingle();
+      return byEmail?.uid || null;
+    } catch {
+      return null;
+    }
+  },
+
+  async processSubAdminCommission(
+    tx: any,
+    latestBalance?: number,
+    usdRates: Record<string, number> = DEFAULT_USD_RATES,
+    options?: { isAdminHandover?: boolean }
+  ) {
     if (!tx || (!tx.assignedSubAdminId && !tx.assigned_sub_admin_id)) return;
     if (tx.commission_processed === true || tx.commissionProcessed === true) {
       return 0;
@@ -1242,6 +1269,18 @@ export const supabaseService = {
 
     const serviceType = tx.type?.toLowerCase() || 'exchange';
     const saCurrency = String(subAdmin.balanceType || subAdmin.balance_type || 'USD').toUpperCase();
+
+    // Detect if this exchange order was handed over to Admin
+    let isAdminHandover = Boolean(options?.isAdminHandover);
+    if (options?.isAdminHandover === undefined && (serviceType === 'exchange' || serviceType === 'exchange_money') && tx.id) {
+      try {
+        const { map: payReqMap } = await this.getExchangePaymentRequests();
+        const payReq = payReqMap[tx.id];
+        if (payReq && (payReq.status === 'paid' || payReq.status === 'requested')) {
+          isAdminHandover = true;
+        }
+      } catch {}
+    }
 
     let calculationAmount = Number(tx.amount || tx.source_amount || tx.sourceAmount || 0);
     let baseCurrency = String(tx.currency || 'USD').toUpperCase();
@@ -1323,8 +1362,21 @@ export const supabaseService = {
       return;
     }
 
-    // Update sub admin balance
-    const currentBalance = latestBalance !== undefined ? latestBalance : Number(subAdmin.walletBalance || subAdmin.wallet_balance || 0);
+    // Admin handover rule: Operator receives 80% of their commission, Admin keeps 20%
+    const fullCommissionAmount = commissionAmount;
+    let adminShare = 0;
+    if (isAdminHandover) {
+      commissionAmount = roundByCurrency(fullCommissionAmount * 0.8, saCurrency);
+      adminShare = roundByCurrency(fullCommissionAmount - commissionAmount, saCurrency);
+      reasonText = `Handover 80% Commission (Full: ${fullCommissionAmount} ${saCurrency} • Admin 20%: ${adminShare} ${saCurrency}) for ${serviceType} #${tx.id}`;
+    }
+
+    // Update sub admin balance using authoritative ledger balance when latestBalance is not supplied
+    let currentBalance = latestBalance;
+    if (currentBalance === undefined) {
+      const ledger = await this.getOperatorLedgerBalance(saId, usdRates);
+      currentBalance = ledger.totalBalance;
+    }
     const newBalance = roundByCurrency(currentBalance + commissionAmount, saCurrency);
 
     await this.updateDocument('sub_admins', saId, {
@@ -1334,7 +1386,7 @@ export const supabaseService = {
       updatedAt: new Date().toISOString()
     });
 
-    // Record commission transaction
+    // Record commission transaction (operator's actual credited share)
     await this.addDocument('sub_admin_wallet_transactions', {
       subAdminId: saId,
       sub_admin_id: saId,
@@ -1348,7 +1400,22 @@ export const supabaseService = {
       createdAt: new Date().toISOString()
     });
 
-    // ALSO update the transaction record itself with the commission amount for history tracking
+    // Notify admin about the 20% commission share on handover orders
+    if (isAdminHandover && adminShare > 0) {
+      try {
+        await this.addDocument('notifications', {
+          uid: 'admin',
+          title: 'Handover Commission Split (80/20)',
+          message: `Order #${String(tx.id).slice(0, 8)}: Operator got 80% (${commissionAmount} ${saCurrency}), Admin kept 20% (${adminShare} ${saCurrency}). Full commission: ${fullCommissionAmount} ${saCurrency}.`,
+          type: 'transaction',
+          tx_id: tx.id,
+          read: false,
+          created_at: new Date().toISOString(),
+        });
+      } catch {}
+    }
+
+    // ALSO update the transaction record itself with the operator's credited commission amount for history tracking
     await this.updateDocument('transactions', tx.id, {
       commission_amount: commissionAmount,
       commission_currency: saCurrency,
@@ -1356,7 +1423,7 @@ export const supabaseService = {
       updated_at: new Date().toISOString()
     });
 
-    console.log(`[Commission] Order #${tx.id} updated with commission_amount: ${commissionAmount} ${saCurrency}`);
+    console.log(`[Commission] Order #${tx.id} updated with commission_amount: ${commissionAmount} ${saCurrency}${isAdminHandover ? ` (80% split; Admin 20%: ${adminShare} ${saCurrency})` : ''}`);
     return commissionAmount;
   },
 

@@ -1176,7 +1176,7 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
                     <ShieldCheck className="w-4 h-4" /> Admin পেমেন্ট প্রুফ পাওয়া গেছে!
                   </p>
                   <p className="text-[11px] text-amber-100/90 leading-relaxed">
-                    অর্ডার কমপ্লিট হলে এই অর্ডারের TC আপনার ব্যালেন্স থেকে <b>কাটা হবে (−)</b> এবং আপনার কমিশন <b>যুক্ত হবে (+)</b>। সর্বোচ্চ মাইনাস সীমা <b>{OPERATOR_MAX_MINUS_BALANCE_TC.toLocaleString()} TC</b> — এর বেশি হলে অ্যাকাউন্ট লক হবে। চাইলে নতুন স্ক্রিনশট না দিয়েও সরাসরি অ্যাডমিনের প্রুফ ব্যবহার করতে পারেন।
+                    অর্ডারটি কমপ্লিট হলে ইউজারের ব্যালেন্স <b>অ্যাডমিনের হিসাবে যাবে</b> — আপনার ব্যালেন্স <b>মাইনাস (−) হবে না</b>। আপনি আপনার কমিশনের <b>80%</b> পাবেন এবং অ্যাডমিন <b>20%</b> পাবেন। চাইলে নতুন স্ক্রিনশট না দিয়েও সরাসরি অ্যাডমিনের প্রুফ ব্যবহার করতে পারেন।
                   </p>
                 </div>
               )}
@@ -1227,7 +1227,7 @@ export default function OperatorExchange({ mode = 'exchange' }: { mode?: 'exchan
               </div>
             </div>
             <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-200 leading-relaxed">
-              অ্যাডমিন পেমেন্ট করলে অর্ডার কমপ্লিট হওয়ার পর এই অর্ডারের TC আপনার ব্যালেন্স থেকে <b>মাইনাস (−)</b> হবে এবং আপনার কমিশন <b>যুক্ত (+)</b> হবে। পরে রিফিল করে ব্যালেন্স প্লাস (+) করবেন। মাইনাস সীমা <b>{OPERATOR_MAX_MINUS_BALANCE_TC.toLocaleString()} TC</b> অতিক্রম করলে অ্যাকাউন্ট লক হবে।
+              অর্ডারটি অ্যাডমিনের কাছে হ্যান্ডওভার করলে ও অ্যাডমিন কমপ্লিট করলে ইউজারের ব্যালেন্স <b>অ্যাডমিনের হিসাবে যাবে</b> — আপনার ব্যালেন্স <b>মাইনাস (−) হবে না</b>। আপনি আপনার কমিশনের <b>80%</b> পাবেন এবং অ্যাডমিন <b>20%</b> কমিশন নেবেন।
             </div>
             <div className="space-y-1.5">
               <Label className="text-[10px] uppercase tracking-widest text-slate-400">অ্যাডমিনের জন্য নোট (ঐচ্ছিক)</Label>

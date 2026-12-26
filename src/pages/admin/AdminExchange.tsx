@@ -40,10 +40,12 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useUsdRates } from '@/hooks/useUsdRates';
+import { useAuth } from '@/hooks/useAuth';
 import { DEFAULT_USD_RATES, formatCurrencyAmount, roundByCurrency } from '@/lib/currencyConfig';
 
 export default function AdminExchange() {
   const { t } = useTranslation();
+  const { user: authUser } = useAuth();
   const { usdRates, convert } = useUsdRates();
   const [requests, setRequests] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
@@ -281,50 +283,63 @@ export default function AdminExchange() {
         setIsProcessing(prev => ({ ...prev, [tx.id]: true }));
         try {
           const amountToDeduct = Number(tx.total_to_deduct || tx.totalToDeduct || tx.amount);
-          
-          // CRITICAL: Update sub-admin balance if assigned
+          const { map: payReqMap } = await supabaseService.getExchangePaymentRequests();
+          const payReq = payReqMap[tx.id];
+          const isAdminHandover = Boolean(payReq && (payReq.status === 'paid' || payReq.status === 'requested'));
+
+          // CRITICAL: Update operator wallet OR route principal to Admin account on handover
           let latestSaBalance: number | undefined = undefined;
-          if (tx.assignedSubAdminId || tx.assigned_sub_admin_id) {
-            const saId = tx.assignedSubAdminId || tx.assigned_sub_admin_id;
+          const saId = tx.assignedSubAdminId || tx.assigned_sub_admin_id || payReq?.operatorId;
+
+          if (isAdminHandover) {
+            // Handover rule: User's balance goes to Admin's account; Operator balance does NOT go minus.
+            const adminUid = authUser?.id || (await supabaseService.getPrimaryAdminUid());
+            if (adminUid) {
+              await supabaseService.updateWalletBalance(adminUid, tx.currency, amountToDeduct, 0);
+            }
+            if (saId) {
+              const ledger = await supabaseService.getOperatorLedgerBalance(saId, usdRates);
+              latestSaBalance = ledger.totalBalance;
+            }
+            if (payReq && payReq.status === 'requested') {
+              const finalizedReq: OperatorExchangePaymentRequest = {
+                ...payReq,
+                status: 'paid',
+                paidAt: new Date().toISOString(),
+              };
+              await supabaseService.saveExchangePaymentRequest(tx.id, finalizedReq);
+              setAdminPayRequests((prev) => ({ ...prev, [tx.id]: finalizedReq }));
+            }
+          } else if (saId) {
             const { data: subAdmin } = await supabaseService.getDocument('sub_admins', saId);
             if (subAdmin) {
-              const { map: payReqMap } = await supabaseService.getExchangePaymentRequests();
-              const isAdminPaid = payReqMap[tx.id]?.status === 'paid';
-
-              const saCurr = String(subAdmin.balanceType || subAdmin.balance_type || 'USD').toUpperCase();
+              const ledger = await supabaseService.getOperatorLedgerBalance(saId, usdRates);
+              const saCurr = ledger.opCurr;
               const txCurr = String(tx.currency || 'USD').toUpperCase();
               const saDeltaAbs = roundByCurrency(convert(amountToDeduct, txCurr, saCurr), saCurr);
-              const signedDelta = isAdminPaid ? -saDeltaAbs : saDeltaAbs;
-              const currentBalance = Number(subAdmin.walletBalance || subAdmin.wallet_balance || 0);
-              const newSaBalance = roundByCurrency(currentBalance + signedDelta, saCurr);
+              const newSaBalance = roundByCurrency(ledger.totalBalance + saDeltaAbs, saCurr);
               latestSaBalance = newSaBalance;
-              
+
               await supabaseService.updateDocument('sub_admins', saId, {
                 wallet_balance: newSaBalance,
                 ...(saCurr === 'VND' ? { vnd_balance: newSaBalance } : {}),
                 updated_at: new Date().toISOString()
               });
-              
+
               await supabaseService.addDocument('sub_admin_wallet_transactions', {
                 sub_admin_id: saId,
-                type: isAdminPaid ? 'debit' : 'credit',
+                type: 'credit',
                 amount: saDeltaAbs,
                 currency: saCurr,
-                reason: isAdminPaid
-                  ? `Admin-paid Exchange #${tx.id} (deducted from operator wallet; refill required)`
-                  : `Exchange #${tx.id} completed by admin`,
+                reason: `Exchange #${tx.id} completed by admin`,
                 order_id: tx.id,
                 balance_after: newSaBalance,
                 created_at: new Date().toISOString()
               });
-
-              if (isAdminPaid) {
-                await supabaseService.checkAndLockOperatorMinusLimit(saId, newSaBalance, saCurr, usdRates);
-              }
             }
           }
 
-          // 1. Finalize Balance Deduction (Move from pendingLocked to real deduction)
+          // 1. Finalize Balance Deduction from user (Move from pendingLocked to real deduction)
           await supabaseService.updateWalletBalance(tx.uid, tx.currency, -amountToDeduct, -amountToDeduct);
 
           // 2. Update status
@@ -334,8 +349,30 @@ export default function AdminExchange() {
             updated_at: new Date().toISOString() 
           });
 
-          // 3. Process Sub-Admin Commission
-          await supabaseService.processSubAdminCommission(tx, latestSaBalance, usdRates);
+          // 3. Process Sub-Admin Commission (80% operator / 20% admin on handover, 100% operator otherwise)
+          const txWithOp = saId && !(tx.assignedSubAdminId || tx.assigned_sub_admin_id)
+            ? { ...tx, assigned_sub_admin_id: saId }
+            : tx;
+          const creditedComm = await supabaseService.processSubAdminCommission(
+            txWithOp,
+            latestSaBalance,
+            usdRates,
+            { isAdminHandover }
+          );
+
+          if (isAdminHandover && saId) {
+            try {
+              await supabaseService.addDocument('notifications', {
+                uid: saId,
+                title: 'Handover Order Completed (80% Commission)',
+                message: `Admin completed Exchange #${String(tx.id).slice(0, 8)}. User balance went to Admin (your balance was NOT deducted). You earned 80% commission (${Number(creditedComm || 0).toFixed(2)} TC); Admin kept 20%.`,
+                type: 'transaction',
+                tx_id: tx.id,
+                read: false,
+                created_at: new Date().toISOString(),
+              });
+            } catch {}
+          }
 
           // Optimistic update
           setRequests(prev => prev.map(r => r.id === tx.id ? { ...r, status: 'completed' } : r));
@@ -458,7 +495,7 @@ export default function AdminExchange() {
                     )}
                   </h2>
                   <p className="text-xs text-slate-400">
-                    অপারেটর অ্যাডমিনের কাছে পেমেন্ট চাইলে এখানে পেমেন্ট প্রুফ আপলোড করুন। কমপ্লিট হলে অর্ডারের TC অপারেটরের ব্যালেন্স থেকে (−) হবে।
+                    অপারেটর অ্যাডমিনের কাছে অর্ডার হ্যান্ডওভার করলে এখানে পেমেন্ট প্রুফ আপলোড করুন। কমপ্লিট হলে ইউজারের ব্যালেন্স অ্যাডমিনের হিসাবে যাবে (অপারেটরের ব্যালেন্স মাইনাস হবে না)—কমিশনের 80% অপারেটর ও 20% অ্যাডমিন পাবেন।
                   </p>
                 </div>
               </div>
@@ -1050,7 +1087,7 @@ export default function AdminExchange() {
                     await supabaseService.addDocument('notifications', {
                       uid: selectedPayReq.operatorId,
                       title: 'Admin Paid Exchange Order',
-                      message: `Admin uploaded payment proof for Exchange #${String(selectedPayReq.txId).slice(0, 8)}. Use the proof to complete the order. (-${Number(selectedPayReq.usdAmount || 0).toFixed(2)} TC on completion, commission will be added).`,
+                      message: `Admin uploaded payment proof for Exchange #${String(selectedPayReq.txId).slice(0, 8)}. On completion, user balance goes to Admin (your balance will NOT go minus). You get 80% commission; Admin keeps 20%.`,
                       type: 'transaction',
                       tx_id: selectedPayReq.txId,
                       read: false,
