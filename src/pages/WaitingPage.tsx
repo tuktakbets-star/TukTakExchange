@@ -82,6 +82,16 @@ export default function WaitingPage() {
   const [loading, setLoading] = useState(true);
   const [viewerSrc, setViewerSrc] = useState<string | null>(null);
   const [isViewerOpen, setIsViewerOpen] = useState(false);
+  const [qrLoadError, setQrLoadError] = useState(false);
+  const [adminProofError, setAdminProofError] = useState(false);
+
+  useEffect(() => {
+    setQrLoadError(false);
+  }, [tx?.admin_payment_qr, tx?.adminPaymentQr]);
+
+  useEffect(() => {
+    setAdminProofError(false);
+  }, [tx?.adminProof, tx?.admin_proof]);
   const [autoCompleteTime, setAutoCompleteTime] = useState(600); // 10 minutes in seconds
   const [isConfirming, setIsConfirming] = useState(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
@@ -892,22 +902,49 @@ export default function WaitingPage() {
 
                 {/* QR and Upload Section */}
                 <div className="space-y-4 flex flex-col justify-center">
-                  {(tx.admin_payment_qr || tx.adminPaymentQr) ? (
-                    <div className="p-4 bg-slate-950 rounded-2xl border border-white/10 flex flex-col items-center justify-center">
-                      <span className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mb-2">{t('scan_qr_to_transfer', 'Scan QR to Transfer')}</span>
-                      <img 
-                        src={tx.admin_payment_qr || tx.adminPaymentQr} 
-                        alt="Payment QR" 
-                        className="max-h-[160px] max-w-full rounded-lg object-contain bg-white p-1" 
-                        referrerPolicy="no-referrer"
-                      />
-                    </div>
-                  ) : (
-                    <div className="p-6 bg-white/5 rounded-2xl border border-dashed border-white/10 text-center flex flex-col items-center justify-center h-full">
-                      <QrCode className="w-8 h-8 text-slate-700 mb-2 animate-pulse" />
-                      <span className="text-xs text-slate-500 font-bold">{t('auto_qr_not_generated', 'Automatic QR code not generated.')}</span>
-                    </div>
-                  )}
+                  {(() => {
+                    const rawQr = String(tx.admin_payment_qr || tx.adminPaymentQr || '').trim();
+                    const qrSrc = rawQr && !rawQr.startsWith('blob:') ? cleanMediaUrl(rawQr) : '';
+                    if (qrSrc && !qrLoadError) {
+                      return (
+                        <div
+                          className="p-4 bg-slate-950 rounded-2xl border border-white/10 flex flex-col items-center justify-center cursor-pointer group hover:border-cyan-500/40 transition-colors"
+                          onClick={() => {
+                            setViewerSrc(qrSrc);
+                            setIsViewerOpen(true);
+                          }}
+                        >
+                          <span className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mb-2">{t('scan_qr_to_transfer', 'Scan QR to Transfer')}</span>
+                          <img
+                            src={qrSrc}
+                            alt="Payment QR"
+                            className="max-h-[180px] max-w-full rounded-lg object-contain bg-white p-1"
+                            referrerPolicy="no-referrer"
+                            onError={() => setQrLoadError(true)}
+                          />
+                          <span className="text-[10px] text-cyan-400/80 font-medium mt-2 group-hover:text-cyan-300">
+                            বড় করে দেখতে ট্যাপ করুন
+                          </span>
+                        </div>
+                      );
+                    }
+                    if (rawQr) {
+                      return (
+                        <div className="p-5 bg-amber-500/5 rounded-2xl border border-dashed border-amber-500/30 text-center flex flex-col items-center justify-center h-full gap-2">
+                          <AlertTriangle className="w-7 h-7 text-amber-400" />
+                          <span className="text-xs text-amber-200 font-semibold leading-relaxed">
+                            অপারেটরের দেওয়া ছবিটি লোড করা যায়নি। পাশের অ্যাকাউন্ট নম্বর ব্যবহার করুন অথবা অপারেটরের সাথে চ্যাটে যোগাযোগ করুন।
+                          </span>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="p-6 bg-white/5 rounded-2xl border border-dashed border-white/10 text-center flex flex-col items-center justify-center h-full">
+                        <QrCode className="w-8 h-8 text-slate-700 mb-2 animate-pulse" />
+                        <span className="text-xs text-slate-500 font-bold">{t('auto_qr_not_generated', 'Automatic QR code not generated.')}</span>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -1037,31 +1074,48 @@ export default function WaitingPage() {
                  </div>
               </div>
 
-              {tx.adminProof || tx.admin_proof ? (
-                <div className="space-y-3">
-                  <p className="text-xs font-bold text-slate-500 uppercase tracking-widest text-center">Payment Receipt</p>
-                  <div 
-                    className="aspect-video rounded-2xl bg-black/40 border border-white/5 overflow-hidden relative group cursor-pointer"
-                    onClick={() => {
-                      setViewerSrc(tx.adminProof || tx.admin_proof);
-                      setIsViewerOpen(true);
-                    }}
-                  >
-                    <img 
-                      src={tx.adminProof || tx.admin_proof} 
-                      alt="Admin Proof" 
-                      className="w-full h-full object-cover" 
-                      referrerPolicy="no-referrer" 
-                    />
-                    <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                      <div className="flex flex-col items-center gap-2">
-                        <Eye className="w-10 h-10 text-white" />
-                        <p className="text-sm font-bold text-white uppercase tracking-widest">Enlarge Proof</p>
+              {(() => {
+                const rawAdminProof = String(tx.adminProof || tx.admin_proof || '').trim();
+                const adminProofSrc =
+                  rawAdminProof && !rawAdminProof.startsWith('blob:')
+                    ? cleanMediaUrl(rawAdminProof)
+                    : '';
+                if (!rawAdminProof) return null;
+                if (adminProofSrc && !adminProofError) {
+                  return (
+                    <div className="space-y-3">
+                      <p className="text-xs font-bold text-slate-500 uppercase tracking-widest text-center">Payment Receipt</p>
+                      <div
+                        className="aspect-video rounded-2xl bg-black/40 border border-white/5 overflow-hidden relative group cursor-pointer"
+                        onClick={() => {
+                          setViewerSrc(adminProofSrc);
+                          setIsViewerOpen(true);
+                        }}
+                      >
+                        <img
+                          src={adminProofSrc}
+                          alt="Admin Proof"
+                          className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                          onError={() => setAdminProofError(true)}
+                        />
+                        <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                          <div className="flex flex-col items-center gap-2">
+                            <Eye className="w-10 h-10 text-white" />
+                            <p className="text-sm font-bold text-white uppercase tracking-widest">Enlarge Proof</p>
+                          </div>
+                        </div>
                       </div>
                     </div>
+                  );
+                }
+                return (
+                  <div className="p-4 rounded-2xl bg-amber-500/5 border border-dashed border-amber-500/30 flex items-center justify-center gap-2 text-amber-200 text-xs font-semibold text-center">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>পেমেন্ট প্রুফ ছবিটি লোড করা যায়নি। প্রয়োজনে অপারেটরের সাথে চ্যাটে যোগাযোগ করুন।</span>
                   </div>
-                </div>
-              ) : null}
+                );
+              })()}
 
               <div className="flex flex-col gap-3">
                 <Button 

@@ -1098,6 +1098,76 @@ export const supabaseService = {
   },
 
   async uploadFile(file: File): Promise<string> {
+    const ext = (file.name || '').split('.').pop()?.toLowerCase() || '';
+    const isImage =
+      String(file.type || '').startsWith('image/') ||
+      ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext);
+
+    const readAsDataUrl = (blob: Blob): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read image file'));
+        reader.readAsDataURL(blob);
+      });
+
+    const compressImageToDataUrl = async (imgFile: File): Promise<string> => {
+      // Keep small images and GIFs lossless so QR codes stay razor sharp
+      if (imgFile.size <= 350 * 1024 || (ext === 'gif' && imgFile.size <= 2 * 1024 * 1024)) {
+        return readAsDataUrl(imgFile);
+      }
+
+      try {
+        const objectUrl = URL.createObjectURL(imgFile);
+        try {
+          const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error('Failed to decode image'));
+            el.src = objectUrl;
+          });
+
+          const maxDim = 1400;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            const scale = maxDim / Math.max(width, height);
+            width = Math.max(1, Math.round(width * scale));
+            height = Math.max(1, Math.round(height * scale));
+          }
+
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return readAsDataUrl(imgFile);
+
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+
+          let dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+          if (dataUrl.length > 900 * 1024) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+          }
+          return dataUrl;
+        } finally {
+          URL.revokeObjectURL(objectUrl);
+        }
+      } catch (compressErr) {
+        console.warn('Image compression fallback to raw Data URL:', compressErr);
+        if (imgFile.size < 3 * 1024 * 1024) {
+          return readAsDataUrl(imgFile);
+        }
+        throw new Error('Image is too large. Please upload a smaller image (under 3MB).');
+      }
+    };
+
+    // Always store images as portable data URLs so they work reliably across Vercel, AI Studio preview, and mobile PWAs
+    // (Local /uploads/... disk files are ephemeral and fail when opened on another host or after restart)
+    if (isImage) {
+      return await compressImageToDataUrl(file);
+    }
+
     const formData = new FormData();
     formData.append('file', file);
     
@@ -1119,17 +1189,10 @@ export const supabaseService = {
       throw new Error('No URL returned from server');
     } catch (err: any) {
       console.warn('Failed to upload file via server API. Checking fallback...', err);
-      // Only fallback to base64 for small files (under 3MB) like proof screenshot images
       if (file.size < 3 * 1024 * 1024) {
-        console.log('Falling back to local Base64 encoding since file is small...');
-        return new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result as string);
-          reader.onerror = reject;
-          reader.readAsDataURL(file);
-        });
+        return readAsDataUrl(file);
       } else {
-        throw new Error(`File is too large (${(file.size / (1024 * 1024)).toFixed(1)}MB) to fallback to Base64 (max limit 3MB). Direct upload failed: ${err.message}`);
+        throw new Error(`File is too large (${(file.size / (1024 * 1024)).toFixed(1)}MB). Direct upload failed: ${err.message}`);
       }
     }
   },
@@ -1398,14 +1461,20 @@ export const supabaseService = {
     debitTc: number;
     hasLedger: boolean;
   }> {
-    const { data: opRow } = await (supabase as any)
+    const { data: opRow, error: opErr } = await (supabase as any)
       .from('sub_admins')
-      .select('id, wallet_balance, vnd_balance, balance_type')
+      .select('*')
       .eq('id', operatorId)
       .maybeSingle();
 
-    const opCurr = String(opRow?.balance_type || 'USD').toUpperCase();
-    const profileBalance = Number(opRow?.wallet_balance ?? opRow?.vnd_balance ?? 0);
+    if (opErr) {
+      console.warn('[getOperatorLedgerBalance] sub_admins query error:', opErr.message || opErr);
+    }
+
+    const opCurr = String(opRow?.balance_type || opRow?.balanceType || 'USD').toUpperCase();
+    const profileBalance = Number(
+      opRow?.wallet_balance ?? opRow?.walletBalance ?? opRow?.vnd_balance ?? opRow?.vndBalance ?? 0
+    );
     const safeProfileBal = Number.isFinite(profileBalance) ? profileBalance : 0;
 
     let rates: Record<string, number> = { ...DEFAULT_USD_RATES, ...(usdRatesOverride || {}) };
@@ -1435,10 +1504,14 @@ export const supabaseService = {
     let debitTc = 0;
 
     try {
-      const { data: ledgerRows } = await (supabase as any)
+      const { data: ledgerRows, error: ledgerErr } = await (supabase as any)
         .from('sub_admin_wallet_transactions')
-        .select('type, amount, currency')
-        .eq('sub_admin_id', !isNaN(Number(operatorId)) ? Number(operatorId) : operatorId);
+        .select('*')
+        .eq('sub_admin_id', !isNaN(Number(operatorId)) && String(operatorId).trim() !== '' ? Number(operatorId) : operatorId);
+
+      if (ledgerErr) {
+        console.warn('[getOperatorLedgerBalance] ledger query error:', ledgerErr.message || ledgerErr);
+      }
 
       if (Array.isArray(ledgerRows) && ledgerRows.length > 0) {
         hasLedger = true;
@@ -1527,11 +1600,15 @@ export const supabaseService = {
     // (Exclude withdraw/exchange since those credit the operator's wallet instead of deducting it)
     let reservedBalance = 0;
     try {
-      const { data: activeOrders } = await (supabase as any)
+      const { data: activeOrders, error: activeErr } = await (supabase as any)
         .from('transactions')
-        .select('id, type, amount, source_amount, usd_amount, currency, source_currency, status')
+        .select('*')
         .eq('assigned_sub_admin_id', operatorId)
         .in('status', ['accepted', 'waiting_payment_info', 'waiting_user_payment', 'processing', 'waiting_confirmation']);
+
+      if (activeErr) {
+        console.warn('[checkOperatorAvailableBalance] activeOrders query error:', activeErr.message || activeErr);
+      }
 
       for (const row of activeOrders || []) {
         if (String(row.id) === String(tx?.id)) continue;
@@ -1841,11 +1918,14 @@ export const supabaseService = {
   async claimOrder(orderId: string, operatorId: string, usdRates?: Record<string, number>) {
     try {
       // Check if operator account is locked / suspended or beyond -500 TC limit
-      const { data: opCheck } = await (supabase as any)
+      const { data: opCheck, error: opCheckErr } = await (supabase as any)
         .from('sub_admins')
-        .select('id, status, wallet_balance, balance_type, vnd_balance')
+        .select('*')
         .eq('id', operatorId)
         .maybeSingle();
+      if (opCheckErr) {
+        console.warn('[claimOrder] sub_admins query error:', opCheckErr.message || opCheckErr);
+      }
       if (opCheck) {
         if (String(opCheck.status || '').toLowerCase() !== 'active') {
           return {
@@ -1854,14 +1934,10 @@ export const supabaseService = {
             message: 'আপনার অ্যাকাউন্ট লক/সাসপেন্ড আছে। অ্যাডমিনের সাথে যোগাযোগ করে রিফিল ও আনলক করুন।',
           };
         }
-        const opCurr = String(opCheck.balance_type || 'USD').toUpperCase();
-        const opRawBal = Number(opCheck.wallet_balance ?? opCheck.vnd_balance ?? 0);
-        const opBalTc =
-          opCurr === 'USD' || opCurr === 'TC' || opCurr === 'USDT'
-            ? opRawBal
-            : convertViaUsd(opRawBal, opCurr, 'USD', usdRates || DEFAULT_USD_RATES);
+        const ledger = await this.getOperatorLedgerBalance(operatorId, usdRates);
+        const opBalTc = ledger.balanceTc;
         if (opBalTc < OPERATOR_MAX_MINUS_BALANCE_TC) {
-          await this.checkAndLockOperatorMinusLimit(operatorId, opRawBal, opCurr, usdRates || DEFAULT_USD_RATES);
+          await this.checkAndLockOperatorMinusLimit(operatorId, ledger.totalBalance, ledger.opCurr, usdRates || DEFAULT_USD_RATES);
           return {
             success: false,
             code: 'MINUS_LIMIT_LOCKED',

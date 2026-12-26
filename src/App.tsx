@@ -6,6 +6,8 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { Toaster } from '@/components/ui/sonner';
 import SessionRequestDialog from './components/SessionRequestDialog';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { KycRequiredGate } from './components/KycRequiredGate';
+import { AccountVisitTracker } from './components/AccountVisitTracker';
 import { hydrateOperatorSession } from './lib/operatorSession';
 import Landing from './pages/Landing';
 
@@ -57,6 +59,7 @@ const AdminWithdraw = lazyWithRetry(() => import('./pages/admin/AdminWithdraw'))
 const AdminExchange = lazyWithRetry(() => import('./pages/admin/AdminExchange'));
 const AdminRecharge = lazyWithRetry(() => import('./pages/admin/AdminRecharge'));
 const AdminUsers = lazyWithRetry(() => import('./pages/admin/AdminUsers'));
+const AdminVisitors = lazyWithRetry(() => import('./pages/admin/AdminVisitors'));
 const AdminRates = lazyWithRetry(() => import('./pages/admin/AdminRates'));
 const AdminNotifications = lazyWithRetry(() => import('./pages/admin/AdminNotifications'));
 const AdminMessages = lazyWithRetry(() => import('./pages/admin/AdminMessages'));
@@ -195,6 +198,7 @@ export default function App() {
         <AuthProvider>
           <div className="min-h-screen bg-slate-950 text-white selection:bg-blue-500/30">
             <SessionRequestDialog />
+            <AccountVisitTracker />
             <OfflineIndicator />
             <SystemMaintenanceGate>
               <Suspense fallback={<RouteLoader />}>
@@ -207,20 +211,20 @@ export default function App() {
                 
                 <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
                   <Route path="/dashboard" element={<Dashboard />} />
-                  <Route path="/wallet" element={<Wallet />} />
-                  <Route path="/exchange" element={<ExchangeMoney />} />
-                  <Route path="/send" element={<SendMoney />} />
-                  <Route path="/cash-in" element={<CashIn />} />
+                  <Route path="/wallet" element={<KycRequiredGate><Wallet /></KycRequiredGate>} />
+                  <Route path="/exchange" element={<KycRequiredGate><ExchangeMoney /></KycRequiredGate>} />
+                  <Route path="/send" element={<KycRequiredGate><SendMoney /></KycRequiredGate>} />
+                  <Route path="/cash-in" element={<KycRequiredGate><CashIn /></KycRequiredGate>} />
                   <Route path="/rates" element={<ExchangeRates />} />
                   <Route path="/messages" element={<Messages />} />
                   <Route path="/notifications" element={<Notifications />} />
                   <Route path="/profile" element={<Profile />} />
                   <Route path="/settings" element={<Settings />} />
-                  <Route path="/referrals" element={<Referrals />} />
-                  <Route path="/recharge" element={<Recharge />} />
-                  <Route path="/add-money" element={<AddMoney />} />
-                  <Route path="/appeal/:txId" element={<Appeal />} />
-                  <Route path="/waiting/:txId" element={<WaitingPage />} />
+                  <Route path="/referrals" element={<KycRequiredGate><Referrals /></KycRequiredGate>} />
+                  <Route path="/recharge" element={<KycRequiredGate><Recharge /></KycRequiredGate>} />
+                  <Route path="/add-money" element={<KycRequiredGate><AddMoney /></KycRequiredGate>} />
+                  <Route path="/appeal/:txId" element={<KycRequiredGate><Appeal /></KycRequiredGate>} />
+                  <Route path="/waiting/:txId" element={<KycRequiredGate><WaitingPage /></KycRequiredGate>} />
                 </Route>
                 
                 <Route path="/admin-dashboard" element={<ProtectedRoute adminOnly><AdminLayout /></ProtectedRoute>}>
@@ -233,6 +237,7 @@ export default function App() {
                   <Route path="sub-admins" element={<AdminSubAdmins />} />
                   <Route path="sub-admin-logs" element={<AdminSubAdminLogs />} />
                   <Route path="users" element={<AdminUsers />} />
+                  <Route path="visitors" element={<AdminVisitors />} />
                   <Route path="rates" element={<AdminRates />} />
                   <Route path="notifications" element={<AdminNotifications />} />
                   <Route path="messages" element={<AdminMessages />} />

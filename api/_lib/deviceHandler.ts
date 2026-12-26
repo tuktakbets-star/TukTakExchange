@@ -33,7 +33,177 @@ const ALLOWED_ACTIONS = new Set([
   "block",
   "unblock",
   "remove",
+  "record_visit",
+  "record_guest_visit",
+  "list_visitors",
 ]);
+
+const VISITOR_REGISTRY_KEY = "site_account_visitors";
+const GUEST_VISITOR_REGISTRY_KEY = "site_guest_visitors";
+const MAX_STORED_VISITORS = 500;
+const ADMIN_EMAILS = new Set([
+  "tuktakbets@gmail.com",
+  "shohagrana284650@gmail.com",
+  "shohagrana28465@gmail.com",
+  "shohagrana84650@gmail.com",
+  "shohagrana4650@gmail.com",
+  "shohagrana650@gmail.com",
+  "shohagrana60@gmail.com",
+]);
+
+interface StoredVisitorRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  avatarUrl?: string;
+  provider: string;
+  providers: string[];
+  isGoogle: boolean;
+  firstVisitAt: string;
+  lastVisitAt: string;
+  lastSignInAt?: string;
+  createdAt?: string;
+  visitCount: number;
+  lastPath: string;
+  ip: string;
+  deviceLabel: string;
+}
+
+async function readVisitorRegistry(supabase: any): Promise<StoredVisitorRecord[]> {
+  const { data, error } = await supabase
+    .from("admin_settings")
+    .select("value")
+    .eq("key", VISITOR_REGISTRY_KEY)
+    .maybeSingle();
+  if (error || !data?.value) return [];
+  const raw = Array.isArray(data.value?.visitors) ? data.value.visitors : [];
+  return raw.filter((item: any) => item && typeof item.uid === "string");
+}
+
+async function writeVisitorRegistry(supabase: any, visitors: StoredVisitorRecord[]): Promise<boolean> {
+  const trimmed = visitors
+    .slice()
+    .sort((a, b) => new Date(b.lastVisitAt || 0).getTime() - new Date(a.lastVisitAt || 0).getTime())
+    .slice(0, MAX_STORED_VISITORS);
+  const payload = { visitors: trimmed, updatedAt: new Date().toISOString() };
+  const { data: existing } = await supabase
+    .from("admin_settings")
+    .select("id")
+    .eq("key", VISITOR_REGISTRY_KEY)
+    .maybeSingle();
+
+  if (existing?.id) {
+    const { error } = await supabase
+      .from("admin_settings")
+      .update({ value: payload, updated_at: new Date().toISOString() })
+      .eq("id", existing.id);
+    return !error;
+  }
+
+  const { error } = await supabase
+    .from("admin_settings")
+    .insert({ key: VISITOR_REGISTRY_KEY, value: payload, updated_at: new Date().toISOString() });
+  return !error;
+}
+
+interface StoredGuestVisitorRecord {
+  visitorId: string;
+  ip: string;
+  country?: string;
+  city?: string;
+  deviceLabel: string;
+  isMobile: boolean;
+  referrer: string;
+  firstVisitAt: string;
+  lastVisitAt: string;
+  visitCount: number;
+  lastPath: string;
+}
+
+async function readGuestVisitorRegistry(supabase: any): Promise<StoredGuestVisitorRecord[]> {
+  const { data, error } = await supabase
+    .from("admin_settings")
+    .select("value")
+    .eq("key", GUEST_VISITOR_REGISTRY_KEY)
+    .maybeSingle();
+  if (error || !data?.value) return [];
+  const raw = Array.isArray(data.value?.visitors) ? data.value.visitors : [];
+  return raw.filter((item: any) => item && typeof item.visitorId === "string");
+}
+
+async function writeGuestVisitorRegistry(supabase: any, visitors: StoredGuestVisitorRecord[]): Promise<boolean> {
+  const trimmed = visitors
+    .slice()
+    .sort((a, b) => new Date(b.lastVisitAt || 0).getTime() - new Date(a.lastVisitAt || 0).getTime())
+    .slice(0, MAX_STORED_VISITORS);
+  const payload = { visitors: trimmed, updatedAt: new Date().toISOString() };
+  const { data: existing } = await supabase
+    .from("admin_settings")
+    .select("id")
+    .eq("key", GUEST_VISITOR_REGISTRY_KEY)
+    .maybeSingle();
+
+  if (existing?.id) {
+    const { error } = await supabase
+      .from("admin_settings")
+      .update({ value: payload, updated_at: new Date().toISOString() })
+      .eq("id", existing.id);
+    return !error;
+  }
+
+  const { error } = await supabase
+    .from("admin_settings")
+    .insert({ key: GUEST_VISITOR_REGISTRY_KEY, value: payload, updated_at: new Date().toISOString() });
+  return !error;
+}
+
+function extractGeoFromHeaders(req: any): { country: string; city: string } {
+  const rawCountry = String(
+    req.headers?.["x-vercel-ip-country"] || req.headers?.["cf-ipcountry"] || ""
+  ).trim();
+  const rawCity = String(req.headers?.["x-vercel-ip-city"] || "").trim();
+  let city = rawCity;
+  try {
+    if (rawCity) city = decodeURIComponent(rawCity);
+  } catch {}
+  return {
+    country: sanitizeStr(rawCountry, 16).toUpperCase(),
+    city: sanitizeStr(city, 64),
+  };
+}
+
+function extractReferrerHost(rawRef: unknown): string {
+  const s = sanitizeStr(rawRef, 300);
+  if (!s) return "Direct";
+  try {
+    const u = new URL(s);
+    return sanitizeStr(u.hostname.replace(/^www\./i, ""), 80) || "Direct";
+  } catch {
+    return "Direct";
+  }
+}
+
+function extractUserProviders(authUser: any): { provider: string; providers: string[]; isGoogle: boolean } {
+  const providerSet = new Set<string>();
+  const primary = sanitizeStr(authUser?.app_metadata?.provider, 32).toLowerCase();
+  if (primary) providerSet.add(primary);
+  if (Array.isArray(authUser?.app_metadata?.providers)) {
+    for (const p of authUser.app_metadata.providers) {
+      const clean = sanitizeStr(p, 32).toLowerCase();
+      if (clean) providerSet.add(clean);
+    }
+  }
+  if (Array.isArray(authUser?.identities)) {
+    for (const id of authUser.identities) {
+      const clean = sanitizeStr(id?.provider, 32).toLowerCase();
+      if (clean) providerSet.add(clean);
+    }
+  }
+  const providers = Array.from(providerSet);
+  const isGoogle = providers.includes("google");
+  const provider = isGoogle ? "google" : primary || providers[0] || "email";
+  return { provider, providers, isGoogle };
+}
 
 function getEnv(name: string): string {
   return process.env[name] || "";
@@ -177,11 +347,211 @@ export async function handleDeviceRequest(req: any, res: any) {
     const clientIp = extractClientIp(req);
     const nowIso = new Date().toISOString();
 
-    if (scope !== "user" && scope !== "operator") {
-      return res.status(400).json({ ok: false, error: "Invalid scope" });
-    }
     if (!ALLOWED_ACTIONS.has(action)) {
       return res.status(400).json({ ok: false, error: "Invalid action" });
+    }
+
+    // Anonymous / Unknown Visitor Tracking (records non-logged-in visitors without personal email/identity)
+    if (action === "record_guest_visit") {
+      const visitorId = sanitizeDeviceId(body.deviceId || body.visitorId || req.headers?.["x-device-id"]);
+      if (!visitorId) {
+        return res.status(400).json({ ok: false, error: "Missing visitorId" });
+      }
+      const ua = String(req.headers?.["user-agent"] || "");
+      // Skip common automated health checks / bots so real human visits stay clear
+      if (/bot|crawler|spider|headless|uptime|pingdom|curl|wget/i.test(ua)) {
+        return res.status(200).json({ ok: true, skipped: "bot" });
+      }
+
+      const lastPath = sanitizeStr(body.path || "/", 120) || "/";
+      const deviceLabel = sanitizeStr(body.deviceLabel || "Browser", 80) || "Browser";
+      const isMobile = Boolean(body.isMobile);
+      const referrer = extractReferrerHost(body.referrer);
+      const { country, city } = extractGeoFromHeaders(req);
+
+      const guests = await readGuestVisitorRegistry(supabase);
+      const idx = guests.findIndex((g) => g.visitorId === visitorId);
+      const prev = idx >= 0 ? guests[idx] : undefined;
+
+      const nextGuest: StoredGuestVisitorRecord = {
+        visitorId,
+        ip: clientIp,
+        country: country || prev?.country || "",
+        city: city || prev?.city || "",
+        deviceLabel: deviceLabel || prev?.deviceLabel || "Browser",
+        isMobile: isMobile || Boolean(prev?.isMobile),
+        referrer: prev?.referrer && prev.referrer !== "Direct" ? prev.referrer : referrer,
+        firstVisitAt: prev?.firstVisitAt || nowIso,
+        lastVisitAt: nowIso,
+        visitCount: (prev?.visitCount || 0) + 1,
+        lastPath,
+      };
+
+      const nextGuests =
+        idx >= 0
+          ? guests.map((g, i) => (i === idx ? nextGuest : g))
+          : [nextGuest, ...guests];
+
+      await writeGuestVisitorRegistry(supabase, nextGuests);
+      return res.status(200).json({ ok: true, recorded: true });
+    }
+
+    // Account Visitor Tracking (records authenticated Google / Email account visits)
+    if (action === "record_visit") {
+      const authHeader = String(req.headers?.authorization || "");
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (!token) {
+        return res.status(401).json({ ok: false, error: "Authentication required" });
+      }
+      const { data: authData, error: authErr } = await supabase.auth.getUser(token);
+      const authUser = authData?.user;
+      if (authErr || !authUser?.id) {
+        return res.status(401).json({ ok: false, error: "Invalid session token" });
+      }
+
+      const { provider, providers, isGoogle } = extractUserProviders(authUser);
+      const email = sanitizeStr(authUser.email, 160);
+      const displayName = sanitizeStr(
+        authUser.user_metadata?.full_name ||
+          authUser.user_metadata?.name ||
+          (email ? email.split("@")[0] : "User"),
+        100
+      );
+      const avatarUrl = sanitizeStr(
+        authUser.user_metadata?.avatar_url || authUser.user_metadata?.picture || "",
+        400
+      );
+      const safeAvatar = avatarUrl.startsWith("http") ? avatarUrl : "";
+      const lastPath = sanitizeStr(body.path || "/", 120) || "/";
+      const deviceLabel = sanitizeStr(body.deviceLabel || "Browser", 80) || "Browser";
+
+      const visitors = await readVisitorRegistry(supabase);
+      const idx = visitors.findIndex((v) => v.uid === authUser.id);
+      const prev = idx >= 0 ? visitors[idx] : undefined;
+
+      const nextVisitor: StoredVisitorRecord = {
+        uid: authUser.id,
+        email: email || prev?.email || "",
+        displayName: displayName || prev?.displayName || "User",
+        avatarUrl: safeAvatar || prev?.avatarUrl || "",
+        provider,
+        providers: Array.from(new Set([...(prev?.providers || []), ...providers])),
+        isGoogle: Boolean(isGoogle || prev?.isGoogle),
+        firstVisitAt: prev?.firstVisitAt || nowIso,
+        lastVisitAt: nowIso,
+        lastSignInAt: authUser.last_sign_in_at || prev?.lastSignInAt || nowIso,
+        createdAt: authUser.created_at || prev?.createdAt || nowIso,
+        visitCount: (prev?.visitCount || 0) + 1,
+        lastPath,
+        ip: clientIp,
+        deviceLabel,
+      };
+
+      const nextVisitors =
+        idx >= 0
+          ? visitors.map((v, i) => (i === idx ? nextVisitor : v))
+          : [nextVisitor, ...visitors];
+
+      await writeVisitorRegistry(supabase, nextVisitors);
+      return res.status(200).json({ ok: true, recorded: true });
+    }
+
+    // Admin-only Visitor List (merges live visitor log with Supabase Auth users so past Google accounts show too)
+    if (action === "list_visitors") {
+      const authHeader = String(req.headers?.authorization || "");
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (!token) {
+        return res.status(401).json({ ok: false, error: "Authentication required" });
+      }
+      const { data: authData, error: authErr } = await supabase.auth.getUser(token);
+      const caller = authData?.user;
+      if (authErr || !caller?.id) {
+        return res.status(401).json({ ok: false, error: "Invalid session token" });
+      }
+      let isAdminCaller = ADMIN_EMAILS.has(String(caller.email || "").toLowerCase());
+      if (!isAdminCaller) {
+        const { data: callerRow } = await supabase
+          .from("users")
+          .select("role")
+          .eq("uid", caller.id)
+          .maybeSingle();
+        isAdminCaller = callerRow?.role === "admin";
+      }
+      if (!isAdminCaller) {
+        return res.status(403).json({ ok: false, error: "Forbidden: Admin access required" });
+      }
+
+      const storedVisitors = await readVisitorRegistry(supabase);
+      const byUid = new Map<string, StoredVisitorRecord>();
+      for (const v of storedVisitors) {
+        byUid.set(v.uid, v);
+      }
+
+      // Also enrich from Supabase Auth users so previous Google/Email logins appear immediately
+      try {
+        const { data: listData } = await supabase.auth.admin.listUsers({ page: 1, perPage: 300 });
+        for (const u of listData?.users || []) {
+          if (!u?.id) continue;
+          const { provider, providers, isGoogle } = extractUserProviders(u);
+          const existingRec = byUid.get(u.id);
+          const email = sanitizeStr(u.email, 160);
+          const displayName = sanitizeStr(
+            u.user_metadata?.full_name || u.user_metadata?.name || (email ? email.split("@")[0] : "User"),
+            100
+          );
+          const rawAvatar = sanitizeStr(
+            u.user_metadata?.avatar_url || u.user_metadata?.picture || "",
+            400
+          );
+          const safeAvatar = rawAvatar.startsWith("http") ? rawAvatar : "";
+
+          if (existingRec) {
+            byUid.set(u.id, {
+              ...existingRec,
+              email: existingRec.email || email,
+              displayName: existingRec.displayName || displayName,
+              avatarUrl: existingRec.avatarUrl || safeAvatar,
+              provider: isGoogle ? "google" : existingRec.provider || provider,
+              providers: Array.from(new Set([...(existingRec.providers || []), ...providers])),
+              isGoogle: Boolean(existingRec.isGoogle || isGoogle),
+              lastSignInAt: u.last_sign_in_at || existingRec.lastSignInAt,
+              createdAt: u.created_at || existingRec.createdAt,
+            });
+          } else {
+            byUid.set(u.id, {
+              uid: u.id,
+              email,
+              displayName,
+              avatarUrl: safeAvatar,
+              provider,
+              providers,
+              isGoogle,
+              firstVisitAt: u.created_at || nowIso,
+              lastVisitAt: u.last_sign_in_at || u.created_at || nowIso,
+              lastSignInAt: u.last_sign_in_at || u.created_at || undefined,
+              createdAt: u.created_at || undefined,
+              visitCount: 1,
+              lastPath: "/dashboard",
+              ip: "—",
+              deviceLabel: "Previous login",
+            });
+          }
+        }
+      } catch (listErr: any) {
+        console.warn("[list_visitors] auth.admin.listUsers skipped:", listErr?.message || listErr);
+      }
+
+      const visitors = Array.from(byUid.values()).sort(
+        (a, b) => new Date(b.lastVisitAt || 0).getTime() - new Date(a.lastVisitAt || 0).getTime()
+      );
+      const guestVisitors = (await readGuestVisitorRegistry(supabase)).sort(
+        (a, b) => new Date(b.lastVisitAt || 0).getTime() - new Date(a.lastVisitAt || 0).getTime()
+      );
+      return res.status(200).json({ ok: true, visitors, guestVisitors });
+    }
+
+    if (scope !== "user" && scope !== "operator") {
+      return res.status(400).json({ ok: false, error: "Invalid scope" });
     }
     if (!deviceId) {
       return res.status(400).json({ ok: false, error: "Missing deviceId" });

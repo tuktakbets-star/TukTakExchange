@@ -153,7 +153,24 @@ async function startServer() {
         return res.status(400).json({ error: "Unsupported file type. Only JPG, PNG, WebP, GIF, MP4, WebM, MOV allowed." });
       }
       
-      // Use clean unique name
+      const IMAGE_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif"]);
+      const mimeByExt: Record<string, string> = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+      };
+
+      // Return portable base64 data URLs for images <= 3MB so they work across Vercel, preview, and restarts
+      if (IMAGE_EXTS.has(fileExt) && file.data && Buffer.isBuffer(file.data) && file.data.length <= 3 * 1024 * 1024) {
+        const mime = mimeByExt[fileExt] || file.mimetype || "image/jpeg";
+        const dataUrl = `data:${mime};base64,${file.data.toString("base64")}`;
+        console.log(`[Image Uploaded as Data URL] Name: ${file.name} -> Size: ${file.data.length} bytes`);
+        return res.json({ url: dataUrl });
+      }
+
+      // Use clean unique name for videos or larger files
       const uniqueName = `${Date.now()}-${Math.random().toString(36).substring(2, 11)}${fileExt}`;
       const uploadPath = path.join(uploadsDir, uniqueName);
       if (!uploadPath.startsWith(uploadsDir + path.sep)) {
@@ -2530,16 +2547,6 @@ async function startServer() {
     }
   }
 
-  // Start Multi-Location Auto-Backup & Pre-Crash Recovery Engine
-  void vaultEngine.init(supabase, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID);
-
-  // Start Polling in background (Only if NOT on Vercel)
-  if (!process.env.VERCEL) {
-    pollUpdates();
-  } else {
-    log("⚠️ Vercel detected: Polling Disabled. Set up a Webhook at /api/telegram-webhook to handle updates.");
-  }
-
   // Serve Frontend
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
@@ -2585,7 +2592,20 @@ async function startServer() {
     });
   }
 
-  const server = app.listen(PORT, "0.0.0.0", () => console.log(`🚀 Server on port ${PORT}`));
+  const server = app.listen(PORT, "0.0.0.0", () => {
+    console.log(`🚀 Server on port ${PORT}`);
+    setTimeout(() => {
+      // Start Multi-Location Auto-Backup & Pre-Crash Recovery Engine after port 3000 is ready
+      void vaultEngine.init(supabase, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID);
+
+      // Start Polling in background (Only if NOT on Vercel)
+      if (!process.env.VERCEL) {
+        pollUpdates();
+      } else {
+        log("⚠️ Vercel detected: Polling Disabled. Set up a Webhook at /api/telegram-webhook to handle updates.");
+      }
+    }, 1500).unref();
+  });
 
   // Graceful Pre-Crash & Shutdown Emergency Snapshot Hooks
   let shuttingDown = false;

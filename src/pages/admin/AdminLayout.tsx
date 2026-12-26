@@ -23,6 +23,7 @@ import {
   ShieldAlert,
   History,
   BellRing,
+  Globe,
   Settings as SettingsIcon
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -214,6 +215,7 @@ export default function AdminLayout() {
     { id: 'sub-admins', label: 'Sub Admins', icon: ShieldCheck, path: '/admin-dashboard/sub-admins' },
     { id: 'sub-admin-logs', label: 'Operator Logs', icon: History, path: '/admin-dashboard/sub-admin-logs' },
     { id: 'users', label: t('users'), icon: Users, path: '/admin-dashboard/users', badge: pendingKYCCount > 0 ? pendingKYCCount : null },
+    { id: 'visitors', label: 'Visitors', icon: Globe, path: '/admin-dashboard/visitors' },
     { id: 'rates', label: t('rates'), icon: TrendingUp, path: '/admin-dashboard/rates' },
     { id: 'notifications', label: t('notifications'), icon: Bell, path: '/admin-dashboard/notifications', badge: totalPendingOrders > 0 ? totalPendingOrders : null },
     { id: 'messages', label: t('messages'), icon: MessageSquare, path: '/admin-dashboard/messages' },

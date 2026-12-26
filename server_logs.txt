@@ -749,3 +749,26 @@
 [9:32:04 AM] [API Request] POST /api/devices
 [9:32:07 AM] [API Request] GET /api/system/status
 [9:32:10 AM] [API Request] GET /api/telegram-status
+[10:55:46 AM] 📡 Polling Engine Ready. Checking Mode...
+[10:55:51 AM] ⚠️ Telegram bot token rejected (Unauthorized). Polling paused — set valid TELEGRAM_BOT_TOKEN in Secrets.
+[10:56:21 AM] 🔍 Checking for abandoned orders (Before 2026-12-25T10:51:21.344Z)...
+[10:56:30 AM] [API Request] GET /api/system/status
+[10:56:51 AM] 🔍 Checking for abandoned orders (Before 2026-12-25T10:51:51.345Z)...
+[10:57:07 AM] [API Request] POST /api/admin-settings
+[11:03:47 AM] 📡 Polling Engine Ready. Checking Mode...
+[11:03:48 AM] ⚠️ Telegram bot token rejected (Unauthorized). Polling paused — set valid TELEGRAM_BOT_TOKEN in Secrets.
+[11:03:51 AM] [API Request] POST /api/devices
+[11:03:55 AM] [API Request] GET /api/system/status
+[11:03:58 AM] [API Request] GET /api/support-ring
+[11:04:08 AM] [API Request] POST /api/devices
+[11:04:08 AM] [API Request] POST /api/telegram-remind
+[11:04:13 AM] [API Request] GET /api/support-ring
+[11:04:18 AM] 🔍 Checking for abandoned orders (Before 2026-12-25T10:59:18.629Z)...
+[11:04:21 AM] [API Request] POST /api/devices
+[11:04:25 AM] [API Request] GET /api/system/status
+[11:04:28 AM] [API Request] GET /api/support-ring
+[11:04:38 AM] [API Request] POST /api/devices
+[11:04:43 AM] [API Request] GET /api/support-ring
+[11:04:48 AM] 🔍 Checking for abandoned orders (Before 2026-12-25T10:59:48.630Z)...
+[11:04:51 AM] [API Request] POST /api/devices
+[11:04:55 AM] [API Request] GET /api/system/status

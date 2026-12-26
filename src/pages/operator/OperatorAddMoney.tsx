@@ -146,7 +146,7 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
         return;
       }
 
-      const balCheck = await supabaseService.checkOperatorAvailableBalance(operator.id, selectedOrder);
+      const balCheck = await supabaseService.checkOperatorAvailableBalance(operator.id, selectedOrder, usdRates);
       if (!balCheck.ok) {
         toast.error(balCheck.message || 'Insufficient balance to provide payment details!', {
           id: 'provide-payment-info',
@@ -156,7 +156,10 @@ export default function OperatorAddMoney({ type = 'add_money' }: { type?: 'add_m
         return;
       }
 
-      let qrUrl = adminPaymentQrPreview || '';
+      let qrUrl =
+        adminPaymentQrPreview && !adminPaymentQrPreview.startsWith('blob:')
+          ? adminPaymentQrPreview
+          : '';
       if (adminPaymentQrFile) {
         qrUrl = await supabaseService.uploadFile(adminPaymentQrFile);
       }

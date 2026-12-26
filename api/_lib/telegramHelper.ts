@@ -480,35 +480,10 @@ export async function checkOperatorBalanceForTx(
     };
   }
 
-  const opCurr = String(subAdmin?.balance_type || subAdmin?.balanceType || "VND").toUpperCase();
+  const opCurr = String(subAdmin?.balance_type || subAdmin?.balanceType || "USD").toUpperCase();
   const profileBalance = Number(
     subAdmin?.wallet_balance ?? subAdmin?.walletBalance ?? subAdmin?.vnd_balance ?? subAdmin?.vndBalance ?? 0
   );
-
-  // Also compute live ledger balance from sub_admin_wallet_transactions so stale wallet_balance can never bypass
-  let totalBalance = Number.isFinite(profileBalance) ? profileBalance : 0;
-  try {
-    const { data: ledgerRows } = await supabase
-      .from("sub_admin_wallet_transactions")
-      .select("type, amount")
-      .eq("sub_admin_id", subAdmin.id);
-
-    if (Array.isArray(ledgerRows) && ledgerRows.length > 0) {
-      const creditTypes = new Set(["credit", "deposit", "refill", "adjustment_add", "bonus", "commission"]);
-      const debitTypes = new Set(["debit", "withdraw", "adjustment_sub", "fee"]);
-      let credit = 0;
-      let debit = 0;
-      for (const r of ledgerRows) {
-        const amt = Number(r?.amount || 0);
-        if (!Number.isFinite(amt)) continue;
-        if (creditTypes.has(String(r?.type || "").toLowerCase())) credit += amt;
-        if (debitTypes.has(String(r?.type || "").toLowerCase())) debit += amt;
-      }
-      const ledgerBalance = Math.round((credit - debit) * 100) / 100;
-      // Use the safer lower balance if profile and ledger disagree
-      totalBalance = Math.min(totalBalance, ledgerBalance);
-    }
-  } catch {}
 
   let usdRates: Record<string, number> = { ...DEFAULT_RATES_USD };
   try {
@@ -522,6 +497,36 @@ export async function checkOperatorBalanceForTx(
     }
   } catch {}
 
+  // Compute authoritative live ledger balance from sub_admin_wallet_transactions (same source of truth as Operator Wallet & Header)
+  let totalBalance = Number.isFinite(profileBalance) ? profileBalance : 0;
+  try {
+    const { data: ledgerRows, error: ledgerErr } = await supabase
+      .from("sub_admin_wallet_transactions")
+      .select("*")
+      .eq("sub_admin_id", !isNaN(Number(subAdmin.id)) && String(subAdmin.id).trim() !== "" ? Number(subAdmin.id) : subAdmin.id);
+
+    if (ledgerErr) {
+      console.warn("[checkOperatorBalanceForTx] ledger query error:", ledgerErr.message || ledgerErr);
+    }
+
+    if (Array.isArray(ledgerRows) && ledgerRows.length > 0) {
+      const creditTypes = new Set(["credit", "deposit", "refill", "adjustment_add", "bonus", "commission"]);
+      const debitTypes = new Set(["debit", "withdraw", "adjustment_sub", "fee"]);
+      let credit = 0;
+      let debit = 0;
+      for (const r of ledgerRows) {
+        const amt = Number(r?.amount || 0);
+        if (!Number.isFinite(amt)) continue;
+        const rowCurr = String(r?.currency || opCurr || "USD").toUpperCase();
+        const rowAmt = rowCurr === opCurr ? amt : convertAmountViaUsd(amt, rowCurr, opCurr, usdRates);
+        const tKey = String(r?.type || "").toLowerCase();
+        if (creditTypes.has(tKey)) credit += rowAmt;
+        else if (debitTypes.has(tKey)) debit += rowAmt;
+      }
+      totalBalance = Math.round((credit - debit) * 100) / 100;
+    }
+  } catch {}
+
   const rawAmt = Number(tx?.amount || tx?.source_amount || tx?.sourceAmount || 0);
   const txCurr = String(tx?.currency || tx?.source_currency || tx?.sourceCurrency || "USD").toUpperCase();
   const savedUsd = Number(tx?.usd_amount || tx?.usdAmount || 0);
@@ -532,11 +537,15 @@ export async function checkOperatorBalanceForTx(
 
   let reservedBalance = 0;
   try {
-    const { data: activeOrders } = await supabase
+    const { data: activeOrders, error: activeErr } = await supabase
       .from("transactions")
-      .select("id, type, amount, source_amount, usd_amount, currency, source_currency, status")
+      .select("*")
       .eq("assigned_sub_admin_id", subAdmin.id)
       .in("status", ["accepted", "waiting_payment_info", "waiting_user_payment", "processing", "waiting_confirmation"]);
+
+    if (activeErr) {
+      console.warn("[checkOperatorBalanceForTx] activeOrders query error:", activeErr.message || activeErr);
+    }
 
     for (const row of activeOrders || []) {
       if (String(row.id) === String(tx?.id)) continue;
@@ -990,7 +999,7 @@ export async function sendUnclaimedOrderReminders(
 
     const { data: openOrders, error: qErr } = await supabase
       .from("transactions")
-      .select("id, type, status, amount, currency, usd_amount, country, method, user_name, created_at, assigned_sub_admin_id")
+      .select("*")
       .in("status", ["pending", "waiting_payment_info"])
       .is("assigned_sub_admin_id", null)
       .lte("created_at", olderThanIso)
