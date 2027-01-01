@@ -1,4 +1,4 @@
-export type TelegramEventType = "order" | "registration" | "kyc" | "support";
+export type TelegramEventType = "order" | "registration" | "kyc" | "support" | "system_alert";
 
 const notifiedKeys = new Map<string, number>();
 
@@ -52,8 +52,11 @@ export function detectTelegramEventType(raw: Record<string, any>): TelegramEvent
   if (explicit === "support" || explicit === "support_message" || explicit === "chat_message") {
     return "support";
   }
+  if (explicit === "system_alert" || explicit === "guardian_alert" || explicit === "emergency") {
+    return "system_alert";
+  }
   const typeField = String(raw?.type || raw?.order_type || "").toLowerCase();
-  if (typeField === "registration" || typeField === "kyc" || typeField === "support") {
+  if (typeField === "registration" || typeField === "kyc" || typeField === "support" || typeField === "system_alert") {
     return typeField;
   }
   return "order";
@@ -159,6 +162,28 @@ function formatTelegramAlert(
       `New Support Message!\nUser: ${userName}\nMessage: ${preview}\nTime: ${timeStr}\n${chatLink}`;
 
     return { dedupeKey: `sup:${msgId}`, recordId: msgId, html, plain };
+  }
+
+  if (eventType === "system_alert") {
+    const alertId = String(record.id || "sys_" + Date.now());
+    const severity = String(record.severity || "warning").toUpperCase();
+    const title = String(record.title || "Guardian System Alert").trim();
+    const message = String(record.message || "").trim();
+    const advice = String(record.advice || "").trim();
+    const guardianLink = `${appUrl}/admin-dashboard/guardian`;
+
+    const icon = severity === "CRITICAL" ? "🚨" : "⚠️";
+    const html =
+      `${icon} <b>${escapeHtml(title)}</b>\n\n` +
+      (message ? `<b>বিস্তারিত:</b> ${escapeHtml(message)}\n` : "") +
+      (advice ? `<b>করণীয়:</b> ${escapeHtml(advice)}\n` : "") +
+      `<b>সময়:</b> ${escapeHtml(timeStr)}\n\n` +
+      `<a href="${escapeHtml(guardianLink)}">🛡️ Guardian খুলুন</a>`;
+
+    const plain =
+      `${title}\n${message}\n${advice ? `Action: ${advice}\n` : ""}Time: ${timeStr}\n${guardianLink}`;
+
+    return { dedupeKey: `sys:${alertId}`, recordId: alertId, html, plain };
   }
 
   // Default: Order notification

@@ -206,9 +206,32 @@ export default function AdminUsers() {
     }
   };
 
+  const syncUserKycSubmissions = async (userId: string, status: string, extraFields: Record<string, any> = {}) => {
+    try {
+      const subs = await supabaseService.getCollection('kyc_submissions', [
+        where('uid', '==', userId),
+      ]);
+      const targets = (subs || []).filter((s: any) => s?.id && s.status !== status);
+      await Promise.all(
+        targets.map((s: any) =>
+          supabaseService.updateDocument('kyc_submissions', s.id, {
+            status,
+            ...extraFields,
+          })
+        )
+      );
+    } catch {
+      // ignore if user has no kyc_submissions rows
+    }
+  };
+
   const handleApproveKYC = async (kycId: string, userId: string) => {
     try {
-      await supabaseService.updateDocument('kyc_submissions', kycId, { status: 'verified', verified_at: new Date().toISOString() });
+      const nowIso = new Date().toISOString();
+      if (kycId && kycId !== userId) {
+        await supabaseService.updateDocument('kyc_submissions', kycId, { status: 'verified', verified_at: nowIso });
+      }
+      await syncUserKycSubmissions(userId, 'verified', { verified_at: nowIso });
       await supabaseService.updateDocument('users', userId, { kyc_status: 'verified' });
       toast.success('KYC Approved');
       setIsModalOpen(false);
@@ -219,7 +242,11 @@ export default function AdminUsers() {
 
   const handleRejectKYC = async (kycId: string, userId: string) => {
     try {
-      await supabaseService.updateDocument('kyc_submissions', kycId, { status: 'rejected', rejected_at: new Date().toISOString() });
+      const nowIso = new Date().toISOString();
+      if (kycId && kycId !== userId) {
+        await supabaseService.updateDocument('kyc_submissions', kycId, { status: 'rejected', rejected_at: nowIso });
+      }
+      await syncUserKycSubmissions(userId, 'rejected', { rejected_at: nowIso });
       await supabaseService.updateDocument('users', userId, { kyc_status: 'rejected' });
       toast.success('KYC Rejected');
       setIsModalOpen(false);
@@ -362,7 +389,15 @@ export default function AdminUsers() {
 
   const handleUpdateKYC = async (user: any, status: string) => {
     try {
+      const nowIso = new Date().toISOString();
       await supabaseService.updateDocument('users', user.uid, { kyc_status: status });
+      const extra: Record<string, any> =
+        status === 'verified'
+          ? { verified_at: nowIso }
+          : status === 'rejected'
+            ? { rejected_at: nowIso }
+            : {};
+      await syncUserKycSubmissions(user.uid, status, extra);
       toast.success(t('kyc_status_updated', { status }));
     } catch (error) {
       toast.error(t('kyc_update_failed'));

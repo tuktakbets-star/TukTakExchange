@@ -68,6 +68,7 @@ const AdminSettings = lazyWithRetry(() => import('./pages/admin/AdminSettings'))
 const AdminSecurity = lazyWithRetry(() => import('./pages/admin/AdminSecurity'));
 const AdminSubAdmins = lazyWithRetry(() => import('./pages/admin/AdminSubAdmins'));
 const AdminSubAdminLogs = lazyWithRetry(() => import('./pages/admin/AdminSubAdminLogs'));
+const AdminGuardian = lazyWithRetry(() => import('./pages/admin/AdminGuardian'));
 
 // Operator Pages
 const OperatorLayout = lazyWithRetry(() => import('./pages/operator/OperatorLayout'));
@@ -244,6 +245,7 @@ export default function App() {
                   <Route path="disputes" element={<AdminDisputes />} />
                   <Route path="appeal/:txId" element={<Appeal />} />
                   <Route path="security" element={<AdminSecurity />} />
+                  <Route path="guardian" element={<AdminGuardian />} />
                   <Route path="settings" element={<AdminSettings />} />
                 </Route>
 

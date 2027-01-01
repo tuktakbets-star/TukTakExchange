@@ -50,8 +50,31 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const unsubUsers = supabaseService.subscribeToCollection('users', [select('uid')], (data) => {
+    let userKycMap: Record<string, string> = {};
+    let latestKycRows: any[] = [];
+
+    const recomputePendingKyc = () => {
+      const hasUsersLoaded = Object.keys(userKycMap).length > 0;
+      const pending = latestKycRows.filter((k: any) => {
+        const st = String(k.status || '').toLowerCase();
+        if (st !== 'pending' && st !== 'submitted') return false;
+        if (!hasUsersLoaded) return true;
+        const userStatus = userKycMap[String(k.uid || '')];
+        if (!userStatus) return false; // orphaned submission from deleted user
+        return userStatus !== 'verified' && userStatus !== 'rejected';
+      });
+      setStats(prev => ({ ...prev, pendingKYC: pending.length }));
+      setPendingKYCList(pending.slice(0, 5));
+    };
+
+    const unsubUsers = supabaseService.subscribeToCollection('users', [select('uid, kyc_status')], (data) => {
+      const nextMap: Record<string, string> = {};
+      (data || []).forEach((u: any) => {
+        if (u?.uid) nextMap[String(u.uid)] = String(u.kyc_status || 'none').toLowerCase();
+      });
+      userKycMap = nextMap;
       setStats(prev => ({ ...prev, users: data.length }));
+      recomputePendingKyc();
     });
 
     const unsubWallets = supabaseService.subscribeToCollection('wallets', [select('id, currency, balance')], (walletsData) => {
@@ -101,10 +124,9 @@ export default function AdminDashboard() {
       setStats(prev => ({ ...prev, notifications: data.length }));
     });
 
-    const unsubKYC = supabaseService.subscribeToCollection('kyc_submissions', [select('id, status, user_name, user_email, submitted_at')], (data) => {
-      const pending = data.filter((k: any) => k.status === 'pending' || k.status === 'submitted');
-      setStats(prev => ({ ...prev, pendingKYC: pending.length }));
-      setPendingKYCList(pending.slice(0, 5));
+    const unsubKYC = supabaseService.subscribeToCollection('kyc_submissions', [select('id, uid, status, user_name, user_email, submitted_at')], (data) => {
+      latestKycRows = Array.isArray(data) ? data : [];
+      recomputePendingKyc();
     });
 
     setLoading(false);

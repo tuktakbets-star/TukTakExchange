@@ -109,7 +109,87 @@ export function playNewOrderChime() {
   });
 }
 
+let emergencyInterval: ReturnType<typeof setInterval> | null = null;
+
+function playEmergencySirenBurst() {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === "suspended") {
+    ctx.resume().catch(() => {});
+  }
+  if (ctx.state !== "running") return;
+
+  const now = ctx.currentTime;
+  const pulses = [
+    { freq: 920, start: 0, dur: 0.22 },
+    { freq: 640, start: 0.22, dur: 0.22 },
+    { freq: 960, start: 0.44, dur: 0.22 },
+    { freq: 640, start: 0.66, dur: 0.22 },
+  ];
+
+  pulses.forEach(({ freq, start, dur }) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(freq, now + start);
+
+    gain.gain.setValueAtTime(0.0001, now + start);
+    gain.gain.exponentialRampToValueAtTime(0.18, now + start + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now + start);
+    osc.stop(now + start + dur + 0.02);
+  });
+}
+
+export function startEmergencySiren() {
+  bindAudioUnlockOnce();
+  if (emergencyInterval) return;
+  playEmergencySirenBurst();
+  emergencyInterval = setInterval(() => {
+    playEmergencySirenBurst();
+  }, 1500);
+}
+
+export function stopEmergencySiren() {
+  if (emergencyInterval) {
+    clearInterval(emergencyInterval);
+    emergencyInterval = null;
+  }
+}
+
+export function playWarningBeep() {
+  bindAudioUnlockOnce();
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === "suspended") {
+    ctx.resume().catch(() => {});
+  }
+  if (ctx.state !== "running") return;
+
+  const now = ctx.currentTime;
+  [
+    { freq: 720, start: 0, dur: 0.12 },
+    { freq: 720, start: 0.18, dur: 0.12 },
+  ].forEach(({ freq, start, dur }) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(freq, now + start);
+    gain.gain.setValueAtTime(0.0001, now + start);
+    gain.gain.exponentialRampToValueAtTime(0.12, now + start + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now + start);
+    osc.stop(now + start + dur + 0.02);
+  });
+}
+
 export function isAudioUnlocked(): boolean {
   const ctx = getAudioContext();
   return Boolean(ctx && ctx.state === "running");
 }
+

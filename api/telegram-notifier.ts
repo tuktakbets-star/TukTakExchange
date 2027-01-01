@@ -1,6 +1,6 @@
 import { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient } from '@supabase/supabase-js';
-import { dispatchTelegramEvent, getTelegramConfig, sendUnclaimedOrderReminders } from './_lib/telegramHelper.js';
+import { dispatchTelegramEvent, getTelegramConfig, getTelegramTokenCandidates, sendUnclaimedOrderReminders } from './_lib/telegramHelper.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -37,7 +37,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).json(result);
   }
   if (routeParam === 'status' || pathname === '/api/telegram-status') {
-    if (!TELEGRAM_BOT_TOKEN) {
+    const candidates = getTelegramTokenCandidates();
+    if (candidates.length === 0) {
       return res.status(500).json({ error: 'TELEGRAM_BOT_TOKEN environment variable is not defined.' });
     }
     const protocol = req.headers['x-forwarded-proto'] || 'https';
@@ -45,13 +46,39 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const currentBaseUrl = `${protocol}://${host}`;
     const webhookUrl = `${currentBaseUrl}/api/telegram-webhook`;
 
+    let activeToken = TELEGRAM_BOT_TOKEN;
+    let activeSource = candidates[0]?.name || '';
+    let botInfo: any = null;
+    let webhookInfo: any = null;
+    let chatInfo: any = null;
+    const failedCandidates: string[] = [];
+
+    for (const candidate of candidates) {
+      const prefix = candidate.token.includes(':') ? candidate.token.split(':')[0] : '';
+      try {
+        const bRes = await fetch(`https://api.telegram.org/bot${candidate.token}/getMe`);
+        const bJson: any = await bRes.json().catch(() => null);
+        if (bJson?.ok) {
+          activeToken = candidate.token;
+          activeSource = candidate.name;
+          botInfo = bJson;
+          break;
+        }
+        failedCandidates.push(`${candidate.name}${prefix ? ` (${prefix}...)` : ''}: ${bJson?.description || bRes.status}`);
+        if (!botInfo) botInfo = bJson;
+      } catch (e: any) {
+        failedCandidates.push(`${candidate.name}${prefix ? ` (${prefix}...)` : ''}: ${e?.message || 'fetch error'}`);
+      }
+    }
+
     if (req.query.set === 'true') {
       try {
-        const setRes = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook?url=${webhookUrl}`);
+        const setRes = await fetch(`https://api.telegram.org/bot${activeToken}/setWebhook?url=${webhookUrl}`);
         const setData = await setRes.json();
         return res.status(200).json({
           message: 'Set Webhook request submitted to Telegram.',
           response: setData,
+          token_source: activeSource,
           webhook_target: webhookUrl,
         });
       } catch (e: any) {
@@ -59,32 +86,35 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
 
-    let botInfo: any = null;
-    let webhookInfo: any = null;
-    let chatInfo: any = null;
-    try {
-      const [bRes, wRes, cRes] = await Promise.all([
-        fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getMe`),
-        fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo`),
-        fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getChat?chat_id=${encodeURIComponent(TELEGRAM_CHAT_ID)}`),
-      ]);
-      botInfo = await bRes.json();
-      webhookInfo = await wRes.json();
-      chatInfo = await cRes.json();
-    } catch (e: any) {
-      console.error('getWebhookInfo/getMe exception:', e);
+    if (botInfo?.ok && activeToken) {
+      try {
+        const [wRes, cRes] = await Promise.all([
+          fetch(`https://api.telegram.org/bot${activeToken}/getWebhookInfo`),
+          TELEGRAM_CHAT_ID
+            ? fetch(`https://api.telegram.org/bot${activeToken}/getChat?chat_id=${encodeURIComponent(TELEGRAM_CHAT_ID)}`)
+            : Promise.resolve(null),
+        ]);
+        webhookInfo = await wRes.json().catch(() => null);
+        if (cRes) chatInfo = await cRes.json().catch(() => null);
+      } catch (e: any) {
+        console.error('getWebhookInfo/getChat exception:', e);
+      }
     }
 
     return res.status(200).json({
       status: 'online',
       deployment: 'Vercel (Serverless)',
+      token_source: activeSource || null,
+      token_prefix: activeToken ? activeToken.split(':')[0] : '',
       bot: botInfo?.ok ? 'Connected ✅' : 'Error ❌',
       bot_error: botInfo?.ok ? null : botInfo?.description || 'Invalid bot token',
       bot_details: botInfo?.result,
       chat_id: TELEGRAM_CHAT_ID,
-      chat_ok: Boolean(chatInfo?.ok),
+      chat_ok: chatInfo ? Boolean(chatInfo?.ok) : true,
       chat_title: chatInfo?.result?.title || null,
-      chat_error: chatInfo?.ok ? null : chatInfo?.description || null,
+      chat_error: chatInfo && !chatInfo?.ok ? chatInfo?.description || null : null,
+      fallback_warnings: botInfo?.ok && failedCandidates.length > 0 ? failedCandidates : undefined,
+      failed_candidates: !botInfo?.ok && failedCandidates.length > 0 ? failedCandidates : undefined,
       webhook_active: webhookInfo?.result?.url ? 'Yes ✅' : 'No ❌',
       current_webhook_url: webhookInfo?.result?.url || 'None',
       suggested_webhook_url: webhookUrl,

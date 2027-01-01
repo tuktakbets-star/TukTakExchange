@@ -2,6 +2,7 @@ import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { GoogleGenAI } from "@google/genai";
 import crypto from "crypto";
 import { getTelegramConfig, getTelegramTokenCandidates } from "./telegramHelper.js";
+import { handleGuardianAiRequest } from "./guardianAiHandler.js";
 
 function escapeTgHtml(raw: unknown): string {
   return String(raw ?? "")
@@ -878,6 +879,10 @@ export async function handleSupportAiRequest(req: any, res: any) {
     const caller = await getCallerIdentity(req, supabase);
     if (caller.kind === "none" || !caller.uid) {
       return res.status(401).json({ success: false, error: "Authentication required" });
+    }
+
+    if (req.body?.mode === "guardian") {
+      return handleGuardianAiRequest(req, res, { supabase, caller });
     }
 
     const { message, history = [], forceEscalate = false, preferredRole } = req.body || {};

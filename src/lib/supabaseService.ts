@@ -1432,9 +1432,11 @@ export const supabaseService = {
       // Strip heavy media/base64 fields so Vercel's 4.5MB limit or slow mobile networks never drop the notification
       const compactPayload: Record<string, any> = {};
       if (payload && typeof payload === 'object') {
+        const isSystemAlert = payload.eventType === 'system_alert' || payload.type === 'system_alert';
+        const maxLen = isSystemAlert ? 1800 : 500;
         Object.entries(payload).forEach(([k, v]) => {
           if (/proof|receipt|selfie|passport|screenshot|qr|image|video|avatar/i.test(k)) return;
-          if (typeof v === 'string' && (v.startsWith('data:') || v.length > 500)) return;
+          if (typeof v === 'string' && (v.startsWith('data:') || v.length > maxLen)) return;
           compactPayload[k] = v;
         });
       }

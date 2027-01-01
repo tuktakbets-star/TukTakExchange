@@ -24,7 +24,7 @@ import {
   unsealLoginChallenge,
   verifyEmailOtpChallenge,
 } from "./api/_lib/emailOtpHandler.js";
-import { dispatchTelegramEvent, checkOperatorBalanceForTx, checkOperatorCountryMatchForTx, sendUnclaimedOrderReminders } from "./api/_lib/telegramHelper.js";
+import { dispatchTelegramEvent, checkOperatorBalanceForTx, checkOperatorCountryMatchForTx, sendUnclaimedOrderReminders, getTelegramTokenCandidates } from "./api/_lib/telegramHelper.js";
 
 dotenv.config();
 
@@ -1921,22 +1921,46 @@ async function startServer() {
     if (webhookLogs.length > 10) webhookLogs.pop();
   };
 
-  // API 0: Status Check with Debug Logs
+  // API 0: Status Check with Debug Logs (tries all configured token candidates)
   app.get("/api/telegram-status", async (req, res) => {
-    let botInfo = null;
-    let webhookInfo = null;
+    const candidates = getTelegramTokenCandidates();
+    let activeToken = candidates[0]?.token || "";
+    let activeSource = candidates[0]?.name || "";
+    let botInfo: any = null;
+    let webhookInfo: any = null;
+    let chatInfo: any = null;
     const protocol = req.headers['x-forwarded-proto'] || 'http';
     const host = req.headers.host;
     const currentBaseUrl = `${protocol}://${host}`;
     const webhookUrl = `${currentBaseUrl}/api/telegram-webhook`;
 
+    const failedCandidates: string[] = [];
+    for (const candidate of candidates) {
+      const prefix = candidate.token.includes(":") ? candidate.token.split(":")[0] : "";
+      try {
+        const bRes = await fetch(`https://api.telegram.org/bot${candidate.token}/getMe`);
+        const bJson: any = await bRes.json().catch(() => null);
+        if (bJson?.ok) {
+          activeToken = candidate.token;
+          activeSource = candidate.name;
+          botInfo = bJson;
+          break;
+        }
+        failedCandidates.push(`${candidate.name}${prefix ? ` (${prefix}...)` : ""}: ${bJson?.description || bRes.status}`);
+        if (!botInfo) botInfo = bJson;
+      } catch (e: any) {
+        failedCandidates.push(`${candidate.name}${prefix ? ` (${prefix}...)` : ""}: ${e?.message || "fetch error"}`);
+      }
+    }
+
     if (req.query.set === 'true') {
       try {
-        const setRes = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook?url=${webhookUrl}`);
+        const setRes = await fetch(`https://api.telegram.org/bot${activeToken}/setWebhook?url=${webhookUrl}`);
         const setData = await setRes.json();
         return res.json({
           message: 'Set Webhook request submitted to Telegram.',
           response: setData,
+          token_source: activeSource,
           webhook_target: webhookUrl
         });
       } catch (e: any) {
@@ -1944,25 +1968,38 @@ async function startServer() {
       }
     }
 
-    try {
-      const bRes = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getMe`);
-      botInfo = await bRes.json();
-      const wRes = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo`);
-      webhookInfo = await wRes.json();
-    } catch (e) {}
+    if (botInfo?.ok && activeToken) {
+      try {
+        const [wRes, cRes] = await Promise.all([
+          fetch(`https://api.telegram.org/bot${activeToken}/getWebhookInfo`),
+          TELEGRAM_CHAT_ID
+            ? fetch(`https://api.telegram.org/bot${activeToken}/getChat?chat_id=${encodeURIComponent(TELEGRAM_CHAT_ID)}`)
+            : Promise.resolve(null),
+        ]);
+        webhookInfo = await wRes.json().catch(() => null);
+        if (cRes) chatInfo = await cRes.json().catch(() => null);
+      } catch (e) {}
+    }
 
-    const tokenFormatValid = /^\d{6,15}:[A-Za-z0-9_-]{20,}$/.test(TELEGRAM_BOT_TOKEN);
+    const tokenFormatValid = /^\d{6,15}:[A-Za-z0-9_-]{20,}$/.test(activeToken);
 
     res.json({
       status: "online",
       deployment: process.env.VERCEL ? "Vercel (Polling Disabled)" : "Local/Generic",
-      token_configured: Boolean(TELEGRAM_BOT_TOKEN),
+      token_configured: Boolean(activeToken),
+      token_source: activeSource || null,
       token_format_valid: tokenFormatValid,
-      token_length: TELEGRAM_BOT_TOKEN.length,
-      token_prefix: TELEGRAM_BOT_TOKEN ? TELEGRAM_BOT_TOKEN.split(":")[0] : "",
+      token_length: activeToken.length,
+      token_prefix: activeToken ? activeToken.split(":")[0] : "",
       bot: botInfo?.ok ? "Connected ✅" : `Error ❌ (${botInfo?.description || "Unauthorized / Invalid Token"})`,
       bot_error: botInfo?.ok ? null : (botInfo?.description || "TELEGRAM_BOT_TOKEN invalid or revoked"),
       bot_details: botInfo?.result,
+      chat_id: TELEGRAM_CHAT_ID,
+      chat_ok: chatInfo ? Boolean(chatInfo?.ok) : true,
+      chat_title: chatInfo?.result?.title || null,
+      chat_error: chatInfo && !chatInfo?.ok ? (chatInfo?.description || null) : null,
+      fallback_warnings: botInfo?.ok && failedCandidates.length > 0 ? failedCandidates : undefined,
+      failed_candidates: !botInfo?.ok && failedCandidates.length > 0 ? failedCandidates : undefined,
       webhook_active: webhookInfo?.result?.url ? "Yes ✅" : "No ❌",
       current_webhook_url: webhookInfo?.result?.url || "None",
       suggested_webhook_url: webhookUrl,

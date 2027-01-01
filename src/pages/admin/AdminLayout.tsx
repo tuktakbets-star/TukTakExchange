@@ -24,6 +24,8 @@ import {
   History,
   BellRing,
   Globe,
+  Activity,
+  Sparkles,
   Settings as SettingsIcon
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -43,6 +45,210 @@ import {
   triggerUnclaimedOrderReminder,
 } from '@/lib/orderAlerts';
 import { toast } from 'sonner';
+import { AdminGuardianProvider, useAdminGuardian } from '@/components/AdminGuardianMonitor';
+import { GuardianAiAssistant } from '@/components/GuardianAiAssistant';
+
+function GuardianStatusPill({ onClick }: { onClick: () => void }) {
+  const { overallStatus, checks, alerts } = useAdminGuardian();
+  const issueCount = checks.filter((c) => c.status !== 'healthy').length;
+  const unreadCount = alerts.filter((a) => !a.acknowledged).length;
+  const badgeCount = unreadCount || issueCount;
+
+  if (overallStatus === 'critical') {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className="flex items-center gap-2 px-4 py-2 bg-red-500/20 hover:bg-red-500/30 border border-red-500/60 rounded-2xl transition animate-pulse"
+        title="জরুরি সমস্যা শনাক্ত হয়েছে — Guardian খুলুন"
+      >
+        <div className="w-2.5 h-2.5 bg-red-500 rounded-full" />
+        <span className="text-[10px] font-black text-red-300 uppercase tracking-widest">
+          CRITICAL{badgeCount > 0 ? ` (${badgeCount})` : '!'}
+        </span>
+      </button>
+    );
+  }
+
+  if (overallStatus === 'warning') {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className="flex items-center gap-2 px-4 py-2 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 rounded-2xl transition"
+        title="সতর্কতা আছে — Guardian খুলুন"
+      >
+        <div className="w-2 h-2 bg-amber-400 rounded-full animate-pulse" />
+        <span className="text-[10px] font-black text-amber-300 uppercase tracking-widest">
+          {badgeCount > 0 ? `${badgeCount} Warning` : 'Warning'}
+        </span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex items-center gap-2 px-4 py-2 bg-white/5 hover:bg-emerald-500/10 border border-white/10 hover:border-emerald-500/30 rounded-2xl transition"
+      title="Guardian মনিটর খুলুন"
+    >
+      <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
+      <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+        System Online
+      </span>
+    </button>
+  );
+}
+
+function GuardianMobileButton({ onClick }: { onClick: () => void }) {
+  const { overallStatus, checks, alerts } = useAdminGuardian();
+  const issueCount = checks.filter((c) => c.status !== 'healthy').length;
+  const unreadCount = alerts.filter((a) => !a.acknowledged).length;
+  const count = unreadCount || issueCount;
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        'relative h-9 w-9 rounded-xl flex items-center justify-center border transition shrink-0',
+        overallStatus === 'critical'
+          ? 'bg-red-500/25 border-red-500/60 text-red-300 animate-pulse'
+          : overallStatus === 'warning'
+            ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+            : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400'
+      )}
+      aria-label="Guardian Assistant"
+      title="Guardian Assistant"
+    >
+      <Activity className="w-4 h-4" />
+      {count > 0 && (
+        <span
+          className={cn(
+            'absolute -top-1 -right-1 min-w-[16px] h-4 px-1 text-white text-[9px] font-black rounded-full flex items-center justify-center',
+            overallStatus === 'critical' ? 'bg-red-500' : 'bg-amber-500'
+          )}
+        >
+          {count > 9 ? '9+' : count}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function GuardianSidebarItem({
+  isActive,
+  onNavigate,
+}: {
+  isActive: boolean;
+  onNavigate: () => void;
+}) {
+  const { overallStatus, checks, alerts } = useAdminGuardian();
+  const issueCount = checks.filter((c) => c.status !== 'healthy').length;
+  const unreadCount = alerts.filter((a) => !a.acknowledged).length;
+  const badge = unreadCount || issueCount;
+
+  const iconColor =
+    isActive
+      ? 'text-white'
+      : overallStatus === 'critical'
+        ? 'text-red-400 animate-pulse'
+        : overallStatus === 'warning'
+          ? 'text-amber-400'
+          : 'text-emerald-400';
+
+  const badgeBg =
+    overallStatus === 'critical'
+      ? 'bg-red-500 animate-pulse'
+      : overallStatus === 'warning'
+        ? 'bg-amber-500'
+        : 'bg-emerald-500';
+
+  return (
+    <Link
+      to="/admin-dashboard/guardian"
+      onClick={onNavigate}
+      className={cn(
+        'flex items-center justify-between px-4 py-3.5 rounded-2xl transition-all group',
+        isActive
+          ? 'bg-red-600 text-white shadow-lg shadow-red-600/20'
+          : overallStatus === 'critical'
+            ? 'bg-red-500/10 text-red-200 border border-red-500/30 hover:bg-red-500/20'
+            : 'text-slate-400 hover:bg-white/5 hover:text-white'
+      )}
+    >
+      <div className="flex items-center gap-4">
+        <Activity className={cn('w-5 h-5 shrink-0', iconColor)} />
+        <span className="font-bold text-sm tracking-tight">Guardian</span>
+      </div>
+      {badge > 0 ? (
+        <span className={cn('px-2 py-0.5 text-white text-[10px] font-black rounded-full', badgeBg)}>
+          {badge > 9 ? '9+' : badge}
+        </span>
+      ) : (
+        isActive && <ChevronRight className="w-4 h-4 opacity-50" />
+      )}
+    </Link>
+  );
+}
+
+function GuardianFloatingAssistant({ hidden }: { hidden: boolean }) {
+  const { overallStatus } = useAdminGuardian();
+  const [open, setOpen] = useState(false);
+
+  if (hidden && !open) return null;
+
+  return (
+    <>
+      {!open && (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className={cn(
+            'fixed bottom-5 right-5 z-[70] h-14 px-4 rounded-full shadow-2xl border flex items-center gap-2 font-bold text-xs text-white transition hover:scale-105 active:scale-95',
+            overallStatus === 'critical'
+              ? 'bg-red-600 border-red-400/70 shadow-red-600/40 animate-pulse'
+              : 'bg-gradient-to-r from-indigo-600 to-cyan-600 border-cyan-400/40 shadow-indigo-600/40'
+          )}
+          title="Guardian AI-এর সাথে লাইভ কথা বলুন"
+        >
+          <Sparkles className="w-4 h-4" />
+          <span className="hidden sm:inline">Guardian AI</span>
+        </button>
+      )}
+
+      <AnimatePresence>
+        {open && (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setOpen(false)}
+              className="fixed inset-0 bg-black/50 backdrop-blur-[2px] z-[80]"
+            />
+            <motion.div
+              initial={{ opacity: 0, y: 24, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 24, scale: 0.96 }}
+              transition={{ type: 'spring', damping: 24, stiffness: 260 }}
+              className="fixed bottom-0 right-0 sm:bottom-5 sm:right-5 z-[85] w-full sm:w-[430px] h-[82vh] sm:h-[620px] sm:max-h-[85vh] bg-slate-950 border border-indigo-500/35 sm:rounded-3xl rounded-t-3xl overflow-hidden shadow-2xl flex flex-col"
+            >
+              <div className="flex-1 min-h-0">
+                <GuardianAiAssistant
+                  compact
+                  onNavigateDone={() => setOpen(false)}
+                  onClose={() => setOpen(false)}
+                />
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+    </>
+  );
+}
 
 export default function AdminLayout() {
   const { t } = useTranslation();
@@ -166,8 +372,33 @@ export default function AdminLayout() {
 
     const remindInterval = window.setInterval(checkUnclaimedReminders, 30_000);
 
-    const unsubKYC = supabaseService.subscribeToCollection('kyc_submissions', [select('id, status')], (data) => {
-      setPendingKYCCount(data.filter((k: any) => k.status === 'pending').length);
+    let kycUsersMap: Record<string, string> = {};
+    let kycRowsCache: any[] = [];
+    const recomputeKycBadge = () => {
+      const hasUsers = Object.keys(kycUsersMap).length > 0;
+      const realPending = kycRowsCache.filter((k: any) => {
+        const st = String(k.status || '').toLowerCase();
+        if (st !== 'pending' && st !== 'submitted') return false;
+        if (!hasUsers) return true;
+        const userSt = kycUsersMap[String(k.uid || '')];
+        if (!userSt) return false;
+        return userSt !== 'verified' && userSt !== 'rejected';
+      }).length;
+      setPendingKYCCount(realPending);
+    };
+
+    const unsubUsersKyc = supabaseService.subscribeToCollection('users', [select('uid, kyc_status')], (data) => {
+      const next: Record<string, string> = {};
+      (data || []).forEach((u: any) => {
+        if (u?.uid) next[String(u.uid)] = String(u.kyc_status || 'none').toLowerCase();
+      });
+      kycUsersMap = next;
+      recomputeKycBadge();
+    });
+
+    const unsubKYC = supabaseService.subscribeToCollection('kyc_submissions', [select('id, uid, status')], (data) => {
+      kycRowsCache = Array.isArray(data) ? data : [];
+      recomputeKycBadge();
     });
 
     const txConstraints = [orderBy('created_at', 'desc'), limit(60)];
@@ -182,6 +413,7 @@ export default function AdminLayout() {
 
     return () => {
       window.clearInterval(remindInterval);
+      unsubUsersKyc();
       unsubKYC();
       unsubTX();
       if (unsubWallets) unsubWallets();
@@ -229,6 +461,7 @@ export default function AdminLayout() {
   }
 
   return (
+    <AdminGuardianProvider>
     <div className="min-h-screen bg-slate-950 text-slate-50 flex flex-col lg:flex-row h-screen overflow-hidden">
       {/* Mobile Top Bar */}
       <header className="lg:hidden h-16 bg-slate-900 border-b border-white/5 px-4 flex items-center justify-between z-50 shrink-0">
@@ -255,6 +488,7 @@ export default function AdminLayout() {
             guideAppName="TukTak Admin"
             className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold px-2.5 py-1.5 text-[11px] transition shadow-lg shadow-red-600/20 whitespace-nowrap"
           />
+          <GuardianMobileButton onClick={() => navigate('/admin-dashboard/guardian')} />
           <Button variant="ghost" size="icon" className="relative text-slate-400 h-9 w-9" onClick={() => navigate('/admin-dashboard/notifications')}>
             <Bell className="w-5 h-5" />
             {pendingTotalAlerts > 0 && (
@@ -308,30 +542,39 @@ export default function AdminLayout() {
                 {menuItems.map((item) => {
                   const isActive = location.pathname === item.path;
                   return (
-                    <Link
-                      key={item.id}
-                      to={item.path}
-                      onClick={() => {
-                        if (window.innerWidth < 1024) setIsSidebarOpen(false);
-                      }}
-                      className={cn(
-                        "flex items-center justify-between px-4 py-3.5 rounded-2xl transition-all group",
-                        isActive 
-                          ? "bg-red-600 text-white shadow-lg shadow-red-600/20" 
-                          : "text-slate-400 hover:bg-white/5 hover:text-white"
+                    <React.Fragment key={item.id}>
+                      <Link
+                        to={item.path}
+                        onClick={() => {
+                          if (window.innerWidth < 1024) setIsSidebarOpen(false);
+                        }}
+                        className={cn(
+                          "flex items-center justify-between px-4 py-3.5 rounded-2xl transition-all group",
+                          isActive 
+                            ? "bg-red-600 text-white shadow-lg shadow-red-600/20" 
+                            : "text-slate-400 hover:bg-white/5 hover:text-white"
+                        )}
+                      >
+                        <div className="flex items-center gap-4">
+                          <item.icon className={cn("w-5 h-5 shrink-0", isActive ? "text-white" : "group-hover:text-red-500", item.color)} />
+                          <span className="font-bold text-sm tracking-tight">{item.label}</span>
+                        </div>
+                        {item.badge && (
+                          <span className="px-2 py-0.5 bg-red-500 text-white text-[10px] font-black rounded-full">
+                            {item.badge}
+                          </span>
+                        )}
+                        {!item.badge && isActive && <ChevronRight className="w-4 h-4 opacity-50" />}
+                      </Link>
+                      {item.id === 'dashboard' && (
+                        <GuardianSidebarItem
+                          isActive={location.pathname === '/admin-dashboard/guardian'}
+                          onNavigate={() => {
+                            if (window.innerWidth < 1024) setIsSidebarOpen(false);
+                          }}
+                        />
                       )}
-                    >
-                      <div className="flex items-center gap-4">
-                        <item.icon className={cn("w-5 h-5 shrink-0", isActive ? "text-white" : "group-hover:text-red-500", item.color)} />
-                        <span className="font-bold text-sm tracking-tight">{item.label}</span>
-                      </div>
-                      {item.badge && (
-                        <span className="px-2 py-0.5 bg-red-500 text-white text-[10px] font-black rounded-full">
-                          {item.badge}
-                        </span>
-                      )}
-                      {!item.badge && isActive && <ChevronRight className="w-4 h-4 opacity-50" />}
-                    </Link>
+                    </React.Fragment>
                   );
                 })}
               </nav>
@@ -385,10 +628,7 @@ export default function AdminLayout() {
               guideAppName="TukTak Admin"
               className="inline-flex items-center gap-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold px-3.5 py-2 text-xs transition shadow-lg shadow-red-600/20 whitespace-nowrap"
             />
-            <div className="flex items-center gap-2 px-4 py-2 bg-white/5 border border-white/10 rounded-2xl">
-              <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
-              <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">{t('system_online', 'System Online')}</span>
-            </div>
+            <GuardianStatusPill onClick={() => navigate('/admin-dashboard/guardian')} />
             
             <div className="flex items-center gap-4">
               <div className="text-right">
@@ -451,7 +691,9 @@ export default function AdminLayout() {
         </div>
       </main>
 
+      <GuardianFloatingAssistant hidden={location.pathname === '/admin-dashboard/guardian'} />
       <SupportRingOverlay viewerRole="admin" />
     </div>
+    </AdminGuardianProvider>
   );
 }
